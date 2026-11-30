@@ -10,6 +10,7 @@ dependencies = [
     "langgraph",
     "python-dotenv",
     "rapidfuzz",
+    "psutil>=7.2.2",
 ]
 
 [project.scripts]
