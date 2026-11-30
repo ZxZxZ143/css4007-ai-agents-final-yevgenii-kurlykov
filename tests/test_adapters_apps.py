@@ -148,7 +148,7 @@ def test_open_focus_close_flow(env: Env) -> None:
     assert focused.verify.ok
     closed = env.run("app.close", app="notepad")
     assert closed.ok
-    assert closed.data == {"app": "notepad", "closed": 1, "matched": 1}
+    assert closed.data == {"app": "notepad", "closed": 1, "matched": 1, "closed_hwnds": [1]}
     assert closed.verify is not None
     assert closed.verify.ok
     assert [w.image for w in env.mock.windows()] == [_exe_path("calc")]
@@ -172,7 +172,7 @@ def test_image_match_is_case_insensitive_and_normalised(env: Env) -> None:
     assert env.run("app.close", app="notepad").data["closed"] == 1
 
 
-def test_close_is_bounded_and_verify_reports_remaining(env: Env) -> None:
+def test_close_is_bounded_and_verify_checks_closed_windows(env: Env) -> None:
     for _ in range(MAX_CLOSE_WINDOWS + 2):
         env.mock.add_window(_exe_path("notepad"))
     out = env.run("app.close", app="notepad")
@@ -180,8 +180,46 @@ def test_close_is_bounded_and_verify_reports_remaining(env: Env) -> None:
     assert out.data["closed"] == MAX_CLOSE_WINDOWS
     assert out.data["matched"] == MAX_CLOSE_WINDOWS + 2
     assert out.verify is not None
-    assert not out.verify.ok
+    assert out.verify.ok  # the five requested windows are gone
+    assert "2 still open" in out.verify.detail
     assert len(env.mock.windows()) == 2
+
+
+SHELL = ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd")
+
+
+def test_close_and_focus_never_touch_shell_windows(env: Env) -> None:
+    for cls in SHELL:
+        env.mock.add_window(_exe_path("explorer"), cls)
+    before = env.mock.windows()
+    env.mock.calls.clear()
+    assert kind(env.run("app.close", app="explorer")) == "not_found"
+    assert kind(env.run("app.focus", app="explorer")) == "not_found"
+    assert env.mock.windows() == before
+    assert "close" not in env.mock.calls
+    assert "focus" not in env.mock.calls
+
+
+def test_explorer_acts_only_on_file_windows(env: Env) -> None:
+    for cls in SHELL:
+        env.mock.add_window(_exe_path("explorer"), cls)
+    folder = env.mock.add_window(_exe_path("explorer"), "CabinetWClass")
+    out = env.run("app.close", app="explorer")
+    assert out.data["closed_hwnds"] == [folder.hwnd]
+    assert out.data["matched"] == 1
+    assert len(env.mock.windows()) == len(SHELL)
+
+
+def test_shell_classes_are_excluded_for_every_app(env: Env) -> None:
+    env.mock.add_window(_exe_path("notepad"), "Shell_TrayWnd")
+    assert kind(env.run("app.close", app="notepad")) == "not_found"
+
+
+def test_stale_window_is_not_acted_on(env: Env) -> None:
+    win = env.mock.add_window(_exe_path("notepad"))
+    env.mock.close(win)
+    assert env.mock.focus(win) is False
+    assert env.mock.close(win) is False
 
 
 def test_verify_focus_fails_when_another_app_is_in_front(env: Env) -> None:
@@ -200,9 +238,8 @@ def test_verify_open_close_fail_and_verifier_never_raises(env: Env) -> None:
     assert close_spec.verify is not None
     assert not open_spec.verify(None, AppOpenResult(app="notepad", pid=1), env.ctx).ok
     env.mock.add_window(_exe_path("notepad"))
-    assert not close_spec.verify(
-        None, AppCloseResult(app="notepad", closed=1, matched=1), env.ctx
-    ).ok
+    still = AppCloseResult(app="notepad", closed=1, matched=1, closed_hwnds=[1])
+    assert not close_spec.verify(None, still, env.ctx).ok
     bad = open_spec.verify(None, object(), env.ctx)
     assert bad.ok is False
     assert bad.detail == "verifier error"

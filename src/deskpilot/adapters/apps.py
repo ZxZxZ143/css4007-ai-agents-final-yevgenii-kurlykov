@@ -41,6 +41,14 @@ _APP_EXES: Final = {
 }
 
 
+# Shell windows of explorer.exe: never acted on, whatever the app (closing Progman opens the
+# shutdown dialog). Apps with an entry in _APP_CLASSES are limited to those window classes.
+_SHELL_CLASSES: Final = frozenset(
+    c.casefold() for c in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd")
+)
+_APP_CLASSES: Final = {"explorer": frozenset({"cabinetwclass", "explorewclass"})}
+
+
 @dataclass(frozen=True)
 class Window:
     """A visible top-level window. `image` is the full path of its process executable."""
@@ -48,14 +56,15 @@ class Window:
     hwnd: int
     pid: int
     image: str
+    class_name: str = ""
 
 
 class ProcessLayer(Protocol):
     def launch(self, exe: str) -> int: ...
     def windows(self) -> list[Window]: ...
     def foreground(self) -> Window | None: ...
-    def focus(self, hwnd: int) -> bool: ...
-    def close(self, hwnd: int) -> bool: ...
+    def focus(self, win: Window) -> bool: ...
+    def close(self, win: Window) -> bool: ...
     def sleep(self, seconds: float) -> None: ...
 
 
@@ -90,6 +99,7 @@ class Win32ProcessLayer:
         u, k = self._user32, self._kernel32
         u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
         u.GetWindowThreadProcessId.restype = wintypes.DWORD
+        u.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
         u.IsWindowVisible.argtypes = [wintypes.HWND]
         u.IsIconic.argtypes = [wintypes.HWND]
         u.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
@@ -132,7 +142,11 @@ class Win32ProcessLayer:
         pid = self._wt.DWORD()
         self._user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         image = self._image(pid.value) if pid.value else None
-        return Window(hwnd, pid.value, image) if image else None
+        if not image:
+            return None
+        buf = ctypes.create_unicode_buffer(256)
+        self._user32.GetClassNameW(hwnd, buf, len(buf))
+        return Window(hwnd, pid.value, image, buf.value)
 
     def windows(self) -> list[Window]:
         found: list[Window] = []
@@ -150,13 +164,19 @@ class Win32ProcessLayer:
         hwnd = self._user32.GetForegroundWindow()
         return self._window(hwnd) if hwnd else None
 
-    def focus(self, hwnd: int) -> bool:
-        if self._user32.IsIconic(hwnd):
-            self._user32.ShowWindow(hwnd, _SW_RESTORE)
-        return bool(self._user32.SetForegroundWindow(hwnd))
+    def _unchanged(self, win: Window) -> bool:
+        """Re-read the handle right before acting: pid, image and class must still match."""
+        return self._window(win.hwnd) == win
 
-    def close(self, hwnd: int) -> bool:
-        return bool(self._user32.PostMessageW(hwnd, _WM_CLOSE, 0, 0))
+    def focus(self, win: Window) -> bool:
+        if not self._unchanged(win):
+            return False
+        if self._user32.IsIconic(win.hwnd):
+            self._user32.ShowWindow(win.hwnd, _SW_RESTORE)
+        return bool(self._user32.SetForegroundWindow(win.hwnd))
+
+    def close(self, win: Window) -> bool:
+        return self._unchanged(win) and bool(self._user32.PostMessageW(win.hwnd, _WM_CLOSE, 0, 0))
 
     def sleep(self, seconds: float) -> None:
         time.sleep(seconds)
@@ -177,8 +197,8 @@ class MockProcessLayer:
         self._foreground: int | None = None
         self._next = 1
 
-    def add_window(self, image: str) -> Window:
-        win = Window(hwnd=self._next, pid=_MOCK_PID_BASE + self._next, image=image)
+    def add_window(self, image: str, class_name: str = "") -> Window:
+        win = Window(self._next, _MOCK_PID_BASE + self._next, image, class_name)
         self._next += 1
         self._windows.append(win)
         return win
@@ -197,18 +217,18 @@ class MockProcessLayer:
         self.calls.append("foreground")
         return next((w for w in self._windows if w.hwnd == self._foreground), None)
 
-    def focus(self, hwnd: int) -> bool:
+    def focus(self, win: Window) -> bool:
         self.calls.append("focus")
-        if not any(w.hwnd == hwnd for w in self._windows):
+        if win not in self._windows:
             return False
-        self._foreground = hwnd
+        self._foreground = win.hwnd
         return True
 
-    def close(self, hwnd: int) -> bool:
+    def close(self, win: Window) -> bool:
         self.calls.append("close")
         before = len(self._windows)
-        self._windows = [w for w in self._windows if w.hwnd != hwnd]
-        if self._foreground == hwnd:
+        self._windows = [w for w in self._windows if w != win]
+        if self._foreground == win.hwnd:
             self._foreground = None
         return len(self._windows) < before
 
@@ -239,6 +259,7 @@ class AppCloseResult(BaseModel):
     app: str
     closed: int
     matched: int
+    closed_hwnds: list[int] = Field(default_factory=list, max_length=MAX_CLOSE_WINDOWS)
 
 
 # -- tools ---------------------------------------------------------------------
@@ -258,7 +279,14 @@ def _app_key(args: AppArgs, ctx: ToolContext) -> str:
 
 def _matching(layer: ProcessLayer, key: str) -> list[Window]:
     exe = _exe_path(key)
-    return [w for w in layer.windows() if os.path.normcase(os.path.normpath(w.image)) == exe]
+    classes = _APP_CLASSES.get(key)
+    return [
+        w
+        for w in layer.windows()
+        if os.path.normcase(os.path.normpath(w.image)) == exe
+        and w.class_name.casefold() not in _SHELL_CLASSES
+        and (classes is None or w.class_name.casefold() in classes)
+    ]
 
 
 class AppTools:
@@ -291,7 +319,7 @@ class AppTools:
         found = _matching(layer, key)
         if not found:
             raise ToolError("not_found", "no window of this application is open")
-        if not layer.focus(found[0].hwnd):
+        if not layer.focus(found[0]):
             raise ToolError("transient", "the window could not be brought to the front")
         return AppFocusResult(app=key, pid=found[0].pid)
 
@@ -301,8 +329,8 @@ class AppTools:
         found = _matching(layer, key)
         if not found:
             raise ToolError("not_found", "no window of this application is open")
-        closed = sum(layer.close(w.hwnd) for w in found[:MAX_CLOSE_WINDOWS])
-        return AppCloseResult(app=key, closed=closed, matched=len(found))
+        done = [w.hwnd for w in found[:MAX_CLOSE_WINDOWS] if layer.close(w)]
+        return AppCloseResult(app=key, closed=len(done), matched=len(found), closed_hwnds=done)
 
     @staticmethod
     def _verdict(ok: bool, good: str, bad: str) -> VerifyResult:
@@ -329,8 +357,17 @@ class AppTools:
         self, _args: AppArgs, result: AppCloseResult, ctx: ToolContext
     ) -> VerifyResult:
         layer = self._layer(ctx)
-        ok = self._wait_until(layer, lambda: not _matching(layer, result.app))
-        return self._verdict(ok, "no application window remains", "application windows remain")
+
+        def gone() -> bool:
+            return not {w.hwnd for w in _matching(layer, result.app)} & set(result.closed_hwnds)
+
+        ok = self._wait_until(layer, gone)
+        left = len(_matching(layer, result.app))
+        return self._verdict(
+            ok and result.closed > 0,
+            f"closed windows are gone; {left} still open",
+            "a window that was asked to close is still open",
+        )
 
 
 def _safe(
