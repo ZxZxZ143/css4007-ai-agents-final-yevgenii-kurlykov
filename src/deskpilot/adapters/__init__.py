@@ -1,4 +1,4 @@
-"""Adapter SDK: tool specs, registry and the system adapter."""
+"""Adapter SDK: tool specs, registry, and the system, files and sysinfo adapters."""
 
 from deskpilot.adapters.base import (
     ToolContext,
@@ -9,6 +9,7 @@ from deskpilot.adapters.base import (
 )
 from deskpilot.adapters.files import register_file_tools
 from deskpilot.adapters.registry import ConformanceError, ToolRegistry
+from deskpilot.adapters.sysinfo import register_sysinfo_tools
 from deskpilot.adapters.system import register_system_tools
 
 __all__ = [
@@ -20,5 +21,6 @@ __all__ = [
     "ToolSpec",
     "VerifyResult",
     "register_file_tools",
+    "register_sysinfo_tools",
     "register_system_tools",
 ]
