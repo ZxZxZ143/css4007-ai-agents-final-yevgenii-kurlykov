@@ -7,6 +7,7 @@ import pytest
 from pydantic import BaseModel, ConfigDict, Field
 
 from deskpilot.adapters import ToolContext, ToolRegistry, ToolSpec, register_system_tools
+from deskpilot.adapters.apps import MockProcessLayer, _exe_path
 from deskpilot.adapters.conformance import assert_conformant, check_adapter
 from deskpilot.policy import PathPolicy, RiskClass
 from deskpilot.settings import Settings
@@ -91,10 +92,23 @@ def test_system_adapter_is_conformant(tmp_path: Path) -> None:
         "files.list": [{"path": str(box)}],
         "files.read_text": [{"path": str(box / "a.txt")}],
         "app.open": [{"app": "notepad"}],
+        "app.focus": [{"app": "notepad"}],
+        "app.close": [{"app": "notepad"}],
         "files.open": [{"path": str(box)}],
         "browser.open_url": [{"url": "https://example.com"}],
     }
-    assert_conformant(register_system_tools, ctx=ctx, samples=samples)
+    layer = MockProcessLayer()
+
+    def reset() -> None:
+        layer.reset()
+        layer.add_window(_exe_path("notepad"))
+
+    assert_conformant(
+        lambda r: register_system_tools(r, app_mock_layer=layer),
+        ctx=ctx,
+        samples=samples,
+        reset=reset,
+    )
 
 
 def test_good_toy_adapter_passes(tmp_path: Path) -> None:

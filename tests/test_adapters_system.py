@@ -1,5 +1,4 @@
 import os
-import subprocess
 import sys
 import webbrowser
 from pathlib import Path
@@ -66,18 +65,22 @@ def kind(outcome: ToolOutcome) -> str | None:
 # -- registry shape ----------------------------------------------------------
 
 
-def test_all_system_tools_registered_as_read() -> None:
+def test_all_system_tools_registered_with_expected_risks() -> None:
     registry = ToolRegistry()
     register_system_tools(registry)
     assert set(registry.names()) == {
+        "app.close",
+        "app.focus",
         "app.open",
         "browser.open_url",
         "files.list",
         "files.open",
         "files.read_text",
     }
-    assert set(registry.tool_risks().values()) == {"read"}
-    assert len(registry.model_tools()) == 5
+    risks = registry.tool_risks()
+    assert risks.pop("app.close") == "modify"
+    assert set(risks.values()) == {"read"}
+    assert len(registry.model_tools()) == 7
 
 
 # -- files.read_text / files.list --------------------------------------------
@@ -188,53 +191,6 @@ def test_files_open_real_calls_startfile_after_recheck(
     assert opened == [str(f.resolve())]
 
 
-# -- app.open ----------------------------------------------------------------
-
-
-def test_app_open_mock(env: Env) -> None:
-    out = env.run("app.open", app="notepad")
-    assert out.ok
-    assert out.data == {"app": "notepad", "pid": None}
-
-
-@pytest.mark.parametrize("app", ["cmd", "powershell", "cmd.exe", "CMD", "unknownapp"])
-def test_app_open_rejects_denied_even_if_allowlisted(tmp_path: Path, app: str) -> None:
-    env = Env(tmp_path, allowlist=("notepad", "cmd", "powershell", "unknownapp"))
-    assert kind(env.run("app.open", app=app)) == "unsupported"
-
-
-def test_app_open_not_in_allowlist(tmp_path: Path) -> None:
-    env = Env(tmp_path, allowlist=("calc",))
-    assert kind(env.run("app.open", app="notepad")) == "unsupported"
-
-
-def test_app_open_real_uses_absolute_exe_without_shell(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    env = Env(tmp_path, mode="real")
-    calls: list[tuple[object, dict]] = []
-
-    class FakeProc:
-        pid = 4242
-
-        def poll(self) -> None:
-            return None
-
-    def fake_popen(cmd: object, **kw: object) -> FakeProc:
-        calls.append((cmd, kw))
-        return FakeProc()
-
-    monkeypatch.setattr(subprocess, "Popen", fake_popen)
-    out = env.run("app.open", app="notepad")
-    assert out.data["pid"] == 4242
-    ((cmd, kw),) = calls
-    assert isinstance(cmd, list)
-    assert len(cmd) == 1
-    assert Path(cmd[0]).is_absolute()
-    assert Path(cmd[0]).name.lower() == "notepad.exe"
-    assert kw["shell"] is False
-
-
 # -- browser.open_url --------------------------------------------------------
 
 
@@ -312,50 +268,6 @@ def test_verify_files_open_says_window_not_observed(env: Env) -> None:
 
     missing = FilesOpenResult(path=str(env.root / "x.txt"), kind="file")
     assert not spec.verify(None, missing, env.ctx).ok
-
-
-def test_verify_app_open_mock_and_real(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from deskpilot.adapters.system import AppOpenResult
-
-    mock_dir = tmp_path / "m"
-    mock_dir.mkdir()
-    assert Env(mock_dir).run("app.open", app="notepad").verify.ok
-    real_dir = tmp_path / "r"
-    real_dir.mkdir()
-    env = Env(real_dir, mode="real")
-    spec = env.registry.get("app.open")
-    assert spec.verify(None, AppOpenResult(app="calc", pid=7), env.ctx).ok
-    assert not spec.verify(None, AppOpenResult(app="calc"), env.ctx).ok
-
-
-def test_app_open_real_nonzero_exit_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    env = Env(tmp_path, mode="real")
-
-    class Dead:
-        pid = 1
-
-        def poll(self) -> int:
-            return 3
-
-    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: Dead())
-    assert kind(env.run("app.open", app="notepad")) == "transient"
-
-
-def test_app_open_real_handoff_exit_zero_is_ok(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    env = Env(tmp_path, mode="real")
-
-    class Handoff:
-        pid = 9
-
-        def poll(self) -> int:
-            return 0
-
-    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: Handoff())
-    out = env.run("app.open", app="calc")
-    assert out.ok
-    assert out.verify.ok
 
 
 def test_verify_url_open_and_verifier_error_never_raises(

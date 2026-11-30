@@ -1,4 +1,4 @@
-"""System adapter: open an app, file or URL, list a directory, read a text file.
+"""System adapter: open a file or URL, list a directory, read a text file.
 
 Mocks never touch the desktop. files.list and files.read_text are read-only, so their mock
 is the real implementation (tests point it at a sandbox directory).
@@ -6,10 +6,7 @@ is the real implementation (tests point it at a sandbox directory).
 
 from __future__ import annotations
 
-import ctypes
 import os
-import subprocess
-import sys
 import webbrowser
 from collections.abc import Callable
 from pathlib import Path
@@ -17,6 +14,7 @@ from typing import Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from deskpilot.adapters.apps import ProcessLayer, register_app_tools
 from deskpilot.adapters.base import (
     MAX_LIST_ITEMS,
     ToolContext,
@@ -27,9 +25,7 @@ from deskpilot.adapters.base import (
 from deskpilot.adapters.registry import ToolRegistry
 from deskpilot.policy.types import RiskClass
 from deskpilot.router import (
-    _DENIED_APPS,
     SAFE_OPEN_SUFFIXES,
-    TOOL_APP_OPEN,
     TOOL_FILES_OPEN,
     TOOL_URL_OPEN,
     _resolve_url,
@@ -38,25 +34,9 @@ from deskpilot.router import (
 MAX_LIST_ENTRIES: Final = MAX_LIST_ITEMS
 MAX_READ_CHARS: Final = 20000
 
-# Fixed executables, relative to the Windows directory. No PATH lookup, no shell.
-_APP_EXES: Final = {
-    "notepad": ("System32", "notepad.exe"),
-    "calc": ("System32", "calc.exe"),
-    "explorer": ("explorer.exe",),
-}
-
 
 class _Args(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-
-
-class AppOpenArgs(_Args):
-    app: str = Field(min_length=1, max_length=64)
-
-
-class AppOpenResult(BaseModel):
-    app: str
-    pid: int | None = None
 
 
 class PathArgs(_Args):
@@ -92,37 +72,6 @@ class ReadTextResult(BaseModel):
     path: str
     text: str
     truncated: bool = False
-
-
-def _windows_dir() -> str:
-    if sys.platform == "win32":
-        buf = ctypes.create_unicode_buffer(260)
-        n = ctypes.windll.kernel32.GetWindowsDirectoryW(buf, len(buf))  # type: ignore[attr-defined]
-        if 0 < n < len(buf):
-            return buf.value
-    return os.environ.get("SYSTEMROOT") or r"C:\Windows"
-
-
-def _app_key(args: AppOpenArgs, ctx: ToolContext) -> str:
-    key = args.app.lower().removesuffix(".exe")
-    allowed = {a.lower().removesuffix(".exe") for a in ctx.settings.app_allowlist}
-    if key in _DENIED_APPS or key not in allowed or key not in _APP_EXES:
-        raise ToolError("unsupported", "application is not allowed")
-    return key
-
-
-def _app_open_mock(args: AppOpenArgs, ctx: ToolContext) -> AppOpenResult:
-    return AppOpenResult(app=_app_key(args, ctx))
-
-
-def _app_open(args: AppOpenArgs, ctx: ToolContext) -> AppOpenResult:
-    key = _app_key(args, ctx)
-    exe = Path(_windows_dir(), *_APP_EXES[key])
-    proc = subprocess.Popen([str(exe)], shell=False, close_fds=True)
-    code = proc.poll()  # some apps hand off to another process and exit 0; only non-zero fails
-    if code not in (None, 0):
-        raise ToolError("transient", "application exited with an error")
-    return AppOpenResult(app=key, pid=proc.pid)
 
 
 def _resolve(ctx: ToolContext, raw: str) -> Path:
@@ -253,13 +202,6 @@ def _verify_files_open(_args: PathArgs, result: FilesOpenResult, _ctx: ToolConte
 
 
 @_safe_verify
-def _verify_app_open(_args: AppOpenArgs, result: AppOpenResult, ctx: ToolContext) -> VerifyResult:
-    if ctx.mode == "real" and result.pid is None:
-        return VerifyResult(ok=False, detail="no process id recorded")
-    return VerifyResult(ok=True, detail="process started; window not observed")
-
-
-@_safe_verify
 def _verify_url_open(_args: UrlArgs, result: UrlResult, _ctx: ToolContext) -> VerifyResult:
     if not result.url.lower().startswith(("http://", "https://")):
         return VerifyResult(ok=False, detail="unexpected URL scheme")
@@ -274,20 +216,11 @@ def _one_op(_args: PathArgs) -> int:
     return 1
 
 
-def register_system_tools(registry: ToolRegistry) -> None:
+def register_system_tools(
+    registry: ToolRegistry, *, app_mock_layer: ProcessLayer | None = None
+) -> None:
     read = RiskClass.READ
-    registry.register(
-        ToolSpec(
-            name=TOOL_APP_OPEN,
-            description="Open an allowlisted application by name (for example notepad or calc).",
-            args_model=AppOpenArgs,
-            result_model=AppOpenResult,
-            risk=read,
-            execute=_app_open,
-            mock=_app_open_mock,
-            verify=_verify_app_open,
-        )
-    )
+    register_app_tools(registry, mock_layer=app_mock_layer)
     registry.register(
         ToolSpec(
             name=TOOL_FILES_OPEN,
