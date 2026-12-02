@@ -40,6 +40,7 @@ from deskpilot.agent.prompts import (
     plan_tool,
     system_prompt,
 )
+from deskpilot.agent.session import has_back_reference
 from deskpilot.agent.state import (
     AgentState,
     PlanItem,
@@ -366,6 +367,8 @@ class AgentNodes:
         cache = self.d.cache
         if cache is None:
             return {"cache_status": "disabled", "next_node": "plan"}
+        if _history_dependent(self.d, state["goal"]):
+            return {"cache_status": "skipped", "next_node": "plan"}
         context = context_fingerprint(self.d.settings, self.d.registry.version())
         recipe = cache.lookup(state["goal"], context)
         if recipe is None:
@@ -704,6 +707,7 @@ class AgentNodes:
         cache = self.d.cache
         if (
             cache is None
+            or _history_dependent(self.d, state["goal"])
             or state.get("route") != "model"
             or outcome is not Outcome.COMPLETED
             or not steps
@@ -731,15 +735,27 @@ class AgentNodes:
         return "stored"
 
 
+def _history_dependent(deps: RunDeps, goal: str) -> bool:
+    """A goal that points back at session history must not be cached or replayed."""
+    return bool(deps.history) and has_back_reference(goal)
+
+
+def initial_messages(deps: RunDeps, goal: str) -> list[BaseMessage]:
+    messages: list[BaseMessage] = [
+        SystemMessage(content=system_prompt(deps.settings.language, deps.settings))
+    ]
+    if deps.history:
+        messages.append(HumanMessage(content=deps.history))
+    messages.append(HumanMessage(content=goal))
+    return messages
+
+
 def initial_state(deps: RunDeps, goal: str) -> AgentState:
     return {
         "run_id": deps.run_id,
         "goal": goal,
         "plan": [],
-        "messages": [
-            SystemMessage(content=system_prompt(deps.settings.language, deps.settings)),
-            HumanMessage(content=goal),
-        ],
+        "messages": initial_messages(deps, goal),
         "steps": [],
         "untrusted_seen": False,
         "consecutive_failures": 0,
