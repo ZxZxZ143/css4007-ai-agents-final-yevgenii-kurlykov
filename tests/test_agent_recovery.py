@@ -32,9 +32,9 @@ def read(root: Path, name: str) -> Any:
 
 
 def scripted(settings: Any, *script: Any) -> Chats:
-    """Two consecutive failures escalate to the strong model: it plays the rest of the script."""
+    """Deterministic tool errors never escalate: the fast model plays the whole script."""
     steps = list(script[0]) if len(script) == 1 and isinstance(script[0], list) else list(script)
-    return Chats(settings, fast=steps[:3], strong=steps[3:])
+    return Chats(settings, fast=steps)
 
 
 def recovery_events(result: Any, kind: str) -> list[Any]:
@@ -67,7 +67,7 @@ def test_insistent_model_is_blocked_then_stopped(tmp_path: Path) -> None:
     assert result.outcome is Outcome.FAILED
     assert len(result.steps) == 3 and not any(s.ok for s in result.steps)
     assert {s.error_kind for s in result.steps} == {"not_found"}
-    assert "failed 3 times (last error kind not_found); do not repeat it" in sent_text(chats.strong)
+    assert "failed 3 times (last error kind not_found); do not repeat it" in sent_text(chats.fast)
     assert recovery_events(result, "action_blocked")[0].payload["count"] == 3
     stop = recovery_events(result, "repeated_failure")[0]
     assert stop.payload["tool"] == "files.read_text" and "nope" not in str(stop.payload)

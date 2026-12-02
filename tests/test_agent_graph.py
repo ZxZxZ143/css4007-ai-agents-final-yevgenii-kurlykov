@@ -562,7 +562,7 @@ def test_repeated_user_and_policy_denials_stop(tmp_path: Path) -> None:
     result, _, _ = run(
         tmp_path,
         "mix denials",
-        Chats(settings, fast=[PLAN, deny, touch], strong=[touch, finish()]),
+        Chats(settings, fast=[PLAN, deny, touch, touch, finish()]),
         settings=settings,
         approver=lambda _r: False,
         extra_tools=touch_tools(executed),
@@ -572,7 +572,7 @@ def test_repeated_user_and_policy_denials_stop(tmp_path: Path) -> None:
     result, _, _ = run(
         tmp_path,
         "policy denials",
-        Chats(settings, fast=[PLAN, deny, deny], strong=[deny, finish()]),
+        Chats(settings, fast=[PLAN, deny, deny, deny, finish()]),
         settings=settings,
     )
     assert result.stop_reason == "repeated_denials"

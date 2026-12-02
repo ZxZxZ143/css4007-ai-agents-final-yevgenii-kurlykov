@@ -214,3 +214,31 @@ def test_model_pool_caches_per_model_id() -> None:
     assert pool.get("a") is pool.get("a")
     assert pool.get("a") is not pool.get("b")
     assert made == ["a", "b"]
+
+
+@pytest.mark.parametrize(
+    "kind", ["not_found", "unsupported", "invalid_args", "permission", "denied", "approval_denied"]
+)
+def test_deterministic_errors_do_not_escalate(tmp_path: Path, kind: str) -> None:
+    c, _, path = controller(tmp_path)
+    for _ in range(3):
+        c.record_assessment(False, kind)
+    assert c.tier is Tier.FAST
+    assert events(path) == []
+
+
+@pytest.mark.parametrize("kind", [None, "timeout", "internal", "transient"])
+def test_transient_or_unassessed_failures_still_escalate(tmp_path: Path, kind: str | None) -> None:
+    c, _, _ = controller(tmp_path)
+    c.record_assessment(False, kind)
+    c.record_assessment(False, kind)
+    assert c.tier is Tier.STRONG
+
+
+def test_mixed_failures_count_only_non_deterministic(tmp_path: Path) -> None:
+    c, _, _ = controller(tmp_path)
+    c.record_assessment(False, "timeout")
+    c.record_assessment(False, "not_found")
+    assert c.tier is Tier.FAST
+    c.record_assessment(False, None)
+    assert c.tier is Tier.STRONG

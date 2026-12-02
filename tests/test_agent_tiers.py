@@ -48,18 +48,18 @@ def test_model_requests_a_stronger_model(tmp_path: Path) -> None:
     assert ESCALATION_TOOL_NAME not in chats.strong.bind_calls[-1]["tools"]
 
 
-def test_two_failed_assessments_escalate_automatically(tmp_path: Path) -> None:
+def test_deterministic_not_found_errors_do_not_escalate(tmp_path: Path) -> None:
     root = sandbox(tmp_path)
     settings = make_settings(root)
     missing = [
         ai_tool_call("files__read_text", {"path": str(root / name)}) for name in ("x.txt", "y.txt")
     ]
-    chats = Chats(settings, fast=[PLAN, *missing], strong=[finish(False, "both missing")])
+    chats = Chats(settings, fast=[PLAN, *missing, finish(False, "both missing")])
     result, _, _ = run(tmp_path, PLAIN_GOAL, chats, settings=settings)
-    assert [s.ok for s in result.steps] == [False, False]
-    assert result.tier.escalated
-    assert [p["source"] for p in escalations(result)] == ["auto"]
-    assert chats.calls == [settings.model_id, settings.strong_model_id]
+    assert [s.error_kind for s in result.steps] == ["not_found", "not_found"]
+    assert not result.tier.escalated and result.tier.final == "fast"
+    assert escalations(result) == []
+    assert chats.calls == [settings.model_id]
     assert result.outcome is Outcome.FAILED
 
 

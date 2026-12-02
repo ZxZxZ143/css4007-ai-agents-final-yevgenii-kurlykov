@@ -264,8 +264,8 @@ class AgentNodes:
             source=self.s.source,
         )
 
-    def _assess(self, state: AgentState, ok: bool) -> Update:
-        self.d.tiers.record_assessment(ok)
+    def _assess(self, state: AgentState, ok: bool, error_kind: str | None = None) -> Update:
+        self.d.tiers.record_assessment(ok, error_kind)
         return {"consecutive_failures": 0 if ok else state.get("consecutive_failures", 0) + 1}
 
     def _after(self, state: AgentState, upd: Update, good: bool, why: str) -> Update:
@@ -334,7 +334,7 @@ class AgentNodes:
             "steps": [*state.get("steps", []), rec.model_dump(mode="json")],
             "consecutive_denials": denials,
             "consecutive_user_denials": user_denials,
-            **self._assess(state, False),
+            **self._assess(state, False, error_kind),
         }
         stop = None
         if user and (self.s.source != "model" or user_denials >= MAX_USER_DENIALS):
@@ -492,7 +492,11 @@ class AgentNodes:
         except (ToolError, ValueError) as exc:
             text = f"Invalid call: {exc}"[:300]
             msgs.append(ToolMessage(content=text, tool_call_id=call_id))
-            upd: Update = {"messages": msgs, "next_node": "act", **self._assess(state, False)}
+            upd: Update = {
+                "messages": msgs,
+                "next_node": "act",
+                **self._assess(state, False, "invalid_args"),
+            }
             return self._stop_if_looping(upd)
         key = recovery.action_key(action.tool, action.canonical_args())
         ledger = state.get("failures", {})
@@ -653,7 +657,7 @@ class AgentNodes:
             note = recovery.block_note(ledger, key)
             messages.append(HumanMessage(content=note))
             self._emit_recovery("action_blocked", action.tool, recovery.failure_count(ledger, key))
-        upd: Update = {"messages": messages, **self._assess(state, rec.ok)}
+        upd: Update = {"messages": messages, **self._assess(state, rec.ok, rec.error_kind)}
         why = f"step {action.tool} " + ("failed" if not rec.ok else "not verified")
         return self._after(state, upd, rec.ok and rec.verified, why)
 
