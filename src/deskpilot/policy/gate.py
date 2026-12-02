@@ -204,7 +204,8 @@ class ActionGate:
         if declared is None:
             return _deny(action, action.risk_class, ReasonCode.UNKNOWN_TOOL, "unknown tool")
         risk = _higher(declared, action.risk_class)
-        if ProvenanceFlag.FAST_PATH in action.provenance and risk is not RiskClass.READ:
+        fast = ProvenanceFlag.FAST_PATH in action.provenance
+        if fast and risk not in (RiskClass.READ, RiskClass.MODIFY):
             return _deny(action, risk, ReasonCode.ARGS_INVALID, "fast path may only propose reads")
         if risk is RiskClass.FORBIDDEN:
             return _deny(action, risk, ReasonCode.FORBIDDEN_RISK_CLASS, "forbidden action")
@@ -219,6 +220,10 @@ class ActionGate:
             return _make(action, risk, ReasonCode.READ_ALLOWED)
         if risk is RiskClass.MODIFY:
             channel = self._settings.approvals.modify
+            if channel == "none" and fast:  # fast-path MODIFY always needs approval
+                return _make(
+                    action, risk, ReasonCode.MODIFY_APPROVAL_REQUIRED, ApprovalChannel.TEXT
+                )
             if channel == "none":
                 if not self._risky:
                     return _make(action, risk, ReasonCode.MODIFY_ALLOWED_BY_SETTINGS)

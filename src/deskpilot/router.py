@@ -20,6 +20,8 @@ from deskpilot.settings import Settings
 TOOL_APP_OPEN: Final = "app.open"
 TOOL_FILES_OPEN: Final = "files.open"
 TOOL_URL_OPEN: Final = "browser.open_url"
+TOOL_APP_FOCUS: Final = "app.focus"
+TOOL_APP_CLOSE: Final = "app.close"
 
 MAX_GOAL_LENGTH: Final = 200
 MAX_URL_LENGTH: Final = 500
@@ -120,6 +122,12 @@ _APP_ONLY_VERBS: Final = frozenset(
     {"запусти", "запустите", "запустить", "включи", "launch", "start", "run"}
 )
 
+_CLOSE_VERBS: Final = frozenset({"закрой", "закройте", "закрыть", "close"})
+_FOCUS_PREFIX: Final = re.compile(
+    r"^(?:(?:переключись|переключиться)\s+на|перейди\s+(?:в|на)|покажи|switch\s+to|focus(?:\s+on)?)\s+",
+    re.I,
+)
+
 _APP_ALIASES: Final = {
     "блокнот": "notepad",
     "блокнотик": "notepad",
@@ -190,6 +198,7 @@ class _Target(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     intent: str
+    risk: RiskClass = RiskClass.READ
     tool: str
     args: dict[str, str]
     paths: tuple[str, ...] = ()
@@ -204,18 +213,23 @@ def _fold(text: str) -> str:
     return " ".join(text.lower().replace("ё", "е").split())
 
 
-def _resolve_app(obj: str, settings: Settings) -> _Target | None:
+_APP_ACTIONS: Final = {
+    "open": ("open_app", TOOL_APP_OPEN, RiskClass.READ, "Открыть приложение"),
+    "focus": ("focus_app", TOOL_APP_FOCUS, RiskClass.READ, "Переключиться на приложение"),
+    "close": ("close_app", TOOL_APP_CLOSE, RiskClass.MODIFY, "Закрыть приложение"),
+}
+
+
+def _resolve_app(obj: str, settings: Settings, action: str = "open") -> _Target | None:
     allowed = {entry.lower(): entry for entry in settings.app_allowlist}
     key = _fold(obj)
     app_id = _APP_ALIASES.get(key, key)
     if app_id not in allowed or app_id.removesuffix(".exe") in _DENIED_APPS:
         return None
     app = allowed[app_id]
+    intent, tool, risk, label = _APP_ACTIONS[action]
     return _Target(
-        intent="open_app",
-        tool=TOOL_APP_OPEN,
-        args={"app": app},
-        summary=f"Открыть приложение: {app}",
+        intent=intent, tool=tool, risk=risk, args={"app": app}, summary=f"{label}: {app}"
     )
 
 
@@ -321,7 +335,7 @@ def _strip_object(rest: str) -> tuple[str, bool]:
 
 
 def route(goal: str, settings: Settings, run_id: str) -> RouteDecision:
-    """Return a gate-ready READ action for a simple "open" request, else `model`."""
+    """Return a gate-ready action for a simple open/focus/close-app request, else `model`."""
     if not goal.strip() or len(goal) > MAX_GOAL_LENGTH:
         return _model("empty or too long")
     if any(c in goal for c in "\n\r\t;|`") or "&&" in goal:
@@ -340,13 +354,17 @@ def route(goal: str, settings: Settings, run_id: str) -> RouteDecision:
     while (m := re.match(rf"^{_FILLER}\s+", rest, re.I)) is not None:
         rest = rest[m.end() :]
 
-    head = re.match(r"^(\S+?)(?:-ка)?(?:\s+|$)", rest)
-    if head is None:
-        return _model("no verb")
-    verb = head.group(1).lower().replace("ё", "е")
-    if verb not in _OPEN_VERBS | _APP_ONLY_VERBS:
-        return _model("no open verb")
-    rest = rest[head.end() :]
+    focus = _FOCUS_PREFIX.match(rest)
+    if focus is not None:
+        verb, rest = "focus", rest[focus.end() :]
+    else:
+        head = re.match(r"^(\S+?)(?:-ка)?(?:\s+|$)", rest)
+        if head is None:
+            return _model("no verb")
+        verb = head.group(1).lower().replace("ё", "е")
+        if verb not in _OPEN_VERBS | _APP_ONLY_VERBS | _CLOSE_VERBS:
+            return _model("no open verb")
+        rest = rest[head.end() :]
     while (m := re.match(rf"^{_FILLER}\s+", rest, re.I)) is not None:
         rest = rest[m.end() :]
     while (m := re.search(rf"\s+{_FILLER}$", rest, re.I)) is not None:
@@ -356,7 +374,8 @@ def route(goal: str, settings: Settings, run_id: str) -> RouteDecision:
     if not obj:
         return _model("no clean object")
 
-    target = _resolve_app(obj, settings)
+    app_action = "focus" if verb == "focus" else "close" if verb in _CLOSE_VERBS else "open"
+    target = _resolve_app(obj, settings, app_action)
     if target is None and verb in _OPEN_VERBS:
         target = _resolve_folder(obj, settings) or _resolve_path(obj, quoted) or _resolve_url(obj)
     if target is None:
@@ -365,7 +384,7 @@ def route(goal: str, settings: Settings, run_id: str) -> RouteDecision:
     action = ActionRequest(
         run_id=run_id,
         tool=target.tool,
-        risk_class=RiskClass.READ,
+        risk_class=target.risk,
         args=target.args,
         paths=target.paths,
         provenance=frozenset({ProvenanceFlag.FAST_PATH}),
