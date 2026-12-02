@@ -36,7 +36,6 @@ MAX_GOAL = 300
 MAX_SUMMARY = 400
 MAX_ACTIONS = 5
 MAX_ARG_VALUE = 120
-MAX_ARGS_PER_ACTION = 4
 MAX_HISTORY_CHARS = 2000
 
 HISTORY_HEADER = (
@@ -60,14 +59,41 @@ def _text(value: object, limit: int) -> str:
     return str(redact(str(value)[: limit * 4]))[:limit]
 
 
-def _action(tool: str, args: dict[str, Any], ok: bool) -> dict[str, Any]:
-    scalars = {
-        str(k): (_text(v, MAX_ARG_VALUE) if isinstance(v, str) else v)
-        for k, v in args.items()
-        if isinstance(v, str | int | float | bool)
-    }
-    kept = dict(list(scalars.items())[:MAX_ARGS_PER_ACTION])
+ARG_ALLOWLIST = frozenset({"path", "src", "dst", "url", "app", "name", "query", "pattern"})
+MAX_FILE_BYTES = 64 * 1024
+TAINTED_SUMMARY = "(summary omitted: run read untrusted content)"
+
+
+def _action(tool: str, args: dict[str, Any], ok: bool, *, tainted: bool = False) -> dict[str, Any]:
+    """One action; only allowlisted short scalar args, none at all for a tainted step."""
+    kept: dict[str, Any] = {}
+    for k, v in args.items():
+        if tainted or k not in ARG_ALLOWLIST or not isinstance(v, str | int | float | bool):
+            continue
+        kept[str(k)] = _text(v, MAX_ARG_VALUE) if isinstance(v, str) else v
     return {"tool": _text(tool, 80), "args": redact(kept), "ok": bool(ok)}
+
+
+def _clean_entry(raw: Any) -> dict[str, Any] | None:
+    """Re-apply every limit to an entry read from disk (the file is not trusted)."""
+    try:
+        if not isinstance(raw, dict) or not isinstance(raw["ts"], int | float):
+            return None
+        actions = [
+            _action(a["tool"], a["args"], a["ok"])
+            for a in raw["actions"][:MAX_ACTIONS]
+            if isinstance(a, dict) and isinstance(a["args"], dict)
+        ]
+        return {
+            "ts": float(raw["ts"]),
+            "goal": _text(raw["goal"], MAX_GOAL),
+            "outcome": _text(raw["outcome"], 20),
+            "stop_reason": _text(raw["stop_reason"], 80),
+            "actions": actions,
+            "summary": _text(raw["summary"], MAX_SUMMARY),
+        }
+    except (KeyError, TypeError, IndexError):
+        return None
 
 
 class SessionStore:
@@ -77,11 +103,13 @@ class SessionStore:
 
     def _read(self) -> list[dict[str, Any]]:
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            raw = data["entries"]
+            if self.path.stat().st_size > MAX_FILE_BYTES:
+                return []
+            raw = json.loads(self.path.read_text(encoding="utf-8"))["entries"]
             if not isinstance(raw, list):
                 return []
-            return [e for e in raw if isinstance(e, dict) and isinstance(e.get("ts"), int | float)]
+            cleaned = (_clean_entry(e) for e in raw[-MAX_ENTRIES:])
+            return [e for e in cleaned if e is not None]
         except (OSError, ValueError, KeyError, TypeError):
             return []
 
@@ -104,8 +132,12 @@ class SessionStore:
             "goal": _text(goal, MAX_GOAL),
             "outcome": _text(result.outcome.value, 20),
             "stop_reason": _text(result.stop_reason, 80),
-            "actions": [_action(s.tool, s.args, s.ok) for s in result.steps[:MAX_ACTIONS]],
-            "summary": _text(result.summary, MAX_SUMMARY),
+            "actions": [
+                _action(s.tool, s.args, s.ok, tainted=s.tainted) for s in result.steps[:MAX_ACTIONS]
+            ],
+            "summary": TAINTED_SUMMARY
+            if any(s.tainted for s in result.steps)
+            else _text(result.summary, MAX_SUMMARY),
         }
         entries = [*self.load(), entry][-MAX_ENTRIES:]
         self._write(entries)

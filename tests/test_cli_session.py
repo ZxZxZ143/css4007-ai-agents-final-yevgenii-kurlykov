@@ -20,7 +20,7 @@ class Session(Env):
 
     @property
     def session_file(self) -> Path:
-        return self.appdata / "DeskPilot" / "sessions" / "current.json"
+        return self.appdata / "DeskPilot" / "sessions" / "mock.json"
 
     def go(self, goal: str, *extra: str) -> int:
         def make(_model_id: str) -> BaseChatModel:
@@ -67,3 +67,13 @@ def test_refused_run_is_not_recorded(ses: Session) -> None:
 def test_no_real_appdata_needed(ses: Session) -> None:
     ses.go("открой блокнот")
     assert str(ses.appdata) in str(ses.session_file) and ses.session_file.is_file()
+
+
+def test_mock_uses_its_own_file_and_new_session_clears_only_it(ses: Session) -> None:
+    real = ses.session_file.with_name("current.json")
+    real.parent.mkdir(parents=True)
+    real.write_text("{}", encoding="utf-8")
+    ses.go("открой блокнот")
+    assert ses.session_file.is_file() and real.read_text(encoding="utf-8") == "{}"
+    ses.go("открой блокнот", "--new-session")
+    assert real.is_file()

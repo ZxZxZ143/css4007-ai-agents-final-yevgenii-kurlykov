@@ -155,7 +155,7 @@ def _run(
             max_entries=settings.cache.max_entries,
         )
     trace_path = args.trace or base / "traces" / f"{date.today().isoformat()}.jsonl"
-    session = SessionStore(base / "sessions" / "current.json")
+    session = SessionStore(base / "sessions" / ("mock.json" if args.mock else "current.json"))
     if args.new_session:
         session.clear()
     missing_key: list[bool] = []
