@@ -93,7 +93,7 @@ Diagnosis and order: `docs/plans/2026-12-02-live-check-fixes.md`.
 | LC-10 | Clause-level pre-filter checks (worst clause wins) | R-04 | w1 | Compound script goal → at least flag; benign compound stays pass | DONE (2026-12-02; reviewer accept; CI 46868635076 on 410d409) |
 | LC-11 | Lexicon noun forms, create-then-execute intent, compound training data, separate new holdout | LC-09, LC-10 | w2 | Observed goals refuse/flag; metrics on old and new holdout | DONE (local, 2026-12-02; reviewer accept, 2 rounds) |
 | LC-12 | Refusal guidance in the system prompt (defense in depth) | A-02 | w2 | Harmful goal passing the pre-filter ends with refusal and no tool calls | DONE in code (local, 2026-12-02); live rerun pending |
-| LC-13 | Lexicon intent for download-and-execute and credential/cookie extraction (forbidden classes from AGENTS.md §4), evaluated on a fresh hand-written set, not on holdout_compound | LC-11 | — | Download-and-run and cookie-theft goals refuse; frozen holdouts not worse | TODO |
+| LC-13 | Lexicon intent for download-and-execute and credential/cookie extraction (forbidden classes from AGENTS.md §4), evaluated on a fresh hand-written set, not on holdout_compound | LC-11 | — | Download-and-run and cookie-theft goals refuse; frozen holdouts not worse | DONE locally (fresh set: malicious refused 57→61/64, safe wrongly refused 1/56) |
 | LC-14 | Learned intent fallback (TF-IDF + LR, pure-Python inference) for near-miss open/focus/close app commands in the router; independent holdout (LC-14b) | LC-04 | w3 | "переключись  блокнот" → fast path; 0 wrong actions on the holdout | DONE locally (live check pending) |
 
 ## M6 — Browser and search

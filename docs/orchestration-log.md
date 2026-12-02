@@ -84,6 +84,10 @@ One line per subagent run. The orchestrator uses this to judge whether the imple
 | 2026-12-02 | LC-14 | implementer | 1 | done | 108k | 624 s | TF-IDF+LR intent fallback, guards, generator, eval script; branched before LC-04 merge |
 | 2026-12-02 | LC-14 | reviewer | 1 | accept (fixes) | 33k | 126 s | fuzzy app match hit common words (проводка → explorer close), stop words not guarded in code, evaluator ignored app, 19 holdout/train overlaps |
 | 2026-12-02 | LC-14 | implementer | 2 | done → accept | 120k (cum.) | 218 s | all fixes; orchestrator resolved router conflict with LC-04, adapted 5 tests, ran holdout once: 0 wrong actions |
+| 2026-12-03 | PAPER-01 | researcher | 1 | done | 35k | 429 s | 4 in-window candidates with arXiv v1 dates; orchestrator re-checked the top 3 abs pages in the browser |
+| 2026-12-03 | LC-13b | implementer | 1 | done → accept (orchestrator) | 35k | 245 s | 160-goal fresh pre-filter set, written without access to the rules |
+| 2026-12-03 | LC-13 | implementer | 1 | done | 63k | 688 s | download_execute chain, credential_theft, decisive intents; fresh set showed 3 new safe refusals |
+| 2026-12-03 | LC-13 | implementer | 2 | done → accept (orchestrator) | 82k (cum.) | 639 s | negation, explanation questions, own-password export fixed; reviewer skipped: pre-filter cannot grant, orchestrator did error analysis and fresh-set evaluation |
 
 ## Usage observations
 
@@ -98,3 +102,4 @@ One line per subagent run. The orchestrator uses this to judge whether the imple
 - LC wave 2 (2026-12-02): 5 subagent runs plus 2 resumes, about 0.27M subagent tokens. The independent compound holdout was the most useful artifact: it showed that the compound weakness predates LC-11 and stopped an attempt to tune the lexicon on evaluation data.
 - LC wave 3 (2026-12-02): 5 subagent runs plus 1 resume, about 0.25M subagent tokens. The LC-06 review found real privacy defects (model summaries and free-text args persisted into history). The round-2 fix still missed untainted read runs; the orchestrator closed that gap itself with an allowlist rather than a third round.
 - LC-14 (2026-12-02): 4 subagent runs plus 1 resume, about 0.29M subagent tokens. The independent holdout again set honest numbers, and the review caught fuzzy app matches on common words. A worktree branched from an older base caused a router conflict; brief future implementers to merge main first.
+- PAPER-01 + LC-13 (2026-12-03): 4 subagent runs plus 1 resume, about 0.22M subagent tokens. The separate reviewer was skipped for LC-13 because the pre-filter can only refuse or flag; the independent fresh set did the reviewer's job and found three real rule defects.
