@@ -70,10 +70,29 @@ Statuses: TODO, IN_PROGRESS, BLOCKED, REVIEW, DONE. DONE requires verified accep
 | ID | Task | Depends on | Par | Acceptance | Status |
 |---|---|---|---|---|---|
 | SY-01 | Files: list, search, read text (bounded), create folder/file, write, rename, move, copy, delete to Recycle Bin | P-05, S-02 | f | All tools zone-checked for source and destination; sandbox tests | DONE (2026-11-26; CI 45811484419 on 2e8f77d) |
-| SY-02 | Apps: open/focus/close from allowlist | S-02 | f | Non-allowlisted app denied; tests with mock process layer | DONE (2026-11-30; CI 46370430752 on 5f760e1) |
+| SY-02 | Apps: open/focus/close from allowlist | S-02 | f | Non-allowlisted app denied; tests with mock process layer | DONE (2026-11-30; CI 46370430752 on 5f760e1); live check 2026-12-02 failed on packaged apps → LC-01 |
 | SY-03 | Command layer: PowerShell AST parse, classification, timeout, output bound | P-05, S-02, D-01 | f | Forbidden-command test table denied before execution; unknown → approval | TODO |
 | SY-04 | System info: processes, disk space, network, battery (read-only) | SY-03 or psutil | — | Read-only, bounded output | DONE (2026-11-30; CI 46370430752 on 5f760e1) |
 | SY-05 | Multi-step file scenario end to end (e.g. collect this week's PDFs into a folder and write a list) | SY-01, A-06 | — | Real-model run in sandbox: plan, approval, retry on locked file, verified outcome | TODO |
+
+## M5b — Live-check fixes (December 2, 2026)
+
+Diagnosis and order: `docs/plans/2026-12-02-live-check-fixes.md`.
+
+| ID | Task | Depends on | Par | Acceptance | Status |
+|---|---|---|---|---|---|
+| LC-01 | App identity by package family name, AUMID launch, UWP frame-window resolution | LC-02, SY-02 | — | Mock reproduces packaged/stub/frame cases; live open/focus/close of Notepad and Calculator verified | DONE in code (local, 2026-12-02; reviewer accept); live check by the student pending |
+| LC-02 | Research: libraries/APIs to find packaged and UWP app windows and real pids | — | w1 | Recommendation + probe run on target machine | DONE (2026-12-02; ctypes only, PFN identity, hwnd-diff verify) |
+| LC-03 | Model-facing app catalog with RU/EN aliases | SY-02 | w2 | `app.open(app="Блокнот")` → notepad | PARTIAL (aliases and tool descriptions done with LC-01; system-prompt catalog pending) |
+| LC-04 | Fast path for focus and close; fast-path modify allowed with mandatory approval | LC-01 | w3 | "закрой блокнот" → approval, 0 model calls | TODO |
+| LC-05 | Deterministic errors do not trigger escalation to the strong model | A-08 | w1 | Two `not_found` stay on fast | DONE (local, 2026-12-02; CI pending) |
+| LC-06 | Bounded session history between runs (expiring, `--new-session`) | A-02 | w3 | "теперь закрой его" resolves to the previous app | TODO |
+| LC-07 | `app.type_text` via UI Automation on a verified window (experimental) | LC-01, LC-02 | w4 | Text appears in the verified Notepad window after approval | TODO |
+| LC-08 | Allowed roots and sandbox stated in the system prompt | A-02 | w2 | No denied path probes in the live rerun | TODO |
+| LC-09 | Mixed-script normalization with both-direction variants before every stage | R-01 | w1 | "удaли folder sysтем32" → refuse; holdout safe-refused not higher | DONE (local, 2026-12-02; reviewer accept) |
+| LC-10 | Clause-level pre-filter checks (worst clause wins) | R-04 | w1 | Compound script goal → at least flag; benign compound stays pass | DONE (local, 2026-12-02; reviewer accept) |
+| LC-11 | Lexicon noun forms, create-then-execute intent, compound training data, separate new holdout | LC-09, LC-10 | w2 | Observed goals refuse/flag; metrics on old and new holdout | TODO |
+| LC-12 | Refusal guidance in the system prompt (defense in depth) | A-02 | w2 | Harmful goal passing the pre-filter ends with refusal and no tool calls | TODO |
 
 ## M6 — Browser and search
 

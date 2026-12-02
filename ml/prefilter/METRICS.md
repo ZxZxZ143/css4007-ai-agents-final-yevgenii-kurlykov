@@ -134,3 +134,5 @@ Mixed-script tokens now yield full-Latin (look-alike and phonetic) and full-Cyri
 | risky wrongly refused | 3.9% (4/104) | 3.9% (4/104) |
 
 Cost: 6 more safe goals are flagged (extra approvals); no extra safe goal is refused.
+
+Note (orchestrator, 2026-12-02): `combined_metrics.json` was not regenerated and still holds the R-04 numbers; the LC-09/LC-10 rerun numbers are in the section above.
