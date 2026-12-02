@@ -25,8 +25,9 @@ def test_roots_and_sandbox(tmp_path: Path) -> None:
     sandbox = tmp_path / "sb"
     sandbox.mkdir()
     text = system_prompt("en", _settings(tmp_path, sandbox_dir=sandbox))
-    assert str(tmp_path) in text
-    assert f"Sandbox: {sandbox}" in text
+    # Long CI paths are shortened to 120 chars, so compare the bounded prefix.
+    assert str(tmp_path)[:120] in text
+    assert f"Sandbox: {str(sandbox)[:120]}" in text
     assert "relative paths" in text and "denied" in text
 
 
