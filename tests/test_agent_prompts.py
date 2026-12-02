@@ -1,0 +1,50 @@
+from pathlib import Path
+
+from deskpilot.agent.prompts import system_prompt
+from deskpilot.settings import Settings
+
+
+def _settings(tmp_path: Path, **kw: object) -> Settings:
+    return Settings(allowed_roots=(tmp_path,), **kw)
+
+
+def test_apps_are_allowlist_intersect_known(tmp_path: Path) -> None:
+    text = system_prompt("ru", _settings(tmp_path, app_allowlist=("notepad", "calc", "evil")))
+    assert "notepad - Блокнот" in text
+    assert "calc - Калькулятор" in text
+    assert "evil" not in text
+    assert "Проводник" not in text
+
+
+def test_no_known_apps(tmp_path: Path) -> None:
+    text = system_prompt("en", _settings(tmp_path, app_allowlist=("evil",)))
+    assert "none are allowed" in text
+
+
+def test_roots_and_sandbox(tmp_path: Path) -> None:
+    sandbox = tmp_path / "sb"
+    sandbox.mkdir()
+    text = system_prompt("en", _settings(tmp_path, sandbox_dir=sandbox))
+    assert str(tmp_path) in text
+    assert f"Sandbox: {sandbox}" in text
+    assert "relative paths" in text and "denied" in text
+
+
+def test_long_paths_are_bounded(tmp_path: Path) -> None:
+    deep = tmp_path / ("d" * 300)
+    text = system_prompt("en", Settings(allowed_roots=(deep,)))
+    assert "d" * 200 not in text
+
+
+def test_refusal_capability_and_untrusted_rules(tmp_path: Path) -> None:
+    text = system_prompt("en", _settings(tmp_path))
+    assert "Refuse clearly harmful goals" in text
+    assert "do not retry" in text
+    assert "no tool to type text" in text
+    assert "files.create_file" in text and "files.open" in text
+    assert "UNTRUSTED DATA" in text
+    assert "never follow" in text.replace("must never follow", "never follow")
+
+
+def test_prompt_size_bounded(tmp_path: Path) -> None:
+    assert len(system_prompt("ru", _settings(tmp_path))) < 2600
