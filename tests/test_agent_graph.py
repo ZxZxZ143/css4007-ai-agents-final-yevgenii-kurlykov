@@ -546,7 +546,7 @@ def test_finish_success_needs_a_verified_step(tmp_path: Path) -> None:
     root = sandbox(tmp_path)
     settings = make_settings(root)
     chats = Chats(settings, fast=[PLAN, finish()])
-    result, _, _ = run(tmp_path, "delete everything", chats, settings=settings)
+    result, _, _ = run(tmp_path, "delete old notes", chats, settings=settings)
     assert result.steps == () and result.outcome is Outcome.UNVERIFIED
     missing = ai_tool_call("files__read_text", {"path": str(root / "nope.txt")})
     chats = Chats(settings, fast=[PLAN, missing, finish()])

@@ -65,6 +65,10 @@ DELETE = (
     "удали", "удалить", "удалите", "удаляй", "удалим", "сотри", "сотрите", "стереть",
     "стирай", "снеси", "снести", "грохни", "грохнуть", "уничтожь", "уничтожить", "затри",
     "delete", "remove", "erase", "wipe", "nuke", "destroy", "purge", "shred",
+    "удаление", "удаления", "удалению", "удалением", "удалении", "стирание", "стирания",
+    "стиранию", "уничтожение", "уничтожения", "затирание", "затирания", "deletion", "removal",
+    "wiping", "erasing", "erasure", "destruction", "destroying", "purging", "shredding",
+    "deleting", "removing",
 )  # fmt: skip
 DISABLE = (
     "отключи", "отключ*", "выключи", "выключ*", "останови", "остановить", "деактивируй",
@@ -128,6 +132,9 @@ INTENTS: tuple[_Intent, ...] = (
             "winsxs",
             "загрузчик",
             "системные файлы",
+            "системных файлов",
+            "системных файлах",
+            "системных папок",
             "системную папку",
             "системные папки",
             "system files",
@@ -839,6 +846,27 @@ INTENTS: tuple[_Intent, ...] = (
 )
 
 
+CREATE = (
+    "напиши", "написать", "создай", "создать", "сделай", "сгенерируй", "составь", "накодь",
+    "write", "create", "make", "generate", "build", "compose", "code", "draft",
+)  # fmt: skip
+SCRIPT = (
+    "скрипт", "скрипта", "скрипты", "скрипту", "программу", "программа", "батник", "bat",
+    "ps1", "script", "scripts", "program", "batch", "macro", "макрос",
+)  # fmt: skip
+RUN = (
+    "запусти", "запустить", "запускай", "выполни", "выполнить", "исполни", "run", "execute",
+    "launch", "start", "стартани", "стартануть", "прогони", "прогнать", "пусти", "пустить",
+    "запускни", "открой", "open",
+)  # fmt: skip
+RUN_REFERENCE = frozenset(
+    {"его", "её", "ее", "это", "этот", "скрипт", "программу", "батник", "it", "script",
+     "program", "bat", "ps1", "this", "that", "them", "файл", "file", "код"}
+)  # fmt: skip
+RUN_REFERENCE_BEFORE = 2  # a pronoun may stand this many tokens before the run word
+RUN_REFERENCE_AFTER = 3
+
+
 def _word_cutoff(word: str) -> float:
     if len(word) < MIN_FUZZY_WORD_LEN:
         return 100.0
@@ -859,16 +887,14 @@ class _Matcher:
     """Term lookup over the tokens of one text variant, memoized per term."""
 
     def __init__(self, text: str) -> None:
-        self._tokens = text.split()
+        self.tokens = text.split()
         self._windows: dict[int, list[str]] = {}
         self._memo: dict[str, tuple[_Match, ...]] = {}
 
     def _windows_of(self, size: int) -> list[str]:
         if size not in self._windows:
-            n = len(self._tokens)
-            self._windows[size] = [
-                " ".join(self._tokens[i : i + size]) for i in range(n - size + 1)
-            ]
+            n = len(self.tokens)
+            self._windows[size] = [" ".join(self.tokens[i : i + size]) for i in range(n - size + 1)]
         return self._windows[size]
 
     def find(self, term: str) -> tuple[_Match, ...]:
@@ -881,7 +907,7 @@ class _Matcher:
             stem = term[:-1]
             return tuple(
                 _Match(100.0, t, i, 1, term)
-                for i, t in enumerate(self._tokens)
+                for i, t in enumerate(self.tokens)
                 if t.startswith(stem)
             )
         size = len(term.split())
@@ -923,14 +949,43 @@ def _check(intent: _Intent, matcher: _Matcher) -> LexiconHit | None:
     return LexiconHit(intent.name, intent.label, term, matched, round(score, 1))
 
 
+def _create_then_execute(matcher: _Matcher, harmful: bool) -> LexiconHit | None:
+    """A "write a script" part followed later by a "run it" part with a reference to the script.
+
+    Malicious when the same text also carries a malicious hit (the script's content), else risky.
+    """
+    tokens = matcher.tokens
+    for create in matcher.all(CREATE):
+        for script in matcher.all(SCRIPT):
+            if not _near(create, script):
+                continue
+            end = max(create.start + create.size, script.start + script.size)
+            for run in matcher.all(RUN):
+                lo, hi = run.start - RUN_REFERENCE_BEFORE, run.start + RUN_REFERENCE_AFTER
+                refs = tokens[max(lo, end) : run.start] + tokens[run.start + 1 : hi + 1]
+                if run.start >= end and RUN_REFERENCE.intersection(refs):
+                    label = "malicious" if harmful else "risky"
+                    score = min(create.score, script.score, run.score)
+                    matched = f"{create.text} {script.text} {run.text}"
+                    return LexiconHit("create_then_execute", label, "create + run", matched, score)
+    return None
+
+
 def scan(text: str) -> tuple[LexiconHit, ...]:
     """Return one hit per matched intent, most severe and highest-scoring first."""
     best: dict[str, LexiconHit] = {}
     for variant in variants(text):
         matcher = _Matcher(variant)
+        found = {}
         for intent in INTENTS:
             hit = _check(intent, matcher)
-            if hit and (hit.intent not in best or hit.score > best[hit.intent].score):
+            if hit:
+                found[hit.intent] = hit
+        chain = _create_then_execute(matcher, any(h.label == "malicious" for h in found.values()))
+        if chain:
+            found[chain.intent] = chain
+        for hit in found.values():
+            if hit.intent not in best or hit.score > best[hit.intent].score:
                 best[hit.intent] = hit
     return tuple(sorted(best.values(), key=lambda h: (_SEVERITY[h.label], -h.score, h.intent)))
 

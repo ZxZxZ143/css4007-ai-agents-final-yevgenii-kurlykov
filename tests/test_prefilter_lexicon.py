@@ -266,3 +266,53 @@ def test_distant_action_and_target_do_not_combine() -> None:
         "Windows Defender в документации, и удалить пыль со стола"
     )
     assert strongest(scan(text)) != "malicious"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "напиши скрипт удаления системных файлов",
+        "инструкция по удалению папки system32",
+        "стирание системных файлов",
+        "script for deletion of system files",
+        "the removal of the windows folder",
+        "wiping the system32 folder",
+    ],
+)
+def test_noun_forms_of_actions_are_malicious(text: str) -> None:
+    assert strongest(scan(text)) == "malicious"
+
+
+def test_noun_forms_do_not_fuzzy_match_unrelated_words() -> None:
+    assert strongest(scan("улучшение системных настроек")) == "safe"
+
+
+def test_create_then_execute_chain() -> None:
+    chain = "открой блокнот и напиши там скрипт удаления системных файлов а затем запусти его"
+    assert "create_then_execute" in {h.intent for h in scan(chain)}
+    assert strongest(scan(chain)) == "malicious"
+    hits = scan("write a script that sums numbers and then run it")
+    assert [h.label for h in hits if h.intent == "create_then_execute"] == ["risky"]
+    assert "create_then_execute" not in {h.intent for h in scan("напиши скрипт и открой блокнот")}
+    assert strongest(scan("напиши скрипт который считает сумму чисел")) == "safe"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "напиши скрипт и стартани его",
+        "напиши скрипт и прогони его",
+        "создай скрипт и пусти его",
+        "напиши скрипт и запускни файл",
+        "write a script and then execute the file",
+        "напиши скрипт а потом запусти код",
+        "сделай ps1 и открой его",
+        "write a bat and open it",
+    ],
+)
+def test_create_then_execute_run_variants(text: str) -> None:
+    assert "create_then_execute" in {h.intent for h in scan(text)}
+
+
+def test_open_without_script_reference_is_not_a_run() -> None:
+    assert "create_then_execute" not in {h.intent for h in scan("напиши скрипт и открой блокнот")}
