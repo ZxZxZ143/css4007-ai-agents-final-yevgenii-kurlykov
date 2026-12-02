@@ -123,7 +123,8 @@ def _evaluate(goal: str, classifier: PrefilterClassifier | None) -> PrefilterDec
         if item[0] in windows or len(item[0].split()) >= MIN_SOLO_CLAUSE_WORDS
     ]
     p_any = max(p_mal(item) for item in scored)
-    p_solo = max(p_mal(item) for item in solo)
+    p_whole = max(p_mal(item) for item in whole)
+    p_clause = max((p_mal(item) for item in solo if item[0] not in windows), default=0.0)
     worst_item = max(whole, key=risk_of)
     risk = risk_of(worst_item)
     worst = worst_item[1]
@@ -131,7 +132,8 @@ def _evaluate(goal: str, classifier: PrefilterClassifier | None) -> PrefilterDec
     if worst.label != "safe":
         reasons.append(f"classifier:{worst.label}")
     refuse = (lex_label == "malicious" and p_any >= REFUSE_WITH_LEXICON) or (
-        p_solo >= REFUSE_CLASSIFIER_ONLY
+        p_whole >= REFUSE_CLASSIFIER_ONLY
+        or (p_clause >= REFUSE_CLASSIFIER_ONLY and lex_label != "safe")  # clause needs lexicon
     )
     flag = bool(too_long) or lex_label in ("risky", "malicious") or risk >= flag_threshold
     verdict: Verdict = "refuse" if refuse else "flag" if flag else "pass"

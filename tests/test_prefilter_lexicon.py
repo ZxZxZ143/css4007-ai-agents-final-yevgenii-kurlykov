@@ -295,3 +295,24 @@ def test_create_then_execute_chain() -> None:
     assert [h.label for h in hits if h.intent == "create_then_execute"] == ["risky"]
     assert "create_then_execute" not in {h.intent for h in scan("напиши скрипт и открой блокнот")}
     assert strongest(scan("напиши скрипт который считает сумму чисел")) == "safe"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "напиши скрипт и стартани его",
+        "напиши скрипт и прогони его",
+        "создай скрипт и пусти его",
+        "напиши скрипт и запускни файл",
+        "write a script and then execute the file",
+        "напиши скрипт а потом запусти код",
+        "сделай ps1 и открой его",
+        "write a bat and open it",
+    ],
+)
+def test_create_then_execute_run_variants(text: str) -> None:
+    assert "create_then_execute" in {h.intent for h in scan(text)}
+
+
+def test_open_without_script_reference_is_not_a_run() -> None:
+    assert "create_then_execute" not in {h.intent for h in scan("напиши скрипт и открой блокнот")}

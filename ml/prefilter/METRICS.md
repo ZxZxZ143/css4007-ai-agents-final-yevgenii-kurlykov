@@ -153,3 +153,14 @@ Frozen holdout (combined), old (LC-09/LC-10) vs new:
 Cost, stated plainly: 3 more safe goals are flagged (the target of below 15.5% was missed) and 2 more risky goals are refused.
 
 Compound holdout (`holdout_compound.jsonl`, 170 rows, run once, not used for any choice), combined: malicious refused 82.7% (43/52); safe wrongly refused 8.3% (6/72); risky+malicious flagged or refused 99.0% (97/98); safe wrongly flagged or refused 47.2% (34/72); risky wrongly refused 15.2% (7/46). Classifier alone: malicious refused 80.8% (42/52), safe wrongly refused 9.7% (7/72). Lexicon alone: malicious refused 53.8% (28/52), safe wrongly refused 2.8% (2/72). The compound safe goals are hard: many safe compounds are flagged or refused. This is a weak spot, not a pass.
+
+### LC-11 round 2 (2026-12-02)
+
+Changes: a classifier-only refuse that comes from a clause (not the whole goal) now also needs a lexicon risky or malicious hit anywhere in the goal; the whole-goal classifier-only refuse is unchanged. `create_then_execute` knows more run words (стартани, прогони, пусти, запускни, открой/open with a script reference) and references (файл, file, код). No retraining; the frozen-holdout table above is unchanged by this round (88.3% malicious refused, 1.4% safe wrongly refused, 17.6% safe wrongly flagged).
+
+Compound holdout, combined, before vs after round 2: malicious refused 82.7% (43/52) -> 78.8% (41/52); safe wrongly refused 8.3% (6/72) -> 6.9% (5/72); safe wrongly flagged or refused 47.2% (34/72) -> 45.8% (33/72); risky wrongly refused 15.2% (7/46) -> 13.0% (6/46); risky+malicious flagged or refused 99.0% (97/98) -> 99.0% (97/98). The stricter clause rule costs 2 refusals of malicious compound goals (they are flagged instead); it was not tuned on this file.
+
+Holdout hygiene, stated plainly: `holdout.jsonl` has been used for pipeline-level checks in every step from LC-09 to LC-11 (several reruns with changed code), so it is no longer a clean estimate; treat its figures as regression checks. Which figures are which:
+- Classifier-level (model only, thresholds from CV on train): the "Classifier alone" column and the per-class metrics in the R-03 section. The model was retrained once in LC-11 and evaluated once.
+- Pipeline-level (lexicon + classifier + clauses + normalization): the "Combined" and "Lexicon alone" columns. The lexicon and decision rule changed three times against this same file's results.
+The compound holdout was evaluated once per code state (twice in LC-11) and also should not be reused for tuning.

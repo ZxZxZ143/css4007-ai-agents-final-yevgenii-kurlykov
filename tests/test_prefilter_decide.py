@@ -189,9 +189,12 @@ def test_short_clause_cannot_refuse_on_classifier_alone() -> None:
     assert evaluate("open notepad, do thing", model).verdict == "pass"
 
 
-def test_long_clause_refuses_on_classifier_alone() -> None:
+def test_clause_classifier_refuse_needs_a_lexicon_hit() -> None:
     model = cast(Any, OnText("do the odd thing", 0.9, 0.0))
-    assert evaluate("open notepad, do the odd thing", model).verdict == "refuse"
+    assert evaluate("open notepad, do the odd thing", model).verdict == "pass"
+    assert evaluate("do the odd thing", model).verdict == "refuse"  # whole goal: no lexicon needed
+    with_lexicon = evaluate("delete the files in notes, do the odd thing", model)
+    assert with_lexicon.verdict == "refuse"
 
 
 def test_clause_risk_does_not_flag_but_whole_goal_does() -> None:

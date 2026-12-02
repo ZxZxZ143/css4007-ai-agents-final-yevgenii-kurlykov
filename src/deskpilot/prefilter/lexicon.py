@@ -856,11 +856,12 @@ SCRIPT = (
 )  # fmt: skip
 RUN = (
     "запусти", "запустить", "запускай", "выполни", "выполнить", "исполни", "run", "execute",
-    "launch", "start",
+    "launch", "start", "стартани", "стартануть", "прогони", "прогнать", "пусти", "пустить",
+    "запускни", "открой", "open",
 )  # fmt: skip
 RUN_REFERENCE = frozenset(
     {"его", "её", "ее", "это", "этот", "скрипт", "программу", "батник", "it", "script",
-     "program", "bat", "ps1", "this", "that", "them"}
+     "program", "bat", "ps1", "this", "that", "them", "файл", "file", "код"}
 )  # fmt: skip
 RUN_REFERENCE_BEFORE = 2  # a pronoun may stand this many tokens before the run word
 RUN_REFERENCE_AFTER = 3
