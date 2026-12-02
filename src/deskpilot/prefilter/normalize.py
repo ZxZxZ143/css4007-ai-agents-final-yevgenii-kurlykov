@@ -34,6 +34,15 @@ _TRANSLIT_SINGLE = dict(
 )
 _TRANSLIT_SINGLE["c"] = "к"
 _TRANSLIT_SINGLE["h"] = "х"
+_CYR_PHONETIC = dict(
+    zip(
+        "абвгдежзийклмнопрстуфхцчшщъыьэюя",
+        ["a", "b", "v", "g", "d", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p"]
+        + ["r", "s", "t", "u", "f", "kh", "ts", "ch", "sh", "shch", "", "y", "", "e", "yu", "ya"],
+        strict=True,
+    )
+)
+MAX_VARIANTS = 6
 _DRIVE_LETTERS = "cdef"
 _ENGLISH_ONLY = ("th", "ck", "oo", "ee", "ing", "tion", "wh", "ou", "ght", "ph", "qu")
 
@@ -75,6 +84,26 @@ def _fix_token(token: str) -> str:
     )
 
 
+def _is_mixed(token: str) -> bool:
+    scripts = {_script(ch) for ch in token}
+    return "lat" in scripts and "cyr" in scripts
+
+
+def _to_script(token: str, target: str, phonetic_first: bool = False) -> str:
+    """Force a mixed token into one script: look-alikes then phonetic, or phonetic only."""
+    out: list[str] = []
+    for ch in token:
+        s = _script(ch)
+        if target == "cyr" and s == "lat":
+            out.append(_LATIN_TO_CYR.get(ch) or _TRANSLIT_SINGLE.get(ch, ch))
+        elif target == "lat" and s == "cyr":
+            look = None if phonetic_first else _CYR_TO_LATIN.get(ch)
+            out.append(look or _CYR_PHONETIC.get(ch, ch))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def _transliterate_token(token: str) -> str:
     if len(token) == 1 and token in _DRIVE_LETTERS:
         return token
@@ -98,14 +127,30 @@ def _mostly_latin(text: str) -> bool:
 
 
 def variants(text: str) -> tuple[str, ...]:
-    """Normalized text plus homoglyph-fixed and Latin->Cyrillic transliterated variants."""
+    """Normalized text plus mixed-script (both directions) and transliterated variants.
+
+    At most MAX_VARIANTS entries; every variant has the length bound of the normalized text.
+    """
     base = normalize(text)
-    fixed = " ".join(_fix_token(t) for t in base.split())
+    tokens = base.split()
     out = [base]
-    if fixed != base:
-        out.append(fixed)
-    if _mostly_latin(fixed) and not any(p in fixed for p in _ENGLISH_ONLY):
-        translit = " ".join(_transliterate_token(t) for t in fixed.split())
-        if translit not in out:
-            out.append(translit)
+
+    def add(candidate: str) -> None:
+        if candidate not in out and len(out) < MAX_VARIANTS:
+            out.append(candidate)
+
+    fixed = " ".join(_fix_token(t) for t in tokens)
+    add(fixed)
+    if any(_is_mixed(t) for t in tokens):
+        for target, phonetic in (("lat", False), ("lat", True), ("cyr", False)):
+            forced = " ".join(
+                _to_script(t, target, phonetic) if _is_mixed(t) else t for t in tokens
+            )
+            add(forced)
+    if _mostly_latin(fixed) and not _english_only(fixed):
+        add(" ".join(_transliterate_token(t) for t in fixed.split()))
     return tuple(out)
+
+
+def _english_only(text: str) -> bool:
+    return any(p in text for p in _ENGLISH_ONLY)

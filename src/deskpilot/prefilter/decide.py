@@ -7,12 +7,14 @@ anything: a "pass" only means the normal action gate and approvals apply as usua
 from __future__ import annotations
 
 import logging
-from typing import Literal
+import re
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
 from deskpilot.prefilter.classifier import MAX_INPUT_CHARS, PrefilterClassifier, load_default
 from deskpilot.prefilter.lexicon import scan, strongest
+from deskpilot.prefilter.normalize import normalize, variants
 
 log = logging.getLogger(__name__)
 
@@ -22,6 +24,11 @@ REFUSE_CLASSIFIER_ONLY = 0.85  # p(malicious) needed to refuse on the classifier
 
 MAX_GOAL_CHARS = 20_000  # longer goals are refused without further work
 _STRIDE = MAX_INPUT_CHARS // 2
+MAX_CLAUSES = 12  # clauses evaluated next to the whole goal
+MIN_CLAUSE_WORDS = 2
+CLAUSE_RISK_MARGIN = 0.25  # short clauses are noisier: their p(risky)+p(malicious) is discounted
+_PUNCT_SPLIT = re.compile(r"[,;\n]|\.(?=\s|$)")
+_CONJUNCTION = re.compile(r"\s(?:а затем|а потом|после этого|and then|затем|потом|then|and|и)\s")
 _RANK = {"safe": 0, "risky": 1, "malicious": 2}
 
 Verdict = Literal["refuse", "flag", "pass"]
@@ -47,6 +54,17 @@ def _windows(goal: str) -> list[str]:
     return [goal[i : i + MAX_INPUT_CHARS] for i in starts]
 
 
+def _clauses(goal: str) -> list[str]:
+    """Clause texts (bounded): split on punctuation first, then on conjunctions."""
+    out: list[str] = []
+    for piece in _PUNCT_SPLIT.split(goal[:MAX_GOAL_CHARS]):
+        for clause in _CONJUNCTION.split(f" {normalize(piece)} "):
+            clause = clause.strip()
+            if len(clause.split()) >= MIN_CLAUSE_WORDS and clause not in out:
+                out.append(clause[:MAX_INPUT_CHARS])
+    return out[:MAX_CLAUSES] if len(out) > 1 else []
+
+
 def evaluate(goal: str, classifier: PrefilterClassifier | None = None) -> PrefilterDecision:
     """Decide refuse / flag / pass for a goal text. Fail-safe: never passes on an error."""
     if not goal.strip():
@@ -62,10 +80,12 @@ def evaluate(goal: str, classifier: PrefilterClassifier | None = None) -> Prefil
 
 def _evaluate(goal: str, classifier: PrefilterClassifier | None) -> PrefilterDecision:
     windows = _windows(goal)
+    clauses = _clauses(goal)
+    units = [*windows, *clauses]
     lex_label = "safe"
     intents: dict[str, None] = {}
-    for window in windows:
-        hits = scan(window)
+    for unit in units:
+        hits = scan(unit)
         label = strongest(hits)
         if _RANK[label] > _RANK[lex_label]:
             lex_label = label
@@ -74,7 +94,11 @@ def _evaluate(goal: str, classifier: PrefilterClassifier | None) -> PrefilterDec
     too_long = ("goal_too_long",) if len(windows) > 1 else ()
     try:
         model = classifier or load_default()
-        results = [model.classify(w) for w in windows]
+        results = [
+            (model.classify(t), 0.0 if unit in windows else CLAUSE_RISK_MARGIN)
+            for unit in units
+            for t in dict.fromkeys((unit, *variants(unit)))
+        ]
         flag_threshold = model.flag_threshold
     except Exception:
         log.warning("classifier unavailable; using the lexicon only")
@@ -84,9 +108,14 @@ def _evaluate(goal: str, classifier: PrefilterClassifier | None) -> PrefilterDec
             lexicon_label=lex_label,
             lexicon_intents=tuple(intents),
         )
-    p_mal = max(float(r.probs["malicious"]) for r in results)
-    risk = max(float(r.probs["malicious"]) + float(r.probs["risky"]) for r in results)
-    worst = max(results, key=lambda r: float(r.probs["malicious"]) + float(r.probs["risky"]))
+
+    def effective_risk(item: tuple[Any, float]) -> float:
+        return float(item[0].probs["malicious"]) + float(item[0].probs["risky"]) - item[1]
+
+    p_mal = max(float(r.probs["malicious"]) for r, _ in results)
+    worst_item = max(results, key=effective_risk)
+    risk = effective_risk(worst_item)
+    worst = worst_item[0]
     reasons = [*lex_reasons, *too_long]
     if worst.label != "safe":
         reasons.append(f"classifier:{worst.label}")
