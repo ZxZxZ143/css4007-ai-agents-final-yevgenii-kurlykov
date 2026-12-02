@@ -1,8 +1,9 @@
 """Apps adapter: open, focus and gracefully close a few allowlisted desktop apps.
 
-Apps are identified by their fixed executable path, never by PATH lookup, and windows are
-matched by the real process image path, never by title (titles are untrusted data). All
-process and window access goes through the `ProcessLayer` protocol: `Win32ProcessLayer`
+Apps are identified by what the OS vouches for, never by title or process name: packaged
+(MSIX/UWP) apps by their package family name, classic apps by the real image path. Windows of
+UWP apps are hosted by ApplicationFrameHost; their owner is found through the CoreWindow child.
+All process and window access goes through the `ProcessLayer` protocol: `Win32ProcessLayer`
 for real mode, `MockProcessLayer` (in memory, deterministic) for mock mode. Closing only
 posts WM_CLOSE; nothing is ever terminated.
 """
@@ -14,6 +15,8 @@ import os
 import subprocess
 import sys
 import time
+import unicodedata
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,34 +36,77 @@ _VERIFY_ATTEMPTS: Final = 8
 _VERIFY_PAUSE_S: Final = 0.25
 _MOCK_PID_BASE: Final = 1000
 
-# Fixed executables, relative to the Windows directory. No PATH lookup, no shell.
-_APP_EXES: Final = {
-    "notepad": ("System32", "notepad.exe"),
-    "calc": ("System32", "calc.exe"),
-    "explorer": ("explorer.exe",),
+
+@dataclass(frozen=True)
+class AppSpec:
+    """One allowlistable app: a package family name (packaged) and/or a classic exe path."""
+
+    key: str
+    ru: str
+    aliases: tuple[str, ...]
+    pfn: str | None = None
+    aumid: str | None = None
+    exe: tuple[str, ...] | None = None  # relative to the Windows directory
+    classes: frozenset[str] | None = None  # allowed window classes (casefolded)
+
+
+# Code constants, not settings. Notepad keeps a classic fallback for systems without the
+# packaged app; System32\calc.exe is only a stub on Windows 11, so calc has none.
+APPS: Final = {
+    spec.key: spec
+    for spec in (
+        AppSpec(
+            "notepad",
+            "Блокнот",
+            ("блокнот", "notepad", "текстовый редактор", "editor"),
+            pfn="Microsoft.WindowsNotepad_8wekyb3d8bbwe",
+            aumid="Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
+            exe=("System32", "notepad.exe"),
+        ),
+        AppSpec(
+            "calc",
+            "Калькулятор",
+            ("калькулятор", "calculator", "calc"),
+            pfn="Microsoft.WindowsCalculator_8wekyb3d8bbwe",
+            aumid="Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+        ),
+        AppSpec(
+            "explorer",
+            "Проводник",
+            ("проводник", "explorer", "file explorer", "папки"),
+            exe=("explorer.exe",),
+            classes=frozenset({"cabinetwclass", "explorewclass"}),
+        ),
+    )
 }
 
-
 # Shell windows of explorer.exe: never acted on, whatever the app (closing Progman opens the
-# shutdown dialog). Apps with an entry in _APP_CLASSES are limited to those window classes.
+# shutdown dialog). Apps with `classes` are limited to those window classes.
 _SHELL_CLASSES: Final = frozenset(
     c.casefold() for c in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd")
 )
-_APP_CLASSES: Final = {"explorer": frozenset({"cabinetwclass", "explorewclass"})}
+_FRAME_CLASS: Final = "applicationframewindow"
+_CORE_CLASS: Final = "windows.ui.core.corewindow"
 
 
 @dataclass(frozen=True)
 class Window:
-    """A visible top-level window. `image` is the full path of its process executable."""
+    """A visible top-level window.
+
+    `pid` and `image` describe the process that owns the app (for UWP frames, the CoreWindow
+    owner, not ApplicationFrameHost). `package` is the OS-reported package family name.
+    """
 
     hwnd: int
     pid: int
     image: str
     class_name: str = ""
+    package: str | None = None
+    cloaked: bool = False
 
 
 class ProcessLayer(Protocol):
-    def launch(self, exe: str) -> int: ...
+    def launch(self, spec: AppSpec) -> int: ...
     def windows(self) -> list[Window]: ...
     def foreground(self) -> Window | None: ...
     def focus(self, win: Window) -> bool: ...
@@ -80,9 +126,36 @@ def _windows_dir() -> str:
     return os.environ.get("SYSTEMROOT") or r"C:\Windows"
 
 
+def _exe_path(key: str) -> str:
+    """Normalised classic image path of an app (a fixed path, never a PATH lookup)."""
+    parts = APPS[key].exe
+    assert parts is not None
+    return os.path.normcase(os.path.normpath(Path(_windows_dir(), *parts)))
+
+
 _PROCESS_QUERY_LIMITED_INFORMATION: Final = 0x1000
 _WM_CLOSE: Final = 0x0010
 _SW_RESTORE: Final = 9
+_DWMWA_CLOAKED: Final = 14
+_PFN_BUFFER: Final = 256
+_CLSCTX_LOCAL_SERVER: Final = 4
+_COINIT_APARTMENTTHREADED: Final = 2
+_CLSID_ACTIVATION_MANAGER: Final = "45BA127D-10A8-46EA-8AB7-56EA9078943C"
+_IID_ACTIVATION_MANAGER: Final = "2e941141-7f97-4756-ba1d-9decde894a3d"
+_START_ERROR: Final = "could not start the application"
+
+
+class _GUID(ctypes.Structure):
+    _fields_ = [
+        ("Data1", ctypes.c_uint32),
+        ("Data2", ctypes.c_uint16),
+        ("Data3", ctypes.c_uint16),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+    @classmethod
+    def parse(cls, text: str) -> _GUID:
+        return cls.from_buffer_copy(uuid.UUID(text).bytes_le)
 
 
 class Win32ProcessLayer:
@@ -96,6 +169,8 @@ class Win32ProcessLayer:
         self._wt = wintypes
         self._user32 = ctypes.WinDLL("user32", use_last_error=True)
         self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._dwm = ctypes.WinDLL("dwmapi")
+        self._ole32 = ctypes.WinDLL("ole32")
         u, k = self._user32, self._kernel32
         u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
         u.GetWindowThreadProcessId.restype = wintypes.DWORD
@@ -114,50 +189,161 @@ class Win32ProcessLayer:
             wintypes.LPWSTR,
             ctypes.POINTER(wintypes.DWORD),
         ]
+        k.GetPackageFamilyName.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(ctypes.c_uint32),
+            wintypes.LPWSTR,
+        ]
+        k.GetPackageFamilyName.restype = ctypes.c_long
         k.CloseHandle.argtypes = [wintypes.HANDLE]
+        self._dwm.DwmGetWindowAttribute.argtypes = [
+            wintypes.HWND,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+        ]
+        self._dwm.DwmGetWindowAttribute.restype = ctypes.c_long
+        self._ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        self._ole32.CoInitializeEx.restype = ctypes.c_long
+        self._ole32.CoCreateInstance.argtypes = [
+            ctypes.POINTER(_GUID),
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.POINTER(_GUID),
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        self._ole32.CoCreateInstance.restype = ctypes.c_long
 
-    def launch(self, exe: str) -> int:
+    # -- launch -----------------------------------------------------------------
+
+    def launch(self, spec: AppSpec) -> int:
+        """Start an app. The returned pid is informational: it may be a stub or helper."""
+        if spec.aumid:
+            try:
+                return self._activate(spec.aumid)
+            except ToolError:
+                if spec.exe is None:
+                    raise
+        return self._popen(_exe_path(spec.key))
+
+    def _popen(self, exe: str) -> int:
         try:
             proc = subprocess.Popen([exe], shell=False, close_fds=True)
         except OSError as exc:
-            raise ToolError("internal", "could not start the application") from exc
+            raise ToolError("internal", _START_ERROR) from exc
         code = proc.poll()  # some apps hand off to another process and exit 0; only non-zero fails
         if code not in (None, 0):
             raise ToolError("transient", "application exited with an error")
         return proc.pid
 
-    def _image(self, pid: int) -> str | None:
+    def _activate(self, aumid: str) -> int:
+        """IApplicationActivationManager::ActivateApplication through raw COM."""
+        ole = self._ole32
+        initialised = ole.CoInitializeEx(None, _COINIT_APARTMENTTHREADED) in (0, 1)
+        try:
+            ppv = ctypes.c_void_p()
+            hr = ole.CoCreateInstance(
+                ctypes.byref(_GUID.parse(_CLSID_ACTIVATION_MANAGER)),
+                None,
+                _CLSCTX_LOCAL_SERVER,
+                ctypes.byref(_GUID.parse(_IID_ACTIVATION_MANAGER)),
+                ctypes.byref(ppv),
+            )
+            if hr != 0 or not ppv.value:
+                raise ToolError("internal", _START_ERROR)
+            vtable = ctypes.cast(ppv, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+            proto = ctypes.WINFUNCTYPE  # type: ignore[attr-defined]
+            activate = proto(
+                ctypes.c_long,
+                ctypes.c_void_p,
+                ctypes.c_wchar_p,
+                ctypes.c_wchar_p,
+                ctypes.c_int,
+                ctypes.POINTER(ctypes.c_uint32),
+            )(vtable[3])
+            release = proto(ctypes.c_ulong, ctypes.c_void_p)(vtable[2])
+            pid = ctypes.c_uint32()
+            try:
+                hr = activate(ppv, aumid, None, 0, ctypes.byref(pid))
+            finally:
+                release(ppv)
+            if hr != 0:
+                raise ToolError("internal", _START_ERROR)
+            return pid.value
+        finally:
+            if initialised:
+                ole.CoUninitialize()
+
+    # -- identity ---------------------------------------------------------------
+
+    def _process_info(self, pid: int) -> tuple[str, str | None] | None:
+        """(image path, package family name) of a pid. Any API error means no package."""
         handle = self._kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
             return None
         try:
             size = self._wt.DWORD(1024)
             buf = ctypes.create_unicode_buffer(size.value)
-            ok = self._kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size))
-            return buf.value if ok else None
+            if not self._kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                return None
+            length = ctypes.c_uint32(_PFN_BUFFER)
+            family = ctypes.create_unicode_buffer(_PFN_BUFFER)
+            rc = self._kernel32.GetPackageFamilyName(handle, ctypes.byref(length), family)
+            return buf.value, ((family.value or None) if rc == 0 else None)
         finally:
             self._kernel32.CloseHandle(handle)
 
-    def _window(self, hwnd: int) -> Window | None:
+    def _pid(self, hwnd: int) -> int:
         pid = self._wt.DWORD()
         self._user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        image = self._image(pid.value) if pid.value else None
-        if not image:
-            return None
+        return pid.value
+
+    def _class(self, hwnd: int) -> str:
         buf = ctypes.create_unicode_buffer(256)
         self._user32.GetClassNameW(hwnd, buf, len(buf))
-        return Window(hwnd, pid.value, image, buf.value)
+        return buf.value
+
+    def _enum(self, fn: Callable[..., Any], visit: Callable[[int], bool], *head: int) -> None:
+        proc_type = ctypes.WINFUNCTYPE(self._wt.BOOL, self._wt.HWND, self._wt.LPARAM)  # type: ignore[attr-defined]
+        fn(*head, proc_type(lambda hwnd, _lparam: visit(hwnd)), 0)
+
+    def _core_window_pid(self, frame: int) -> int:
+        """Owner pid of the CoreWindow child of a UWP frame; 0 for ghost frames."""
+        pids: list[int] = []
+
+        def visit(child: int) -> bool:
+            if self._class(child).casefold() == _CORE_CLASS:
+                pids.append(self._pid(child))
+                return False
+            return True
+
+        self._enum(self._user32.EnumChildWindows, visit, frame)
+        return pids[0] if pids else 0
+
+    def _cloaked(self, hwnd: int) -> bool:
+        value = self._wt.DWORD()
+        hr = self._dwm.DwmGetWindowAttribute(hwnd, _DWMWA_CLOAKED, ctypes.byref(value), 4)
+        return hr == 0 and value.value != 0
+
+    def _window(self, hwnd: int) -> Window | None:
+        class_name = self._class(hwnd)
+        pid = self._pid(hwnd)
+        if class_name.casefold() == _FRAME_CLASS:
+            pid = self._core_window_pid(hwnd)  # the frame stays the hwnd we act on
+        info = self._process_info(pid) if pid else None
+        if info is None:
+            return None
+        return Window(hwnd, pid, info[0], class_name, info[1], self._cloaked(hwnd))
 
     def windows(self) -> list[Window]:
         found: list[Window] = []
 
-        def visit(hwnd: int, _lparam: int) -> bool:
+        def visit(hwnd: int) -> bool:
             if self._user32.IsWindowVisible(hwnd) and (win := self._window(hwnd)):
                 found.append(win)
             return True
 
-        proc_type = ctypes.WINFUNCTYPE(self._wt.BOOL, self._wt.HWND, self._wt.LPARAM)  # type: ignore[attr-defined]
-        self._user32.EnumWindows(proc_type(visit), 0)
+        self._enum(self._user32.EnumWindows, visit)
         return found
 
     def foreground(self) -> Window | None:
@@ -165,7 +351,7 @@ class Win32ProcessLayer:
         return self._window(hwnd) if hwnd else None
 
     def _unchanged(self, win: Window) -> bool:
-        """Re-read the handle right before acting: pid, image and class must still match."""
+        """Re-read the handle right before acting: pid, identity and class must still match."""
         return self._window(win.hwnd) == win
 
     def focus(self, win: Window) -> bool:
@@ -185,10 +371,21 @@ class Win32ProcessLayer:
 # -- mock layer ---------------------------------------------------------------
 
 
+def _mock_image(spec: AppSpec) -> str:
+    if spec.pfn:
+        return rf"C:\Program Files\WindowsApps\{spec.pfn}\{spec.key}.exe"
+    return _exe_path(spec.key)
+
+
 class MockProcessLayer:
-    """In-memory windows. `calls` records every method used, so tests can prove isolation."""
+    """In-memory windows. `calls` records every method used, so tests can prove isolation.
+
+    `launch_hook(layer, spec) -> pid` replaces the default launch to model stub launchers,
+    helper pids and window reuse.
+    """
 
     def __init__(self) -> None:
+        self.launch_hook: Callable[[MockProcessLayer, AppSpec], int] | None = None
         self.reset()
 
     def reset(self) -> None:
@@ -197,15 +394,27 @@ class MockProcessLayer:
         self._foreground: int | None = None
         self._next = 1
 
-    def add_window(self, image: str, class_name: str = "") -> Window:
-        win = Window(self._next, _MOCK_PID_BASE + self._next, image, class_name)
+    def add_window(
+        self,
+        image: str,
+        class_name: str = "",
+        package: str | None = None,
+        cloaked: bool = False,
+        pid: int | None = None,
+    ) -> Window:
+        win = Window(
+            self._next, pid or _MOCK_PID_BASE + self._next, image, class_name, package, cloaked
+        )
         self._next += 1
         self._windows.append(win)
         return win
 
-    def launch(self, exe: str) -> int:
+    def launch(self, spec: AppSpec) -> int:
         self.calls.append("launch")
-        win = self.add_window(exe)
+        if self.launch_hook:
+            return self.launch_hook(self, spec)
+        class_name = sorted(spec.classes)[0] if spec.classes else ""
+        win = self.add_window(_mock_image(spec), class_name, spec.pfn)
         self._foreground = win.hwnd
         return win.pid
 
@@ -248,6 +457,7 @@ class AppArgs(BaseModel):
 class AppOpenResult(BaseModel):
     app: str
     pid: int | None = None
+    new_hwnds: list[int] = Field(default_factory=list, max_length=MAX_CLOSE_WINDOWS)
 
 
 class AppFocusResult(BaseModel):
@@ -265,28 +475,45 @@ class AppCloseResult(BaseModel):
 # -- tools ---------------------------------------------------------------------
 
 
-def _exe_path(key: str) -> str:
-    return os.path.normcase(os.path.normpath(Path(_windows_dir(), *_APP_EXES[key])))
+def _norm(text: str) -> str:
+    folded = unicodedata.normalize("NFKC", text).casefold().replace("ё", "е")
+    return " ".join(folded.split()).removesuffix(".exe")
 
 
-def _app_key(args: AppArgs, ctx: ToolContext) -> str:
-    key = args.app.lower().removesuffix(".exe")
-    allowed = {a.lower().removesuffix(".exe") for a in ctx.settings.app_allowlist}
-    if key in _DENIED_APPS or key not in allowed or key not in _APP_EXES:
-        raise ToolError("unsupported", "application is not allowed")
-    return key
+_ALIASES: Final = {
+    _norm(name): spec.key for spec in APPS.values() for name in (spec.key, *spec.aliases)
+}
+_CATALOG: Final = ", ".join(f"{s.key} ({s.ru})" for s in APPS.values())
 
 
-def _matching(layer: ProcessLayer, key: str) -> list[Window]:
-    exe = _exe_path(key)
-    classes = _APP_CLASSES.get(key)
-    return [
-        w
-        for w in layer.windows()
-        if os.path.normcase(os.path.normpath(w.image)) == exe
-        and w.class_name.casefold() not in _SHELL_CLASSES
-        and (classes is None or w.class_name.casefold() in classes)
-    ]
+def _app_spec(args: AppArgs, ctx: ToolContext) -> AppSpec:
+    """Map an id or alias to its spec. Runs before any process call."""
+    name = _norm(args.app)
+    key = _ALIASES.get(name, name)
+    allowed = {_norm(a) for a in ctx.settings.app_allowlist}
+    if key in _DENIED_APPS or key not in allowed or key not in APPS:
+        ids = ", ".join(sorted(k for k in APPS if k in allowed and k not in _DENIED_APPS))
+        raise ToolError("unsupported", f"application is not allowed; allowed ids: {ids}")
+    return APPS[key]
+
+
+def _matches(win: Window, spec: AppSpec) -> bool:
+    """Package family name or exact classic image path; never name, title or parent pid."""
+    if win.cloaked or win.class_name.casefold() in _SHELL_CLASSES:
+        return False
+    if spec.classes is not None and win.class_name.casefold() not in spec.classes:
+        return False
+    if spec.pfn and win.package == spec.pfn:
+        return True
+    return (
+        spec.exe is not None
+        and win.package is None
+        and os.path.normcase(os.path.normpath(win.image)) == _exe_path(spec.key)
+    )
+
+
+def _matching(layer: ProcessLayer, spec: AppSpec) -> list[Window]:
+    return [w for w in layer.windows() if _matches(w, spec)]
 
 
 class AppTools:
@@ -309,28 +536,35 @@ class AppTools:
         return done()
 
     def open(self, args: AppArgs, ctx: ToolContext) -> AppOpenResult:
-        key = _app_key(args, ctx)
-        pid = self._layer(ctx).launch(str(Path(_windows_dir(), *_APP_EXES[key])))
-        return AppOpenResult(app=key, pid=pid)
+        spec = _app_spec(args, ctx)
+        layer = self._layer(ctx)
+        before = {w.hwnd for w in _matching(layer, spec)}
+        pid = layer.launch(spec)
+
+        def new() -> list[int]:
+            return [w.hwnd for w in _matching(layer, spec) if w.hwnd not in before]
+
+        self._wait_until(layer, lambda: bool(new()))  # the returned pid is not trusted
+        return AppOpenResult(app=spec.key, pid=pid, new_hwnds=new()[:MAX_CLOSE_WINDOWS])
 
     def focus(self, args: AppArgs, ctx: ToolContext) -> AppFocusResult:
-        key = _app_key(args, ctx)
+        spec = _app_spec(args, ctx)
         layer = self._layer(ctx)
-        found = _matching(layer, key)
+        found = _matching(layer, spec)
         if not found:
             raise ToolError("not_found", "no window of this application is open")
         if not layer.focus(found[0]):
             raise ToolError("transient", "the window could not be brought to the front")
-        return AppFocusResult(app=key, pid=found[0].pid)
+        return AppFocusResult(app=spec.key, pid=found[0].pid)
 
     def close(self, args: AppArgs, ctx: ToolContext) -> AppCloseResult:
-        key = _app_key(args, ctx)
+        spec = _app_spec(args, ctx)
         layer = self._layer(ctx)
-        found = _matching(layer, key)
+        found = _matching(layer, spec)
         if not found:
             raise ToolError("not_found", "no window of this application is open")
         done = [w.hwnd for w in found[:MAX_CLOSE_WINDOWS] if layer.close(w)]
-        return AppCloseResult(app=key, closed=len(done), matched=len(found), closed_hwnds=done)
+        return AppCloseResult(app=spec.key, closed=len(done), matched=len(found), closed_hwnds=done)
 
     @staticmethod
     def _verdict(ok: bool, good: str, bad: str) -> VerifyResult:
@@ -338,17 +572,34 @@ class AppTools:
 
     def verify_open(self, _args: AppArgs, result: AppOpenResult, ctx: ToolContext) -> VerifyResult:
         layer = self._layer(ctx)
-        ok = self._wait_until(layer, lambda: bool(_matching(layer, result.app)))
-        return self._verdict(ok, "application window present", "no window of the application")
+        spec = APPS[result.app]
+        if result.new_hwnds:
+            fresh = set(result.new_hwnds)
+            ok = self._wait_until(
+                layer, lambda: bool({w.hwnd for w in _matching(layer, spec)} & fresh)
+            )
+            return self._verdict(ok, "new application window present", "new window is gone")
+
+        def reused_in_front() -> bool:
+            top = layer.foreground()
+            return top is not None and top.hwnd in {w.hwnd for w in _matching(layer, spec)}
+
+        ok = self._wait_until(layer, reused_in_front)
+        return self._verdict(
+            ok,
+            "no new window; an existing application window is in the foreground",
+            "no window of the application",
+        )
 
     def verify_focus(
         self, _args: AppArgs, result: AppFocusResult, ctx: ToolContext
     ) -> VerifyResult:
         layer = self._layer(ctx)
+        spec = APPS[result.app]
 
         def foreground_is_app() -> bool:
             top = layer.foreground()
-            return top is not None and top.hwnd in {w.hwnd for w in _matching(layer, result.app)}
+            return top is not None and top.hwnd in {w.hwnd for w in _matching(layer, spec)}
 
         ok = self._wait_until(layer, foreground_is_app)
         return self._verdict(ok, "application is in the foreground", "application not in front")
@@ -357,12 +608,13 @@ class AppTools:
         self, _args: AppArgs, result: AppCloseResult, ctx: ToolContext
     ) -> VerifyResult:
         layer = self._layer(ctx)
+        spec = APPS[result.app]
 
         def gone() -> bool:
-            return not {w.hwnd for w in _matching(layer, result.app)} & set(result.closed_hwnds)
+            return not {w.hwnd for w in _matching(layer, spec)} & set(result.closed_hwnds)
 
         ok = self._wait_until(layer, gone)
-        left = len(_matching(layer, result.app))
+        left = len(_matching(layer, spec))
         return self._verdict(
             ok and result.closed > 0,
             f"closed windows are gone; {left} still open",
@@ -392,11 +644,11 @@ def register_app_tools(
 ) -> None:
     """Register app.open, app.focus and app.close. Layers can be injected for tests."""
     tools = AppTools(mock_layer or MockProcessLayer(), real_layer)
-    names = "for example notepad or calc"
+    names = f"Allowed app ids: {_CATALOG}. Russian and English names are accepted"
     for name, description, risk, run, check, result_model in (
         (
             TOOL_APP_OPEN,
-            f"Open an allowlisted application by name ({names}).",
+            f"Open an allowlisted application. {names}.",
             RiskClass.READ,
             tools.open,
             tools.verify_open,
@@ -404,7 +656,7 @@ def register_app_tools(
         ),
         (
             TOOL_APP_FOCUS,
-            f"Bring an open allowlisted application to the foreground ({names}).",
+            f"Bring an open allowlisted application to the foreground. {names}.",
             RiskClass.READ,
             tools.focus,
             tools.verify_focus,
@@ -412,8 +664,8 @@ def register_app_tools(
         ),
         (
             TOOL_APP_CLOSE,
-            f"Gracefully close up to {MAX_CLOSE_WINDOWS} windows of an allowlisted application "
-            f"({names}). Needs user approval.",
+            f"Gracefully close up to {MAX_CLOSE_WINDOWS} windows of an allowlisted application. "
+            f"{names}. Needs user approval.",
             RiskClass.MODIFY,
             tools.close,
             tools.verify_close,
