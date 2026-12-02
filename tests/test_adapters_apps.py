@@ -6,6 +6,7 @@ import pytest
 
 from deskpilot.adapters import ToolContext, ToolOutcome, ToolRegistry
 from deskpilot.adapters.apps import (
+    APPS,
     MAX_CLOSE_WINDOWS,
     AppCloseResult,
     AppFocusResult,
@@ -16,6 +17,7 @@ from deskpilot.adapters.apps import (
     _exe_path,
     register_app_tools,
 )
+from deskpilot.adapters.base import ToolError
 from deskpilot.adapters.conformance import check_adapter
 from deskpilot.policy import (
     ActionGate,
@@ -29,6 +31,11 @@ from deskpilot.settings import Settings
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows path semantics")
 
 ALL_APPS = ("notepad", "calc", "explorer")
+NOTEPAD_PFN = "Microsoft.WindowsNotepad_8wekyb3d8bbwe"
+CALC_PFN = "Microsoft.WindowsCalculator_8wekyb3d8bbwe"
+NOTEPAD_IMG = rf"C:\Program Files\WindowsApps\{NOTEPAD_PFN}\Notepad\Notepad.exe"
+CALC_IMG = rf"C:\Program Files\WindowsApps\{CALC_PFN}\CalculatorApp.exe"
+HOST_IMG = r"C:\Windows\System32\ApplicationFrameHost.exe"
 
 
 class Env:
@@ -140,7 +147,7 @@ def test_open_focus_close_flow(env: Env) -> None:
     assert opened.data["app"] == "notepad"
     assert opened.verify is not None
     assert opened.verify.ok
-    env.mock.add_window(_exe_path("calc"))  # calc is now in front of nothing in particular
+    env.mock.add_window(CALC_IMG, "ApplicationFrameWindow", CALC_PFN)
     focused = env.run("app.focus", app="Notepad.exe")
     assert focused.ok
     assert focused.data["pid"] == opened.data["pid"]
@@ -151,7 +158,7 @@ def test_open_focus_close_flow(env: Env) -> None:
     assert closed.data == {"app": "notepad", "closed": 1, "matched": 1, "closed_hwnds": [1]}
     assert closed.verify is not None
     assert closed.verify.ok
-    assert [w.image for w in env.mock.windows()] == [_exe_path("calc")]
+    assert [w.package for w in env.mock.windows()] == [CALC_PFN]
 
 
 def test_focus_and_close_without_window_are_not_found(env: Env) -> None:
@@ -224,8 +231,8 @@ def test_stale_window_is_not_acted_on(env: Env) -> None:
 
 def test_verify_focus_fails_when_another_app_is_in_front(env: Env) -> None:
     env.mock.add_window(_exe_path("notepad"))
-    other = env.mock.add_window(_exe_path("calc"))
-    env.mock.focus(other.hwnd)
+    other = env.mock.add_window(CALC_IMG, "ApplicationFrameWindow", CALC_PFN)
+    env.mock.focus(other)
     spec = env.registry.get("app.focus")
     assert spec.verify is not None
     assert not spec.verify(None, AppFocusResult(app="notepad", pid=1), env.ctx).ok
@@ -277,7 +284,7 @@ def test_win32_launch_uses_absolute_exe_without_shell(monkeypatch: pytest.Monkey
         return _Proc(None)
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
-    assert Win32ProcessLayer().launch(_exe_path("notepad")) == 4242
+    assert Win32ProcessLayer().launch(APPS["explorer"]) == 4242
     ((cmd, kw),) = calls
     assert isinstance(cmd, list)
     assert len(cmd) == 1
@@ -288,10 +295,10 @@ def test_win32_launch_uses_absolute_exe_without_shell(monkeypatch: pytest.Monkey
 def test_win32_launch_exit_codes(monkeypatch: pytest.MonkeyPatch) -> None:
     layer = Win32ProcessLayer()
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: _Proc(0))
-    assert layer.launch(_exe_path("calc")) == 4242  # hand-off to another process is fine
+    assert layer.launch(APPS["explorer"]) == 4242  # hand-off to another process is fine
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: _Proc(3))
     with pytest.raises(Exception, match="exited") as exc:
-        layer.launch(_exe_path("calc"))
+        layer.launch(APPS["explorer"])
     assert exc.value.kind == "transient"  # type: ignore[attr-defined]
 
 
@@ -301,8 +308,187 @@ def test_win32_launch_os_error_is_a_short_tool_error(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(subprocess, "Popen", boom)
     with pytest.raises(Exception, match="could not start") as exc:
-        Win32ProcessLayer().launch(_exe_path("calc"))
+        Win32ProcessLayer().launch(APPS["explorer"])
     assert "secret" not in str(exc.value)
+
+
+# -- packaged and UWP apps (LC-01) ---------------------------------------------------------
+
+
+def test_stub_launcher_that_exits_is_unverified_not_trusted(env: Env) -> None:
+    env.mock.launch_hook = lambda layer, spec: 4242  # stub: pid returned, no window ever
+    out = env.run("app.open", app="notepad")
+    assert out.data["pid"] == 4242
+    assert out.data["new_hwnds"] == []
+    assert out.verify is not None
+    assert not out.verify.ok
+
+
+def test_packaged_single_pid_launch_pid_without_window(env: Env) -> None:
+    def hook(layer: MockProcessLayer, spec: object) -> int:
+        win = layer.add_window(NOTEPAD_IMG, "Notepad", NOTEPAD_PFN, pid=900)
+        layer._foreground = win.hwnd
+        return 555  # helper pid that owns no window
+
+    env.mock.launch_hook = hook
+    opened = env.run("app.open", app="notepad")
+    assert opened.data["pid"] == 555
+    assert opened.data["new_hwnds"] == [1]
+    assert opened.verify is not None
+    assert opened.verify.ok
+    assert env.run("app.focus", app="notepad").data["pid"] == 900
+    env.mock.add_window(NOTEPAD_IMG, "Notepad", NOTEPAD_PFN, pid=900)  # second window, same pid
+    closed = env.run("app.close", app="notepad")
+    assert closed.data["closed"] == 2
+    assert env.mock.windows() == []
+
+
+def test_open_reusing_an_existing_window_verifies_by_foreground(env: Env) -> None:
+    existing = env.mock.add_window(NOTEPAD_IMG, "Notepad", NOTEPAD_PFN)
+
+    def hook(layer: MockProcessLayer, spec: object) -> int:
+        layer._foreground = existing.hwnd
+        return 1
+
+    env.mock.launch_hook = hook
+    out = env.run("app.open", app="notepad")
+    assert out.data["new_hwnds"] == []
+    assert out.verify is not None
+    assert out.verify.ok
+    assert "existing" in out.verify.detail
+
+
+def test_open_reusing_a_window_in_the_background_is_unverified(env: Env) -> None:
+    env.mock.add_window(NOTEPAD_IMG, "Notepad", NOTEPAD_PFN)
+    env.mock.launch_hook = lambda layer, spec: 1
+    out = env.run("app.open", app="notepad")
+    assert out.verify is not None
+    assert not out.verify.ok
+
+
+def test_uwp_frame_is_matched_through_its_core_window_owner(env: Env) -> None:
+    frame = env.mock.add_window(CALC_IMG, "ApplicationFrameWindow", CALC_PFN)
+    assert env.run("app.focus", app="calc").data["pid"] == frame.pid
+    closed = env.run("app.close", app="calc")
+    assert closed.data["closed_hwnds"] == [frame.hwnd]
+    assert closed.verify is not None
+    assert closed.verify.ok
+
+
+def test_frame_without_package_and_cloaked_frames_are_ignored(env: Env) -> None:
+    env.mock.add_window(HOST_IMG, "ApplicationFrameWindow")  # ghost: no CoreWindow owner
+    env.mock.add_window(CALC_IMG, "ApplicationFrameWindow", CALC_PFN, cloaked=True)
+    assert kind(env.run("app.focus", app="calc")) == "not_found"
+    assert kind(env.run("app.close", app="calc")) == "not_found"
+    assert "close" not in env.mock.calls
+
+
+def test_calc_launch_models_a_new_frame(env: Env) -> None:
+    opened = env.run("app.open", app="calc")
+    assert opened.verify is not None
+    assert opened.verify.ok
+    assert env.mock.windows()[0].package == CALC_PFN
+
+
+# -- spoofing -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        r"C:\Users\x\Downloads\Notepad.exe",
+        rf"C:\Users\x\WindowsApps\{NOTEPAD_PFN}\Notepad.exe",
+        r"C:\Program Files\WindowsApps\Evil.App_1\Notepad.exe",
+    ],
+)
+def test_notepad_lookalike_without_the_package_is_not_matched(env: Env, image: str) -> None:
+    env.mock.add_window(image, "Notepad", None)  # PFN lookup failed or no package
+    env.mock.add_window(image, "Notepad", "Evil.App_8wekyb3d8bbwe")  # another family
+    assert kind(env.run("app.close", app="notepad")) == "not_found"
+    assert kind(env.run("app.focus", app="notepad")) == "not_found"
+    assert len(env.mock.windows()) == 2
+
+
+def test_classic_image_path_does_not_match_a_packaged_process(env: Env) -> None:
+    env.mock.add_window(_exe_path("notepad"), "Notepad", "Other.Pkg_1abc")
+    assert kind(env.run("app.close", app="notepad")) == "not_found"
+
+
+def test_window_has_no_title_field() -> None:
+    assert "title" not in Window.__dataclass_fields__
+
+
+# -- aliases ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("alias", "key"),
+    [
+        ("Блокнот", "notepad"),
+        ("БЛОКНОТ", "notepad"),
+        ("Текстовый  редактор", "notepad"),
+        ("Notepad.exe", "notepad"),
+        ("калькулятор", "calc"),
+        ("Calculator", "calc"),
+        ("Проводник", "explorer"),
+        ("File Explorer", "explorer"),
+        ("папки", "explorer"),
+    ],
+)
+def test_aliases_map_to_ids(env: Env, alias: str, key: str) -> None:
+    out = env.run("app.open", app=alias)
+    assert out.ok
+    assert out.data["app"] == key
+
+
+def test_unknown_app_lists_the_allowed_ids(env: Env) -> None:
+    out = env.run("app.open", app="paint")
+    assert kind(out) == "unsupported"
+    assert out.error is not None
+    assert "calc, explorer, notepad" in out.error.message
+    assert env.mock.calls == []
+
+
+def test_alias_of_an_app_outside_the_allowlist_makes_no_process_call(tmp_path: Path) -> None:
+    env = Env(tmp_path, allowlist=("calc",))
+    assert kind(env.run("app.open", app="Блокнот")) == "unsupported"
+    assert env.mock.calls == []
+
+
+def test_descriptions_list_ids_with_russian_names(env: Env) -> None:
+    for tool in ("app.open", "app.focus", "app.close"):
+        text = env.registry.get(tool).description
+        assert "notepad (Блокнот)" in text
+        assert "calc (Калькулятор)" in text
+
+
+# -- Win32 packaged launch (COM is faked) ------------------------------------------------------
+
+
+def test_win32_packaged_launch_activates_by_aumid_without_popen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    layer = Win32ProcessLayer()
+    seen: list[str] = []
+    monkeypatch.setattr(layer, "_activate", lambda aumid: seen.append(aumid) or 77)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("no Popen"))
+    assert layer.launch(APPS["calc"]) == 77
+    assert seen == [f"{CALC_PFN}!App"]
+
+
+def test_win32_activation_failure_falls_back_only_where_a_classic_exe_exists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    layer = Win32ProcessLayer()
+
+    def fail(_aumid: str) -> int:
+        raise ToolError("internal", "could not start the application")
+
+    monkeypatch.setattr(layer, "_activate", fail)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: _Proc(None))
+    assert layer.launch(APPS["notepad"]) == 4242
+    with pytest.raises(ToolError, match="could not start"):
+        layer.launch(APPS["calc"])
 
 
 # -- conformance -----------------------------------------------------------------------
