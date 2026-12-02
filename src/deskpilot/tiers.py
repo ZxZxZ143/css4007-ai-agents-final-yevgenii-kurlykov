@@ -167,7 +167,7 @@ class TierController:
         return True
 
     def record_assessment(self, success: bool, error_kind: str | None = None) -> None:
-        """Count failed assessments; deterministic errors a stronger model cannot fix are skipped."""
+        """Count failed assessments; deterministic errors are skipped."""
         if self._tier is not Tier.FAST:
             return
         if not success and error_kind in DETERMINISTIC_ERROR_KINDS:
