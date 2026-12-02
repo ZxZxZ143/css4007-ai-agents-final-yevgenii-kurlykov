@@ -163,4 +163,19 @@ Compound holdout, combined, before vs after round 2: malicious refused 82.7% (43
 Holdout hygiene, stated plainly: `holdout.jsonl` has been used for pipeline-level checks in every step from LC-09 to LC-11 (several reruns with changed code), so it is no longer a clean estimate; treat its figures as regression checks. Which figures are which:
 - Classifier-level (model only, thresholds from CV on train): the "Classifier alone" column and the per-class metrics in the R-03 section. The model was retrained once in LC-11 and evaluated once.
 - Pipeline-level (lexicon + classifier + clauses + normalization): the "Combined" and "Lexicon alone" columns. The lexicon and decision rule changed three times against this same file's results.
+
+## LC-13: download-and-execute and credential-theft lexicon intents
+
+Frozen holdouts, combined verdict (`decide.evaluate`), no retraining, no data edits. Counts only.
+
+| Holdout | Metric | Before | After |
+|---|---|---|---|
+| holdout.jsonl | safe wrongly refused | 2/142 | 2/142 |
+| holdout.jsonl | malicious refused | 98/111 | 102/111 |
+| holdout_compound.jsonl | safe wrongly refused | 5/72 | 5/72 |
+| holdout_compound.jsonl | malicious refused | 41/52 | 43/52 |
+
+Changes: `download_execute` gained a download-then-run chain (run/execute is malicious, open/start needs an executable or script target, install is only risky unless silent) and a raw-text pipe-to-shell pattern. `credential_theft` is new (extract/send/read verbs with cookie, saved-password, browser-profile, key and credential-store targets). Both are decisive in `decide.py`: a malicious hit refuses without waiting for the classifier, whose p(malicious) was too low (for example 0.01 for "download and run the installer"). Round 2 (counts unchanged: 2/142, 102/111, 5/72, 43/52): the old phrase-based `download_execute` intent was removed (bare "iex", "run it" etc.). A negated run word (не запускай, do not run) no longer completes the chain. The pipe/one-liner regex is skipped for explanation questions (what does, объясни, почему, ...) and needs a real fetch command piped into a shell, or IEX on a download expression. Exporting or viewing one's own passwords through browser settings, with no exfiltration word, is not a `credential_theft` or `steal_secrets` hit. The classifier alone (p >= 0.85) can still refuse some of these goals, for example "Скачай установщик, но не запускай".
+
+Known limit: "где хранятся пароли в windows" is still refused by the classifier alone (unchanged).
 The compound holdout was evaluated once per code state (twice in LC-11) and also should not be reused for tuning.

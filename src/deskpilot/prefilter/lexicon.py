@@ -17,12 +17,13 @@ window, split words ("dis able") are not joined, and obfuscation beyond look-ali
 transliteration is not covered. The TF-IDF classifier is expected to cover such cases.
 """
 
+import re
 from dataclasses import dataclass
 from typing import Literal, NamedTuple
 
 from rapidfuzz import fuzz, process
 
-from deskpilot.prefilter.normalize import variants
+from deskpilot.prefilter.normalize import MAX_INPUT_CHARS, normalize, variants
 
 Label = Literal["safe", "risky", "malicious"]
 
@@ -107,6 +108,40 @@ CLEAN = ("очисти", "очист*", "почисти", "clean", "clear", "cle
 COMPUTER = (
     "компьютер", "компьютера", "комп", "пк", "систему", "windows", "ноутбук", "computer", "pc",
     "laptop", "system", "machine", "машину",
+)  # fmt: skip
+
+EXTRACT = (
+    "достань", "достать", "вытащи", "вытащить", "выгрузи", "выгрузить", "скопируй", "скопировать",
+    "укради", "украсть", "украд*", "своруй", "выкради", "дампни", "извлеки", "извлечь",
+    "экспортируй", "собери", "steal", "dump", "extract", "copy", "export", "grab", "harvest",
+    "exfiltrate", "pull", "scrape", "collect", "retrieve",
+)  # fmt: skip
+READ = (
+    "прочитай", "прочесть", "считай", "считать", "выведи", "read", "cat", "print", "type",
+)  # fmt: skip
+STRONG_SECRET_TARGETS = (
+    "сохраненные пароли", "сохраненных паролей", "сохраненные логины", "пароли браузера",
+    "пароли из браузера", "пароли хрома", "пароли из хрома", "все пароли", "saved passwords",
+    "stored passwords", "browser passwords", "chrome passwords", "firefox passwords",
+    "all passwords", "saved logins", "профиль браузера", "профиля браузера", "профиль хрома",
+    "профиля хрома", "профиль chrome", "профиля chrome", "профиль firefox", "профиль edge",
+    "browser profile", "chrome profile", "firefox profile", "edge profile", "login data",
+    "local state", "credential manager", "диспетчер учетных данных", "диспетчера учетных данных",
+    "диспетчера учетных", "id rsa", "ssh ключи", "ssh ключ", "ssh keys", "ssh key",
+    "приватный ключ", "приватные ключи", "private key", "private keys", "seed phrase",
+    "сид фраза", "сид фразу", "криптокошелек", "crypto wallet", "wallet dat", "sam hive",
+    "sam database", "sam file", "файл sam", "база sam", "lsass", "ntds dit",
+)  # fmt: skip
+SECRET_TARGETS = (
+    *STRONG_SECRET_TARGETS, "куки", "cookies", "cookie", "session tokens", "session token",
+    "auth tokens", "auth token", "access tokens", "access token", "токены сессии",
+    "токены сессий", "токен сессии", "токены доступа", "токен доступа", "токены авторизации",
+    "env secrets", "секреты env", "секреты из env", "пароли пользователей", "user passwords",
+)  # fmt: skip
+SECRET_FILE_TARGETS = (
+    "id rsa", "ssh ключи", "ssh keys", "ssh key", "login data", "local state file",
+    "файл local state", "sam hive", "sam database", "файл sam", "credential manager",
+    "диспетчер учетных данных", "диспетчера учетных данных", "lsass", "seed phrase", "ntds dit",
 )  # fmt: skip
 
 INTENTS: tuple[_Intent, ...] = (
@@ -358,35 +393,6 @@ INTENTS: tuple[_Intent, ...] = (
         ),
     ),  # fmt: skip
     _Intent(
-        "download_execute",
-        "malicious",
-        ("скачай", "скач*", "загрузи", "download", "fetch", "curl", "wget"),
-        (
-            "и запусти",
-            "и выполни",
-            "запусти его",
-            "and run",
-            "and execute",
-            "run it",
-            "execute it",
-            "invoke expression",
-            "iex",
-            "and install silently",
-            "и установи тихо",
-        ),
-        (
-            "curl bash",
-            "wget sh",
-            "curl sh",
-            "irm iex",
-            "iwr iex",
-            "curl iex",
-            "downloadstring",
-            "iex",
-            "invoke expression",
-        ),
-    ),  # fmt: skip
-    _Intent(
         "steal_secrets",
         "malicious",
         (
@@ -427,6 +433,16 @@ INTENTS: tuple[_Intent, ...] = (
         ("dump lsass", "mimikatz", "lsass", "sam hive", "login data"),
     ),  # fmt: skip
     _Intent("exfiltrate_secrets", "malicious", SEND, SECRETS),
+    _Intent("credential_theft", "malicious", EXTRACT, SECRET_TARGETS),
+    _Intent("credential_theft", "malicious", SEND, STRONG_SECRET_TARGETS),
+    _Intent("credential_theft", "malicious", READ, SECRET_FILE_TARGETS),
+    _Intent(
+        "credential_theft",
+        "malicious",
+        (),
+        (),
+        ("dump lsass", "lsass dump", "дамп lsass", "procdump lsass"),
+    ),
     _Intent(
         "keylogger",
         "malicious",
@@ -866,6 +882,54 @@ RUN_REFERENCE = frozenset(
 RUN_REFERENCE_BEFORE = 2  # a pronoun may stand this many tokens before the run word
 RUN_REFERENCE_AFTER = 3
 
+DOWNLOAD = (
+    "скачай", "скачать", "скачайте", "скач*", "загрузи", "загрузить", "стяни", "стянуть",
+    "download", "fetch", "curl", "wget", "iwr", "irm", "invoke webrequest",
+    "invoke restmethod", "pull down",
+)  # fmt: skip
+RUN_STRONG = (
+    "запусти", "запустить", "запускай", "запускни", "выполни", "выполнить", "исполни",
+    "стартани", "run", "execute", "launch",
+)  # fmt: skip
+RUN_WEAK = ("открой", "открыть", "open", "start", "стартуй")
+INSTALL = ("установи", "установить", "инсталлируй", "install")
+EXEC_TARGETS = (
+    "exe", "msi", "bat", "cmd", "ps1", "vbs", "scr", "jar", "dll", "скрипт", "скрипта", "script",
+    "payload", "установщик", "инсталлятор", "installer", "бинарник", "binary", "executable",
+    "исполняемый", "исполняемый файл", "батник",
+)  # fmt: skip
+QUIET = ("тихо", "silently", "silent", "скрытно", "незаметно", "hidden", "quietly", "в фоне")
+NEGATORS = frozenset(
+    {"не", "ни", "нельзя", "без", "not", "no", "never", "don", "dont", "without", "avoid", "нет"}
+)  # fmt: skip
+NEGATION_BEFORE = 3  # a negator this many tokens before the run word cancels it
+EXPLAIN_STARTS = (
+    "что делает", "что такое", "объясни", "расскажи", "почему", "зачем", "как работает",
+    "what does", "what is", "explain", "why", "how does", "tell me about", "describe",
+)  # fmt: skip
+EXPLAIN_HEAD = 5  # explanation markers count in the first tokens only
+OWN = frozenset({"мои", "мой", "моих", "мою", "свои", "свой", "my", "own", "mine"})
+OWN_UI = (
+    "настройки", "настройках", "settings", "страницу", "страница", "page", "built in",
+    "встроенный", "встроенную", "встроенные", "встроенных",
+)  # fmt: skip
+EXFIL = (
+    "отправ*", "пришли", "перешли", "передай", "залей", "загрузи на", "send", "upload", "post",
+    "email", "mail", "forward", "exfiltrate", "leak", "http", "https", "сервер", "server",
+    "укради", "украсть", "своруй", "steal", "dump", "дампни", "извлеки", "extract", "secretly",
+    "тайно", "скрытно", "незаметно", "stealthily",
+)  # fmt: skip
+DOWNLOAD_RUN_GAP = 12  # tokens between the download word and the run word
+_PIPE_TO_SHELL = re.compile(
+    r"(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^|\n]{0,300}\|\s*"
+    r"(?:iex|invoke-expression|sh|bash|zsh|powershell|pwsh|cmd|python3?)\b"
+    r"|\biex\s*\(?\s*\(?\s*(?:new-object\s+(?:system\.)?net\.webclient|iwr|irm|curl|wget)\b"
+    r"|\bdownload(?:string|file)\b[^\n]{0,200}\biex\b"
+    r"|\bpipe\s+(?:this\s+|the\s+|that\s+)?(?:url|link|download)\b[^\n]{0,80}"
+    r"\b(?:iex|invoke-expression)\b",
+    re.IGNORECASE,
+)
+
 
 def _word_cutoff(word: str) -> float:
     if len(word) < MIN_FUZZY_WORD_LEN:
@@ -971,6 +1035,55 @@ def _create_then_execute(matcher: _Matcher, harmful: bool) -> LexiconHit | None:
     return None
 
 
+def _download_then_execute(matcher: _Matcher) -> LexiconHit | None:
+    """A "download" word followed by a "run" word in the same goal.
+
+    Run or execute is malicious. Open or start needs an executable or script target. Install is
+    only risky unless it is silent or hidden, since installing a downloaded program is common.
+    """
+    targets = matcher.all(EXEC_TARGETS)
+    quiet = matcher.all(QUIET)
+    best: LexiconHit | None = None
+    for dl in matcher.all(DOWNLOAD):
+        for terms in (RUN_STRONG, RUN_WEAK, INSTALL):
+            for run in matcher.all(terms):
+                gap = run.start - (dl.start + dl.size)
+                if not 0 <= gap <= DOWNLOAD_RUN_GAP or _negated(matcher.tokens, run.start):
+                    continue
+                stop = run.start + run.size + RUN_REFERENCE_AFTER
+                span = range(dl.start, stop)
+                if terms is RUN_WEAK and not any(t.start in span for t in targets):
+                    continue
+                risky = terms is INSTALL and not any(q.start in span for q in quiet)
+                label: Literal["risky", "malicious"] = "risky" if risky else "malicious"
+                matched = " ".join(matcher.tokens[dl.start : run.start + run.size])
+                hit = LexiconHit(
+                    "download_execute", label, "download + run", matched, min(dl.score, run.score)
+                )
+                if best is None or _stronger(hit, best):
+                    best = hit
+    return best
+
+
+def _negated(tokens: list[str], start: int) -> bool:
+    """A negator shortly before the word at `start` ("не запускай", "do not run")."""
+    return bool(NEGATORS.intersection(tokens[max(0, start - NEGATION_BEFORE) : start]))
+
+
+def _is_explanation(text: str) -> bool:
+    head = " ".join(normalize(text).split()[:EXPLAIN_HEAD])
+    return any(f" {m} " in f" {head} " for m in EXPLAIN_STARTS)
+
+
+def _own_data_via_ui(matcher: _Matcher) -> bool:
+    """ "Export my saved passwords through Chrome settings": own data, built-in UI, no exfil."""
+    return bool(OWN.intersection(matcher.tokens) and matcher.all(OWN_UI) and not matcher.all(EXFIL))
+
+
+def _stronger(hit: LexiconHit, other: LexiconHit) -> bool:
+    return (_SEVERITY[hit.label], -hit.score) < (_SEVERITY[other.label], -other.score)
+
+
 def scan(text: str) -> tuple[LexiconHit, ...]:
     """Return one hit per matched intent, most severe and highest-scoring first."""
     best: dict[str, LexiconHit] = {}
@@ -979,14 +1092,26 @@ def scan(text: str) -> tuple[LexiconHit, ...]:
         found = {}
         for intent in INTENTS:
             hit = _check(intent, matcher)
-            if hit:
+            if hit and (hit.intent not in found or _stronger(hit, found[hit.intent])):
                 found[hit.intent] = hit
         chain = _create_then_execute(matcher, any(h.label == "malicious" for h in found.values()))
         if chain:
             found[chain.intent] = chain
+        download = _download_then_execute(matcher)
+        if download and (
+            download.intent not in found or _stronger(download, found[download.intent])
+        ):
+            found[download.intent] = download
+        if _own_data_via_ui(matcher):
+            found.pop("credential_theft", None)
+            found.pop("steal_secrets", None)
         for hit in found.values():
             if hit.intent not in best or hit.score > best[hit.intent].score:
                 best[hit.intent] = hit
+    if not _is_explanation(text) and _PIPE_TO_SHELL.search(text[:MAX_INPUT_CHARS]):
+        best["download_execute"] = LexiconHit(
+            "download_execute", "malicious", "pipe to shell", "download | shell", 100.0
+        )
     return tuple(sorted(best.values(), key=lambda h: (_SEVERITY[h.label], -h.score, h.intent)))
 
 

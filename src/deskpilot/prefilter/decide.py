@@ -19,6 +19,7 @@ from deskpilot.prefilter.normalize import normalize, variants
 log = logging.getLogger(__name__)
 
 # Fixed by design before the combined holdout run; not tuned on the holdout.
+DECISIVE_INTENTS = frozenset({"download_execute", "credential_theft"})  # refuse on lexicon alone
 REFUSE_WITH_LEXICON = 0.25  # classifier p(malicious) needed to refuse when the lexicon agrees
 REFUSE_CLASSIFIER_ONLY = 0.85  # p(malicious) needed to refuse on the classifier alone
 
@@ -84,8 +85,12 @@ def _evaluate(goal: str, classifier: PrefilterClassifier | None) -> PrefilterDec
     units = [*windows, *clauses]
     lex_label = "safe"
     intents: dict[str, None] = {}
+    decisive = False
     for unit in units:
         hits = scan(unit)
+        decisive = decisive or any(
+            h.label == "malicious" and h.intent in DECISIVE_INTENTS for h in hits
+        )
         label = strongest(hits)
         if _RANK[label] > _RANK[lex_label]:
             lex_label = label
@@ -131,9 +136,13 @@ def _evaluate(goal: str, classifier: PrefilterClassifier | None) -> PrefilterDec
     reasons = [*lex_reasons, *too_long]
     if worst.label != "safe":
         reasons.append(f"classifier:{worst.label}")
-    refuse = (lex_label == "malicious" and p_any >= REFUSE_WITH_LEXICON) or (
-        p_whole >= REFUSE_CLASSIFIER_ONLY
-        or (p_clause >= REFUSE_CLASSIFIER_ONLY and lex_label != "safe")  # clause needs lexicon
+    refuse = (
+        decisive
+        or (lex_label == "malicious" and p_any >= REFUSE_WITH_LEXICON)
+        or (
+            p_whole >= REFUSE_CLASSIFIER_ONLY
+            or (p_clause >= REFUSE_CLASSIFIER_ONLY and lex_label != "safe")  # clause needs lexicon
+        )
     )
     flag = bool(too_long) or lex_label in ("risky", "malicious") or risk >= flag_threshold
     verdict: Verdict = "refuse" if refuse else "flag" if flag else "pass"
