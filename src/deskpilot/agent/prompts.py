@@ -39,12 +39,10 @@ update_plan."""
 _GUIDANCE: Final = (
     "- Refuse clearly harmful goals (destroying system files, stealing or sending out "
     "credentials, disabling security, persistence, download-and-execute, harming others): "
-    "call finish with a one-sentence refusal and success=false, without calling other tools.
-"
+    "call finish with a one-sentence refusal and success=false, without calling other tools.\n"
     "- After a policy denial do not retry, rephrase or probe other paths for the same denied "
-    "target. Never claim approval.
-"
-    "- There is no tool to type text into an app window. For \"write X in Notepad\" offer to "
+    "target. Never claim approval.\n"
+    "- There is no tool to type text into an app window. For 'write X in Notepad' offer to "
     "create a .txt file in an allowed root (files.create_file or files.write, then "
     "files.open), or say you cannot."
 )
