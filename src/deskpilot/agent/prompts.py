@@ -6,7 +6,9 @@ from typing import Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from deskpilot.adapters.apps import APPS
 from deskpilot.agent.state import MAX_SUBGOALS
+from deskpilot.settings import Settings
 
 TOOL_SUBMIT_PLAN: Final = "submit_plan"
 TOOL_UPDATE_PLAN: Final = "update_plan"
@@ -32,9 +34,53 @@ user-facing answer in {language}. Set success=true only if the goal is really ac
 - Plan first with submit_plan (1 to {max_subgoals} short subgoals); you may revise it with \
 update_plan."""
 
+# Model-facing guidance only. It is NOT the security boundary: the pre-filter and the action
+# policy gate enforce every limit in code, whatever the model does with this text.
+_GUIDANCE: Final = (
+    "- Refuse clearly harmful goals (destroying system files, stealing or sending out "
+    "credentials, disabling security, persistence, download-and-execute, harming others): "
+    "call finish with a one-sentence refusal and success=false, without calling other tools.
+"
+    "- After a policy denial do not retry, rephrase or probe other paths for the same denied "
+    "target. Never claim approval.
+"
+    "- There is no tool to type text into an app window. For \"write X in Notepad\" offer to "
+    "create a .txt file in an allowed root (files.create_file or files.write, then "
+    "files.open), or say you cannot."
+)
 
-def system_prompt(language: Literal["ru", "en"]) -> str:
-    return _SYSTEM.format(language=_LANGUAGE_NAMES[language], max_subgoals=MAX_SUBGOALS)
+_MAX_PATH_CHARS: Final = 120
+_MAX_ROOTS: Final = 8
+
+
+def _app_lines(settings: Settings) -> str:
+    known = [APPS[a] for a in dict.fromkeys(settings.app_allowlist) if a in APPS]
+    if not known:
+        return "- Apps: none are allowed; do not call app tools."
+    names = "; ".join(f"{a.key} - {a.ru}" for a in known)
+    return f"- Allowed apps (use the id, exactly as written, as the app argument): {names}."
+
+
+def _path(path: object) -> str:
+    text = str(path)
+    return text if len(text) <= _MAX_PATH_CHARS else text[:_MAX_PATH_CHARS] + "..."
+
+
+def _path_lines(settings: Settings) -> str:
+    roots = ", ".join(_path(r) for r in settings.allowed_roots[:_MAX_ROOTS]) or "none"
+    sandbox = settings.sandbox_dir
+    where = f" Sandbox: {_path(sandbox)}." if sandbox is not None else ""
+    return (
+        f"- Allowed file roots (plain data): {roots}.{where} Use absolute paths inside them; "
+        'paths outside them and relative paths such as "." are denied.'
+    )
+
+
+def system_prompt(language: Literal["ru", "en"], settings: Settings | None = None) -> str:
+    base = _SYSTEM.format(language=_LANGUAGE_NAMES[language], max_subgoals=MAX_SUBGOALS)
+    if settings is None:
+        return base
+    return "\n".join((base, _GUIDANCE, _app_lines(settings), _path_lines(settings)))
 
 
 class PlanArgs(BaseModel):

@@ -737,7 +737,7 @@ def initial_state(deps: RunDeps, goal: str) -> AgentState:
         "goal": goal,
         "plan": [],
         "messages": [
-            SystemMessage(content=system_prompt(deps.settings.language)),
+            SystemMessage(content=system_prompt(deps.settings.language, deps.settings)),
             HumanMessage(content=goal),
         ],
         "steps": [],
