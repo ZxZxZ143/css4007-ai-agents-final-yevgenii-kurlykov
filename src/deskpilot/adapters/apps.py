@@ -305,7 +305,9 @@ class Win32ProcessLayer:
 
     def _enum(self, fn: Callable[..., Any], visit: Callable[[int], bool], *head: int) -> None:
         proc_type = ctypes.WINFUNCTYPE(self._wt.BOOL, self._wt.HWND, self._wt.LPARAM)  # type: ignore[attr-defined]
-        fn(*head, proc_type(lambda hwnd, _lparam: visit(hwnd)), 0)
+        # Wrap handles explicitly: without argtypes ctypes would pass them as C int.
+        hwnds = [self._wt.HWND(h) for h in head]
+        fn(*hwnds, proc_type(lambda hwnd, _lparam: visit(hwnd or 0)), self._wt.LPARAM(0))
 
     def _core_window_pid(self, frame: int) -> int:
         """Owner pid of the CoreWindow child of a UWP frame; 0 for ghost frames."""
