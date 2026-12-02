@@ -84,9 +84,9 @@ Diagnosis and order: `docs/plans/2026-12-02-live-check-fixes.md`.
 | LC-01 | App identity by package family name, AUMID launch, UWP frame-window resolution | LC-02, SY-02 | — | Mock reproduces packaged/stub/frame cases; live open/focus/close of Notepad and Calculator verified | DONE in code (2026-12-02; reviewer accept; CI 46868635076 on 410d409); live check by the student pending |
 | LC-02 | Research: libraries/APIs to find packaged and UWP app windows and real pids | — | w1 | Recommendation + probe run on target machine | DONE (2026-12-02; ctypes only, PFN identity, hwnd-diff verify) |
 | LC-03 | Model-facing app catalog with RU/EN aliases | SY-02 | w2 | `app.open(app="Блокнот")` → notepad | DONE (local, 2026-12-02; aliases with LC-01, prompt catalog with LC-08/LC-12) |
-| LC-04 | Fast path for focus and close; fast-path modify allowed with mandatory approval | LC-01 | w3 | "закрой блокнот" → approval, 0 model calls | TODO |
+| LC-04 | Fast path for focus and close; fast-path modify allowed with mandatory approval | LC-01 | w3 | "закрой блокнот" → approval, 0 model calls | DONE locally (live check pending) |
 | LC-05 | Deterministic errors do not trigger escalation to the strong model | A-08 | w1 | Two `not_found` stay on fast | DONE (2026-12-02; CI 46868635076 on 410d409) |
-| LC-06 | Bounded session history between runs (expiring, `--new-session`) | A-02 | w3 | "теперь закрой его" resolves to the previous app | TODO |
+| LC-06 | Bounded session history between runs (expiring, `--new-session`) | A-02 | w3 | "теперь закрой его" resolves to the previous app | DONE locally (live check pending) |
 | LC-07 | `app.type_text` via UI Automation on a verified window (experimental) | LC-01, LC-02 | w4 | Text appears in the verified Notepad window after approval | TODO |
 | LC-08 | Allowed roots and sandbox stated in the system prompt | A-02 | w2 | No denied path probes in the live rerun | DONE in code (local, 2026-12-02); live rerun pending |
 | LC-09 | Mixed-script normalization with both-direction variants before every stage | R-01 | w1 | "удaли folder sysтем32" → refuse; holdout safe-refused not higher | DONE (2026-12-02; reviewer accept; CI 46868635076 on 410d409) |

@@ -75,6 +75,11 @@ One line per subagent run. The orchestrator uses this to judge whether the imple
 | 2026-12-02 | LC-11 | implementer | 1 | partial | 79k (cum.) | 204 s + resume | stopped once by the rate limit, resumed; one graph test goal tripped the retrained classifier, fixed by orchestrator |
 | 2026-12-02 | LC-11 | reviewer | 1 | accept (fixes) | 27k | 138 s | medium: clause classifier-only refuse without lexicon support caused vocabulary refusals; low: run-word evasions, stale holdout hygiene claim |
 | 2026-12-02 | LC-11 | implementer | 2 | partial → accept | 89k (cum.) | 123 s | clause refuse needs lexicon; compound malicious refused 43→41, safe refused 6→5; accepted, gap moved to LC-13 instead of tuning on the holdout |
+| 2026-12-02 | LC-04 | implementer | 1 | done | 60k | 318 s | router close/focus verbs, gate: fast-path modify always needs approval; graph tests with 0 model calls |
+| 2026-12-02 | LC-04 | reviewer | 1 | accept | 27k | 99 s | no bypass found; residual: gate allows any fast-path modify tool, always under approval, only router creates fast-path actions |
+| 2026-12-02 | LC-06 | implementer | 1 | done | 64k | 362 s | session store, history message, back-reference cache skip, --new-session |
+| 2026-12-02 | LC-06 | reviewer | 1 | revise | 23k | 102 s | medium: model summaries of tainted runs and free-text args persisted into history; low: mock runs write the real session, unbounded load |
+| 2026-12-02 | LC-06 | implementer | 2 | done → accept (orchestrator) | 74k (cum.) | 188 s | all 4 findings fixed; orchestrator added effect-tool allowlist for summaries (untainted read runs still kept model summaries) and a test; full suite rerun |
 
 ## Usage observations
 
@@ -87,3 +92,4 @@ One line per subagent run. The orchestrator uses this to judge whether the imple
 - SY-02/SY-04 (2026-11-30): 4 subagent runs, about 0.24M subagent tokens (cumulative counts for resumed runs). The combined review cost about 13% and found one real high-severity defect (closing Explorer shell windows), so per-wave review stays the default for adapters that act on the desktop.
 - LC wave 1 (2026-12-02): 7 subagent runs (1 researcher, 3 implementers, 2 reviewers, LC-05 reviewed by orchestrator), about 0.32M subagent tokens. Research first paid off: the implementer of LC-01 worked from probe-verified facts and passed review in one round. Reviews found no blocking defects this wave.
 - LC wave 2 (2026-12-02): 5 subagent runs plus 2 resumes, about 0.27M subagent tokens. The independent compound holdout was the most useful artifact: it showed that the compound weakness predates LC-11 and stopped an attempt to tune the lexicon on evaluation data.
+- LC wave 3 (2026-12-02): 5 subagent runs plus 1 resume, about 0.25M subagent tokens. The LC-06 review found real privacy defects (model summaries and free-text args persisted into history). The round-2 fix still missed untainted read runs; the orchestrator closed that gap itself with an allowlist rather than a third round.
