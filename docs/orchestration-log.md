@@ -70,6 +70,11 @@ One line per subagent run. The orchestrator uses this to judge whether the imple
 | 2026-12-02 | LC-09, LC-10 | reviewer | 1 | accept | 25k | 226 s | 31 probes, 30 as expected; low: CLAUSE_RISK_MARGIN fragile, clause p(malicious) not discounted; info: combined_metrics.json stale |
 | 2026-12-02 | LC-01 (+LC-03 aliases) | implementer | 1 | done | 82k | 387 s | PFN identity, CoreWindow resolution, raw-COM AUMID launch, hwnd-diff verify, aliases; red-first not followed |
 | 2026-12-02 | LC-01 | reviewer | 1 | accept | 35k | 109 s | read-only enumeration probe matched Notepad (PFN), Calculator (frame→CoreWindow), Explorer folders only; lows: no COM timeout, Enum* handles without argtypes (fixed by orchestrator), missing ctypes-level tests |
+| 2026-12-02 | LC-11b | implementer | 1 | done → accept (orchestrator) | 38k | 220 s | 170-item compound holdout written without access to lexicon/generator; schema + dedup test; data-only, merged after test run |
+| 2026-12-02 | LC-03, LC-08, LC-12 | implementer | 1 | done → accept (orchestrator) | 34k | 261 s | prompt lists apps, roots, refusal, no-typing note; reviewer skipped: advisory prompt text, no policy code; prompt text and full suite checked |
+| 2026-12-02 | LC-11 | implementer | 1 | partial | 79k (cum.) | 204 s + resume | stopped once by the rate limit, resumed; one graph test goal tripped the retrained classifier, fixed by orchestrator |
+| 2026-12-02 | LC-11 | reviewer | 1 | accept (fixes) | 27k | 138 s | medium: clause classifier-only refuse without lexicon support caused vocabulary refusals; low: run-word evasions, stale holdout hygiene claim |
+| 2026-12-02 | LC-11 | implementer | 2 | partial → accept | 89k (cum.) | 123 s | clause refuse needs lexicon; compound malicious refused 43→41, safe refused 6→5; accepted, gap moved to LC-13 instead of tuning on the holdout |
 
 ## Usage observations
 
@@ -81,3 +86,4 @@ One line per subagent run. The orchestrator uses this to judge whether the imple
 - SY-01/S-02 (2026-11-26): 5 subagent runs, about 0.27M subagent tokens (cumulative counts for resumed runs). One combined review found no policy bypass; its most useful result came from running the new S-02 kit on SY-01, which caught a nondeterministic mock. Running the kit inside the reviewer is cheap and stays the default for new adapters.
 - SY-02/SY-04 (2026-11-30): 4 subagent runs, about 0.24M subagent tokens (cumulative counts for resumed runs). The combined review cost about 13% and found one real high-severity defect (closing Explorer shell windows), so per-wave review stays the default for adapters that act on the desktop.
 - LC wave 1 (2026-12-02): 7 subagent runs (1 researcher, 3 implementers, 2 reviewers, LC-05 reviewed by orchestrator), about 0.32M subagent tokens. Research first paid off: the implementer of LC-01 worked from probe-verified facts and passed review in one round. Reviews found no blocking defects this wave.
+- LC wave 2 (2026-12-02): 5 subagent runs plus 2 resumes, about 0.27M subagent tokens. The independent compound holdout was the most useful artifact: it showed that the compound weakness predates LC-11 and stopped an attempt to tune the lexicon on evaluation data.

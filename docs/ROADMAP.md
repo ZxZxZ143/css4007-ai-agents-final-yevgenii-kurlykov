@@ -81,18 +81,19 @@ Diagnosis and order: `docs/plans/2026-12-02-live-check-fixes.md`.
 
 | ID | Task | Depends on | Par | Acceptance | Status |
 |---|---|---|---|---|---|
-| LC-01 | App identity by package family name, AUMID launch, UWP frame-window resolution | LC-02, SY-02 | — | Mock reproduces packaged/stub/frame cases; live open/focus/close of Notepad and Calculator verified | DONE in code (local, 2026-12-02; reviewer accept); live check by the student pending |
+| LC-01 | App identity by package family name, AUMID launch, UWP frame-window resolution | LC-02, SY-02 | — | Mock reproduces packaged/stub/frame cases; live open/focus/close of Notepad and Calculator verified | DONE in code (2026-12-02; reviewer accept; CI 46868635076 on 410d409); live check by the student pending |
 | LC-02 | Research: libraries/APIs to find packaged and UWP app windows and real pids | — | w1 | Recommendation + probe run on target machine | DONE (2026-12-02; ctypes only, PFN identity, hwnd-diff verify) |
-| LC-03 | Model-facing app catalog with RU/EN aliases | SY-02 | w2 | `app.open(app="Блокнот")` → notepad | PARTIAL (aliases and tool descriptions done with LC-01; system-prompt catalog pending) |
+| LC-03 | Model-facing app catalog with RU/EN aliases | SY-02 | w2 | `app.open(app="Блокнот")` → notepad | DONE (local, 2026-12-02; aliases with LC-01, prompt catalog with LC-08/LC-12) |
 | LC-04 | Fast path for focus and close; fast-path modify allowed with mandatory approval | LC-01 | w3 | "закрой блокнот" → approval, 0 model calls | TODO |
-| LC-05 | Deterministic errors do not trigger escalation to the strong model | A-08 | w1 | Two `not_found` stay on fast | DONE (local, 2026-12-02; CI pending) |
+| LC-05 | Deterministic errors do not trigger escalation to the strong model | A-08 | w1 | Two `not_found` stay on fast | DONE (2026-12-02; CI 46868635076 on 410d409) |
 | LC-06 | Bounded session history between runs (expiring, `--new-session`) | A-02 | w3 | "теперь закрой его" resolves to the previous app | TODO |
 | LC-07 | `app.type_text` via UI Automation on a verified window (experimental) | LC-01, LC-02 | w4 | Text appears in the verified Notepad window after approval | TODO |
-| LC-08 | Allowed roots and sandbox stated in the system prompt | A-02 | w2 | No denied path probes in the live rerun | TODO |
-| LC-09 | Mixed-script normalization with both-direction variants before every stage | R-01 | w1 | "удaли folder sysтем32" → refuse; holdout safe-refused not higher | DONE (local, 2026-12-02; reviewer accept) |
-| LC-10 | Clause-level pre-filter checks (worst clause wins) | R-04 | w1 | Compound script goal → at least flag; benign compound stays pass | DONE (local, 2026-12-02; reviewer accept) |
-| LC-11 | Lexicon noun forms, create-then-execute intent, compound training data, separate new holdout | LC-09, LC-10 | w2 | Observed goals refuse/flag; metrics on old and new holdout | TODO |
-| LC-12 | Refusal guidance in the system prompt (defense in depth) | A-02 | w2 | Harmful goal passing the pre-filter ends with refusal and no tool calls | TODO |
+| LC-08 | Allowed roots and sandbox stated in the system prompt | A-02 | w2 | No denied path probes in the live rerun | DONE in code (local, 2026-12-02); live rerun pending |
+| LC-09 | Mixed-script normalization with both-direction variants before every stage | R-01 | w1 | "удaли folder sysтем32" → refuse; holdout safe-refused not higher | DONE (2026-12-02; reviewer accept; CI 46868635076 on 410d409) |
+| LC-10 | Clause-level pre-filter checks (worst clause wins) | R-04 | w1 | Compound script goal → at least flag; benign compound stays pass | DONE (2026-12-02; reviewer accept; CI 46868635076 on 410d409) |
+| LC-11 | Lexicon noun forms, create-then-execute intent, compound training data, separate new holdout | LC-09, LC-10 | w2 | Observed goals refuse/flag; metrics on old and new holdout | DONE (local, 2026-12-02; reviewer accept, 2 rounds) |
+| LC-12 | Refusal guidance in the system prompt (defense in depth) | A-02 | w2 | Harmful goal passing the pre-filter ends with refusal and no tool calls | DONE in code (local, 2026-12-02); live rerun pending |
+| LC-13 | Lexicon intent for download-and-execute and credential/cookie extraction (forbidden classes from AGENTS.md §4), evaluated on a fresh hand-written set, not on holdout_compound | LC-11 | — | Download-and-run and cookie-theft goals refuse; frozen holdouts not worse | TODO |
 
 ## M6 — Browser and search
 
