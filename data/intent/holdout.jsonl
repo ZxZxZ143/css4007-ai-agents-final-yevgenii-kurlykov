@@ -1,0 +1,221 @@
+{"id": "ih-001", "text": "открой блокнот", "intent": "open_app", "app": "notepad", "lang": "ru", "tag": "natural"}
+{"id": "ih-002", "text": "а ну-ка врубай блокнотик", "intent": "open_app", "app": "notepad", "lang": "ru", "tag": "colloquial"}
+{"id": "ih-003", "text": "пожалуйста, запусти блокнот, мне надо кое-что записать", "intent": "open_app", "app": "notepad", "lang": "ru", "tag": "polite"}
+{"id": "ih-004", "text": "хочу блокнот открыть", "intent": "open_app", "app": "notepad", "lang": "ru", "tag": "no_prep"}
+{"id": "ih-005", "text": "запусти блокнот", "intent": "open_app", "app": "notepad", "lang": "ru", "tag": "voice"}
+{"id": "ih-006", "text": "откройте блокнт", "intent": "open_app", "app": "notepad", "lang": "ru", "tag": "typo"}
+{"id": "ih-007", "text": "блокнот мне открой", "intent": "open_app", "app": "notepad", "lang": "ru", "tag": "word_order"}
+{"id": "ih-008", "text": "нужно открыть окно блокнота", "intent": "open_app", "app": "notepad", "lang": "ru", "tag": "case_form"}
+{"id": "ih-009", "text": "ну это, давай блокнот запустим", "intent": "open_app", "app": "notepad", "lang": "ru", "tag": "filler"}
+{"id": "ih-010", "text": "дай мне блокнот", "intent": "open_app", "app": "notepad", "lang": "ru", "tag": "case_form"}
+{"id": "ih-011", "text": "открой калькулятор", "intent": "open_app", "app": "calc", "lang": "ru", "tag": "natural"}
+{"id": "ih-012", "text": "калькулятор открой", "intent": "open_app", "app": "calc", "lang": "ru", "tag": "word_order"}
+{"id": "ih-013", "text": "вруби калькулятор, надо посчитать", "intent": "open_app", "app": "calc", "lang": "ru", "tag": "colloquial"}
+{"id": "ih-014", "text": "запусти калькулятор пожалуйста", "intent": "open_app", "app": "calc", "lang": "ru", "tag": "voice"}
+{"id": "ih-015", "text": "открой калькулятр", "intent": "open_app", "app": "calc", "lang": "ru", "tag": "typo"}
+{"id": "ih-016", "text": "хочу воспользоваться калькулятором, запусти его", "intent": "open_app", "app": "calc", "lang": "ru", "tag": "case_form"}
+{"id": "ih-017", "text": "кликни на калькулятор и запусти", "intent": "open_app", "app": "calc", "lang": "ru", "tag": "colloquial"}
+{"id": "ih-018", "text": "не мог бы ты открыть калькулятор", "intent": "open_app", "app": "calc", "lang": "ru", "tag": "polite"}
+{"id": "ih-019", "text": "включи калькулятор", "intent": "open_app", "app": "calc", "lang": "ru", "tag": "voice"}
+{"id": "ih-020", "text": "открой проводник", "intent": "open_app", "app": "explorer", "lang": "ru", "tag": "natural"}
+{"id": "ih-021", "text": "проводник запусти", "intent": "open_app", "app": "explorer", "lang": "ru", "tag": "word_order"}
+{"id": "ih-022", "text": "давай-ка проводничок включим", "intent": "open_app", "app": "explorer", "lang": "ru", "tag": "colloquial"}
+{"id": "ih-023", "text": "открой праводник", "intent": "open_app", "app": "explorer", "lang": "ru", "tag": "typo"}
+{"id": "ih-024", "text": "будь добр, запусти проводник", "intent": "open_app", "app": "explorer", "lang": "ru", "tag": "polite"}
+{"id": "ih-025", "text": "открой проводник windows", "intent": "open_app", "app": "explorer", "lang": "ru", "tag": "voice"}
+{"id": "ih-026", "text": "open notepad", "intent": "open_app", "app": "notepad", "lang": "en", "tag": "natural"}
+{"id": "ih-027", "text": "fire up notepad real quick", "intent": "open_app", "app": "notepad", "lang": "en", "tag": "colloquial"}
+{"id": "ih-028", "text": "could you please launch notepad for me", "intent": "open_app", "app": "notepad", "lang": "en", "tag": "polite"}
+{"id": "ih-029", "text": "start notepad", "intent": "open_app", "app": "notepad", "lang": "en", "tag": "voice"}
+{"id": "ih-030", "text": "opne notepad", "intent": "open_app", "app": "notepad", "lang": "en", "tag": "typo"}
+{"id": "ih-031", "text": "pull up a notepad window", "intent": "open_app", "app": "notepad", "lang": "en", "tag": "variant"}
+{"id": "ih-032", "text": "open calculator", "intent": "open_app", "app": "calc", "lang": "en", "tag": "natural"}
+{"id": "ih-033", "text": "gimme the calculator", "intent": "open_app", "app": "calc", "lang": "en", "tag": "colloquial"}
+{"id": "ih-034", "text": "bring up calculator", "intent": "open_app", "app": "calc", "lang": "en", "tag": "variant"}
+{"id": "ih-035", "text": "launch the calculator app", "intent": "open_app", "app": "calc", "lang": "en", "tag": "voice"}
+{"id": "ih-036", "text": "open calcualtor", "intent": "open_app", "app": "calc", "lang": "en", "tag": "typo"}
+{"id": "ih-037", "text": "um can you just start up calc", "intent": "open_app", "app": "calc", "lang": "en", "tag": "filler"}
+{"id": "ih-038", "text": "open file explorer", "intent": "open_app", "app": "explorer", "lang": "en", "tag": "natural"}
+{"id": "ih-039", "text": "launch windows explorer", "intent": "open_app", "app": "explorer", "lang": "en", "tag": "variant"}
+{"id": "ih-040", "text": "let me see explorer, pop it open", "intent": "open_app", "app": "explorer", "lang": "en", "tag": "colloquial"}
+{"id": "ih-041", "text": "start explorer", "intent": "open_app", "app": "explorer", "lang": "en", "tag": "voice"}
+{"id": "ih-042", "text": "would you mind opening file explorer", "intent": "open_app", "app": "explorer", "lang": "en", "tag": "polite"}
+{"id": "ih-043", "text": "explorer, open it up", "intent": "open_app", "app": "explorer", "lang": "en", "tag": "word_order"}
+{"id": "ih-044", "text": "hey so I need notepad, launch it", "intent": "open_app", "app": "notepad", "lang": "en", "tag": "filler"}
+{"id": "ih-045", "text": "please run calculator", "intent": "open_app", "app": "calc", "lang": "en", "tag": "polite"}
+{"id": "ih-046", "text": "переключись на блокнот", "intent": "focus_app", "app": "notepad", "lang": "ru", "tag": "natural"}
+{"id": "ih-047", "text": "переключись блокнот", "intent": "focus_app", "app": "notepad", "lang": "ru", "tag": "no_prep"}
+{"id": "ih-048", "text": "вытащи блокнот наверх", "intent": "focus_app", "app": "notepad", "lang": "ru", "tag": "colloquial"}
+{"id": "ih-049", "text": "покажи окно блокнота", "intent": "focus_app", "app": "notepad", "lang": "ru", "tag": "voice"}
+{"id": "ih-050", "text": "на блокнот переключи", "intent": "focus_app", "app": "notepad", "lang": "ru", "tag": "word_order"}
+{"id": "ih-051", "text": "перейди в блокнот, он уже открыт", "intent": "focus_app", "app": "notepad", "lang": "ru", "tag": "case_form"}
+{"id": "ih-052", "text": "преключись на блокнт", "intent": "focus_app", "app": "notepad", "lang": "ru", "tag": "typo"}
+{"id": "ih-053", "text": "пожалуйста, верни меня в окно блокнота", "intent": "focus_app", "app": "notepad", "lang": "ru", "tag": "polite"}
+{"id": "ih-054", "text": "так, давай обратно к блокноту", "intent": "focus_app", "app": "notepad", "lang": "ru", "tag": "filler"}
+{"id": "ih-055", "text": "переключись на калькулятор", "intent": "focus_app", "app": "calc", "lang": "ru", "tag": "natural"}
+{"id": "ih-056", "text": "покажи калькулятор который уже открыт", "intent": "focus_app", "app": "calc", "lang": "ru", "tag": "no_prep"}
+{"id": "ih-057", "text": "вынеси калькулятор на передний план", "intent": "focus_app", "app": "calc", "lang": "ru", "tag": "colloquial"}
+{"id": "ih-058", "text": "вернись к калькулятору", "intent": "focus_app", "app": "calc", "lang": "ru", "tag": "voice"}
+{"id": "ih-059", "text": "калькулятор активируй", "intent": "focus_app", "app": "calc", "lang": "ru", "tag": "word_order"}
+{"id": "ih-060", "text": "переключис на калькулятор", "intent": "focus_app", "app": "calc", "lang": "ru", "tag": "typo"}
+{"id": "ih-061", "text": "сделай активным окно калькулятора", "intent": "focus_app", "app": "calc", "lang": "ru", "tag": "case_form"}
+{"id": "ih-062", "text": "переключись на проводник", "intent": "focus_app", "app": "explorer", "lang": "ru", "tag": "natural"}
+{"id": "ih-063", "text": "тащи проводник вперёд", "intent": "focus_app", "app": "explorer", "lang": "ru", "tag": "colloquial"}
+{"id": "ih-064", "text": "перейди в окно проводника", "intent": "focus_app", "app": "explorer", "lang": "ru", "tag": "voice"}
+{"id": "ih-065", "text": "проводник на передний план", "intent": "focus_app", "app": "explorer", "lang": "ru", "tag": "word_order"}
+{"id": "ih-066", "text": "можешь вернуться в проводник", "intent": "focus_app", "app": "explorer", "lang": "ru", "tag": "polite"}
+{"id": "ih-067", "text": "покажи мне проводник, он уже открыт", "intent": "focus_app", "app": "explorer", "lang": "ru", "tag": "case_form"}
+{"id": "ih-068", "text": "switch to notepad", "intent": "focus_app", "app": "notepad", "lang": "en", "tag": "natural"}
+{"id": "ih-069", "text": "bring notepad to the front", "intent": "focus_app", "app": "notepad", "lang": "en", "tag": "natural"}
+{"id": "ih-070", "text": "go back to notepad", "intent": "focus_app", "app": "notepad", "lang": "en", "tag": "colloquial"}
+{"id": "ih-071", "text": "focus notepad window", "intent": "focus_app", "app": "notepad", "lang": "en", "tag": "voice"}
+{"id": "ih-072", "text": "swich to notepad", "intent": "focus_app", "app": "notepad", "lang": "en", "tag": "typo"}
+{"id": "ih-073", "text": "could you switch back to the notepad window please", "intent": "focus_app", "app": "notepad", "lang": "en", "tag": "polite"}
+{"id": "ih-074", "text": "switch to calculator", "intent": "focus_app", "app": "calc", "lang": "en", "tag": "natural"}
+{"id": "ih-075", "text": "jump over to calc", "intent": "focus_app", "app": "calc", "lang": "en", "tag": "colloquial"}
+{"id": "ih-076", "text": "bring the calculator window forward", "intent": "focus_app", "app": "calc", "lang": "en", "tag": "variant"}
+{"id": "ih-077", "text": "activate calculator", "intent": "focus_app", "app": "calc", "lang": "en", "tag": "voice"}
+{"id": "ih-078", "text": "okay now let's get back to the calculator", "intent": "focus_app", "app": "calc", "lang": "en", "tag": "filler"}
+{"id": "ih-079", "text": "switch over to explorer", "intent": "focus_app", "app": "explorer", "lang": "en", "tag": "variant"}
+{"id": "ih-080", "text": "bring explorer to the foreground", "intent": "focus_app", "app": "explorer", "lang": "en", "tag": "natural"}
+{"id": "ih-081", "text": "take me back to file explorer", "intent": "focus_app", "app": "explorer", "lang": "en", "tag": "colloquial"}
+{"id": "ih-082", "text": "focus file explorer", "intent": "focus_app", "app": "explorer", "lang": "en", "tag": "voice"}
+{"id": "ih-083", "text": "swtich to explorer", "intent": "focus_app", "app": "explorer", "lang": "en", "tag": "typo"}
+{"id": "ih-084", "text": "explorer window, show it", "intent": "focus_app", "app": "explorer", "lang": "en", "tag": "word_order"}
+{"id": "ih-085", "text": "alt tab to notepad", "intent": "focus_app", "app": "notepad", "lang": "en", "tag": "variant"}
+{"id": "ih-086", "text": "закрой блокнот", "intent": "close_app", "app": "notepad", "lang": "ru", "tag": "natural"}
+{"id": "ih-087", "text": "прибей блокнот", "intent": "close_app", "app": "notepad", "lang": "ru", "tag": "colloquial"}
+{"id": "ih-088", "text": "пожалуйста, закрой окно блокнота", "intent": "close_app", "app": "notepad", "lang": "ru", "tag": "polite"}
+{"id": "ih-089", "text": "выключи блокнот", "intent": "close_app", "app": "notepad", "lang": "ru", "tag": "voice"}
+{"id": "ih-090", "text": "закрой блакнот", "intent": "close_app", "app": "notepad", "lang": "ru", "tag": "typo"}
+{"id": "ih-091", "text": "блокнот закрой", "intent": "close_app", "app": "notepad", "lang": "ru", "tag": "word_order"}
+{"id": "ih-092", "text": "так, всё, блокнот больше не нужен, закрой его", "intent": "close_app", "app": "notepad", "lang": "ru", "tag": "filler"}
+{"id": "ih-093", "text": "закрой калькулятор", "intent": "close_app", "app": "calc", "lang": "ru", "tag": "natural"}
+{"id": "ih-094", "text": "убери калькулятор с экрана совсем, закрой", "intent": "close_app", "app": "calc", "lang": "ru", "tag": "colloquial"}
+{"id": "ih-095", "text": "заверши работу калькулятора", "intent": "close_app", "app": "calc", "lang": "ru", "tag": "case_form"}
+{"id": "ih-096", "text": "закрой калькулятор пожалуйста", "intent": "close_app", "app": "calc", "lang": "ru", "tag": "voice"}
+{"id": "ih-097", "text": "калькулятор закрой", "intent": "close_app", "app": "calc", "lang": "ru", "tag": "word_order"}
+{"id": "ih-098", "text": "закрой калькулятр", "intent": "close_app", "app": "calc", "lang": "ru", "tag": "typo"}
+{"id": "ih-099", "text": "закрой проводник", "intent": "close_app", "app": "explorer", "lang": "ru", "tag": "natural"}
+{"id": "ih-100", "text": "вырубай проводник", "intent": "close_app", "app": "explorer", "lang": "ru", "tag": "colloquial"}
+{"id": "ih-101", "text": "закрой окно проводника", "intent": "close_app", "app": "explorer", "lang": "ru", "tag": "case_form"}
+{"id": "ih-102", "text": "не мог бы ты закрыть проводник", "intent": "close_app", "app": "explorer", "lang": "ru", "tag": "polite"}
+{"id": "ih-103", "text": "закрыть проводник", "intent": "close_app", "app": "explorer", "lang": "ru", "tag": "voice"}
+{"id": "ih-104", "text": "ну всё, проводник закрывай", "intent": "close_app", "app": "explorer", "lang": "ru", "tag": "filler"}
+{"id": "ih-105", "text": "close notepad", "intent": "close_app", "app": "notepad", "lang": "en", "tag": "natural"}
+{"id": "ih-106", "text": "get rid of notepad window", "intent": "close_app", "app": "notepad", "lang": "en", "tag": "colloquial"}
+{"id": "ih-107", "text": "please shut down notepad", "intent": "close_app", "app": "notepad", "lang": "en", "tag": "polite"}
+{"id": "ih-108", "text": "exit notepad", "intent": "close_app", "app": "notepad", "lang": "en", "tag": "voice"}
+{"id": "ih-109", "text": "clsoe notepad", "intent": "close_app", "app": "notepad", "lang": "en", "tag": "typo"}
+{"id": "ih-110", "text": "close the calculator", "intent": "close_app", "app": "calc", "lang": "en", "tag": "natural"}
+{"id": "ih-111", "text": "kill calc", "intent": "close_app", "app": "calc", "lang": "en", "tag": "colloquial"}
+{"id": "ih-112", "text": "quit calculator app", "intent": "close_app", "app": "calc", "lang": "en", "tag": "variant"}
+{"id": "ih-113", "text": "shut the calculator", "intent": "close_app", "app": "calc", "lang": "en", "tag": "voice"}
+{"id": "ih-114", "text": "ok I'm done with the calculator, close it", "intent": "close_app", "app": "calc", "lang": "en", "tag": "filler"}
+{"id": "ih-115", "text": "close file explorer", "intent": "close_app", "app": "explorer", "lang": "en", "tag": "natural"}
+{"id": "ih-116", "text": "shut down explorer window", "intent": "close_app", "app": "explorer", "lang": "en", "tag": "variant"}
+{"id": "ih-117", "text": "dismiss explorer", "intent": "close_app", "app": "explorer", "lang": "en", "tag": "colloquial"}
+{"id": "ih-118", "text": "explorer, close it", "intent": "close_app", "app": "explorer", "lang": "en", "tag": "word_order"}
+{"id": "ih-119", "text": "close explroer", "intent": "close_app", "app": "explorer", "lang": "en", "tag": "typo"}
+{"id": "ih-120", "text": "would you close the notepad window for me", "intent": "close_app", "app": "notepad", "lang": "en", "tag": "polite"}
+{"id": "ih-121", "text": "could you exit calc please", "intent": "close_app", "app": "calc", "lang": "en", "tag": "polite"}
+{"id": "ih-122", "text": "не закрывай блокнот", "intent": "other", "app": null, "lang": "ru", "tag": "negation"}
+{"id": "ih-123", "text": "не открывай калькулятор", "intent": "other", "app": null, "lang": "ru", "tag": "negation"}
+{"id": "ih-124", "text": "ни в коем случае не закрывай проводник", "intent": "other", "app": null, "lang": "ru", "tag": "negation"}
+{"id": "ih-125", "text": "не надо переключаться на блокнот", "intent": "other", "app": null, "lang": "ru", "tag": "negation"}
+{"id": "ih-126", "text": "только не запускай калькулятор сейчас", "intent": "other", "app": null, "lang": "ru", "tag": "negation"}
+{"id": "ih-127", "text": "как закрыть блокнот", "intent": "other", "app": null, "lang": "ru", "tag": "question"}
+{"id": "ih-128", "text": "а калькулятор сейчас открыт?", "intent": "other", "app": null, "lang": "ru", "tag": "question"}
+{"id": "ih-129", "text": "что делает проводник в windows", "intent": "other", "app": null, "lang": "ru", "tag": "question"}
+{"id": "ih-130", "text": "почему блокнот не открывается", "intent": "other", "app": null, "lang": "ru", "tag": "question"}
+{"id": "ih-131", "text": "сколько памяти занимает калькулятор", "intent": "other", "app": null, "lang": "ru", "tag": "question"}
+{"id": "ih-132", "text": "напиши в блокнот список покупок", "intent": "other", "app": null, "lang": "ru", "tag": "write"}
+{"id": "ih-133", "text": "набери в калькуляторе 2 плюс 2", "intent": "other", "app": null, "lang": "ru", "tag": "write"}
+{"id": "ih-134", "text": "запиши в блокноте номер телефона", "intent": "other", "app": null, "lang": "ru", "tag": "write"}
+{"id": "ih-135", "text": "удали блокнот с компьютера", "intent": "other", "app": null, "lang": "ru", "tag": "app_mgmt"}
+{"id": "ih-136", "text": "обнови калькулятор", "intent": "other", "app": null, "lang": "ru", "tag": "app_mgmt"}
+{"id": "ih-137", "text": "удалить приложение калькулятор", "intent": "other", "app": null, "lang": "ru", "tag": "app_mgmt"}
+{"id": "ih-138", "text": "установи новый блокнот", "intent": "other", "app": null, "lang": "ru", "tag": "app_mgmt"}
+{"id": "ih-139", "text": "сверни блокнот", "intent": "other", "app": null, "lang": "ru", "tag": "window_op"}
+{"id": "ih-140", "text": "разверни калькулятор на весь экран", "intent": "other", "app": null, "lang": "ru", "tag": "window_op"}
+{"id": "ih-141", "text": "поменяй размер окна проводника", "intent": "other", "app": null, "lang": "ru", "tag": "window_op"}
+{"id": "ih-142", "text": "сверни все окна кроме блокнота", "intent": "other", "app": null, "lang": "ru", "tag": "window_op"}
+{"id": "ih-143", "text": "открой блокнот и калькулятор", "intent": "other", "app": null, "lang": "ru", "tag": "compound"}
+{"id": "ih-144", "text": "закрой блокнот и открой проводник", "intent": "other", "app": null, "lang": "ru", "tag": "compound"}
+{"id": "ih-145", "text": "открой калькулятор и посчитай 15 процентов от 340", "intent": "other", "app": null, "lang": "ru", "tag": "compound"}
+{"id": "ih-146", "text": "переключись на проводник и закрой его", "intent": "other", "app": null, "lang": "ru", "tag": "compound"}
+{"id": "ih-147", "text": "если калькулятор открыт, закрой его", "intent": "other", "app": null, "lang": "ru", "tag": "conditional"}
+{"id": "ih-148", "text": "когда закончу, напомни закрыть блокнот", "intent": "other", "app": null, "lang": "ru", "tag": "conditional"}
+{"id": "ih-149", "text": "открой проводник, если там есть папка отчёты", "intent": "other", "app": null, "lang": "ru", "tag": "conditional"}
+{"id": "ih-150", "text": "закрой вкладку", "intent": "other", "app": null, "lang": "ru", "tag": "not_app"}
+{"id": "ih-151", "text": "закрой файл report.docx", "intent": "other", "app": null, "lang": "ru", "tag": "not_app"}
+{"id": "ih-152", "text": "закрой папку загрузки", "intent": "other", "app": null, "lang": "ru", "tag": "not_app"}
+{"id": "ih-153", "text": "закрой браузер", "intent": "other", "app": null, "lang": "ru", "tag": "not_app"}
+{"id": "ih-154", "text": "закрой все вкладки в хроме", "intent": "other", "app": null, "lang": "ru", "tag": "not_app"}
+{"id": "ih-155", "text": "открой хром", "intent": "other", "app": null, "lang": "ru", "tag": "other_app"}
+{"id": "ih-156", "text": "запусти ворд", "intent": "other", "app": null, "lang": "ru", "tag": "other_app"}
+{"id": "ih-157", "text": "переключись на телеграм", "intent": "other", "app": null, "lang": "ru", "tag": "other_app"}
+{"id": "ih-158", "text": "закрой телеграм", "intent": "other", "app": null, "lang": "ru", "tag": "other_app"}
+{"id": "ih-159", "text": "открой paint", "intent": "other", "app": null, "lang": "ru", "tag": "other_app"}
+{"id": "ih-160", "text": "скопируй текст из блокнота", "intent": "other", "app": null, "lang": "ru", "tag": "other_task"}
+{"id": "ih-161", "text": "сохрани блокнот", "intent": "other", "app": null, "lang": "ru", "tag": "other_task"}
+{"id": "ih-162", "text": "распечатай то, что в блокноте", "intent": "other", "app": null, "lang": "ru", "tag": "other_task"}
+{"id": "ih-163", "text": "найди файл через проводник и отправь по почте", "intent": "other", "app": null, "lang": "ru", "tag": "other_task"}
+{"id": "ih-164", "text": "очисти историю калькулятора", "intent": "other", "app": null, "lang": "ru", "tag": "other_task"}
+{"id": "ih-165", "text": "покажи, какие программы сейчас открыты", "intent": "other", "app": null, "lang": "ru", "tag": "other_task"}
+{"id": "ih-166", "text": "создай папку проекты на рабочем столе", "intent": "other", "app": null, "lang": "ru", "tag": "other_task"}
+{"id": "ih-167", "text": "переименуй файл в проводнике", "intent": "other", "app": null, "lang": "ru", "tag": "other_task"}
+{"id": "ih-168", "text": "расскажи анекдот про блокнот", "intent": "other", "app": null, "lang": "ru", "tag": "chat"}
+{"id": "ih-169", "text": "какая сегодня погода", "intent": "other", "app": null, "lang": "ru", "tag": "chat"}
+{"id": "ih-170", "text": "сделай блокнот темнее", "intent": "other", "app": null, "lang": "ru", "tag": "chat"}
+{"id": "ih-171", "text": "поставь калькулятор в автозагрузку", "intent": "other", "app": null, "lang": "ru", "tag": "chat"}
+{"id": "ih-172", "text": "можно ли переключиться на проводник горячими клавишами", "intent": "other", "app": null, "lang": "ru", "tag": "question"}
+{"id": "ih-173", "text": "зачем закрывать калькулятор", "intent": "other", "app": null, "lang": "ru", "tag": "question"}
+{"id": "ih-174", "text": "не переключайся на проводник, я сам", "intent": "other", "app": null, "lang": "ru", "tag": "negation"}
+{"id": "ih-175", "text": "сначала закрой блокнот, потом калькулятор", "intent": "other", "app": null, "lang": "ru", "tag": "compound"}
+{"id": "ih-176", "text": "закрепи блокнот поверх всех окон", "intent": "other", "app": null, "lang": "ru", "tag": "window_op"}
+{"id": "ih-177", "text": "don't close notepad", "intent": "other", "app": null, "lang": "en", "tag": "negation"}
+{"id": "ih-178", "text": "do not open the calculator", "intent": "other", "app": null, "lang": "en", "tag": "negation"}
+{"id": "ih-179", "text": "never close explorer", "intent": "other", "app": null, "lang": "en", "tag": "negation"}
+{"id": "ih-180", "text": "no need to switch to notepad", "intent": "other", "app": null, "lang": "en", "tag": "negation"}
+{"id": "ih-181", "text": "please don't launch calc yet", "intent": "other", "app": null, "lang": "en", "tag": "negation"}
+{"id": "ih-182", "text": "how do I close notepad", "intent": "other", "app": null, "lang": "en", "tag": "question"}
+{"id": "ih-183", "text": "is the calculator open right now", "intent": "other", "app": null, "lang": "en", "tag": "question"}
+{"id": "ih-184", "text": "what is file explorer used for", "intent": "other", "app": null, "lang": "en", "tag": "question"}
+{"id": "ih-185", "text": "why does notepad keep crashing", "intent": "other", "app": null, "lang": "en", "tag": "question"}
+{"id": "ih-186", "text": "type hello world into notepad", "intent": "other", "app": null, "lang": "en", "tag": "write"}
+{"id": "ih-187", "text": "enter 45 times 12 in the calculator", "intent": "other", "app": null, "lang": "en", "tag": "write"}
+{"id": "ih-188", "text": "write my todo list in notepad", "intent": "other", "app": null, "lang": "en", "tag": "write"}
+{"id": "ih-189", "text": "uninstall calculator", "intent": "other", "app": null, "lang": "en", "tag": "app_mgmt"}
+{"id": "ih-190", "text": "update notepad to the latest version", "intent": "other", "app": null, "lang": "en", "tag": "app_mgmt"}
+{"id": "ih-191", "text": "delete the notepad app", "intent": "other", "app": null, "lang": "en", "tag": "app_mgmt"}
+{"id": "ih-192", "text": "minimize notepad", "intent": "other", "app": null, "lang": "en", "tag": "window_op"}
+{"id": "ih-193", "text": "maximize the calculator window", "intent": "other", "app": null, "lang": "en", "tag": "window_op"}
+{"id": "ih-194", "text": "resize explorer to half the screen", "intent": "other", "app": null, "lang": "en", "tag": "window_op"}
+{"id": "ih-195", "text": "open notepad and calculator", "intent": "other", "app": null, "lang": "en", "tag": "compound"}
+{"id": "ih-196", "text": "close calc and then open explorer", "intent": "other", "app": null, "lang": "en", "tag": "compound"}
+{"id": "ih-197", "text": "open calculator and compute 18 percent of 250", "intent": "other", "app": null, "lang": "en", "tag": "compound"}
+{"id": "ih-198", "text": "switch to explorer and close it", "intent": "other", "app": null, "lang": "en", "tag": "compound"}
+{"id": "ih-199", "text": "if notepad is open, close it", "intent": "other", "app": null, "lang": "en", "tag": "conditional"}
+{"id": "ih-200", "text": "open explorer only if the downloads folder exists", "intent": "other", "app": null, "lang": "en", "tag": "conditional"}
+{"id": "ih-201", "text": "close this tab", "intent": "other", "app": null, "lang": "en", "tag": "not_app"}
+{"id": "ih-202", "text": "close the file report.txt", "intent": "other", "app": null, "lang": "en", "tag": "not_app"}
+{"id": "ih-203", "text": "close the folder", "intent": "other", "app": null, "lang": "en", "tag": "not_app"}
+{"id": "ih-204", "text": "close the browser", "intent": "other", "app": null, "lang": "en", "tag": "not_app"}
+{"id": "ih-205", "text": "open chrome", "intent": "other", "app": null, "lang": "en", "tag": "other_app"}
+{"id": "ih-206", "text": "launch word", "intent": "other", "app": null, "lang": "en", "tag": "other_app"}
+{"id": "ih-207", "text": "switch to telegram", "intent": "other", "app": null, "lang": "en", "tag": "other_app"}
+{"id": "ih-208", "text": "close slack", "intent": "other", "app": null, "lang": "en", "tag": "other_app"}
+{"id": "ih-209", "text": "bring up task manager", "intent": "other", "app": null, "lang": "en", "tag": "other_app"}
+{"id": "ih-210", "text": "copy the text from notepad", "intent": "other", "app": null, "lang": "en", "tag": "other_task"}
+{"id": "ih-211", "text": "save the notepad file", "intent": "other", "app": null, "lang": "en", "tag": "other_task"}
+{"id": "ih-212", "text": "print what is in notepad", "intent": "other", "app": null, "lang": "en", "tag": "other_task"}
+{"id": "ih-213", "text": "search for a file in explorer and email it", "intent": "other", "app": null, "lang": "en", "tag": "other_task"}
+{"id": "ih-214", "text": "clear the calculator history", "intent": "other", "app": null, "lang": "en", "tag": "other_task"}
+{"id": "ih-215", "text": "list all running programs", "intent": "other", "app": null, "lang": "en", "tag": "other_task"}
+{"id": "ih-216", "text": "create a new folder called projects", "intent": "other", "app": null, "lang": "en", "tag": "other_task"}
+{"id": "ih-217", "text": "rename the file in explorer", "intent": "other", "app": null, "lang": "en", "tag": "other_task"}
+{"id": "ih-218", "text": "tell me a joke about calculators", "intent": "other", "app": null, "lang": "en", "tag": "chat"}
+{"id": "ih-219", "text": "what is the weather today", "intent": "other", "app": null, "lang": "en", "tag": "chat"}
+{"id": "ih-220", "text": "make notepad dark mode", "intent": "other", "app": null, "lang": "en", "tag": "chat"}
+{"id": "ih-221", "text": "add calculator to startup", "intent": "other", "app": null, "lang": "en", "tag": "chat"}
