@@ -194,11 +194,38 @@ def test_fast_path_only_reads(tmp_path: Path) -> None:
     env = make_env(tmp_path)
     fast = frozenset({ProvenanceFlag.FAST_PATH})
     assert env.gate.evaluate(env.action("files.read", provenance=fast)).verdict is Verdict.ALLOW
-    decision = env.gate.evaluate(env.action("files.write", provenance=fast))
+    decision = env.gate.evaluate(env.action("files.delete", provenance=fast))
     assert decision.reason is ReasonCode.ARGS_INVALID
-    assert env.gate.evaluate(env.action("files.read", R.MODIFY, provenance=fast)).verdict is (
+    assert env.gate.evaluate(env.action("files.read", R.DANGEROUS, provenance=fast)).verdict is (
         Verdict.DENY
     )
+
+
+@pytest.mark.parametrize("modify", ["none", "text", "voice"])
+@pytest.mark.parametrize("flags", RISKY_FLAGS)
+def test_fast_path_modify_always_needs_approval(
+    tmp_path: Path, modify: str, flags: frozenset[ProvenanceFlag]
+) -> None:
+    env = make_env(tmp_path, modify=modify)
+    fast = frozenset({ProvenanceFlag.FAST_PATH}) | flags
+    decision = env.gate.evaluate(env.action("files.write", R.MODIFY, provenance=fast))
+    assert decision.verdict is Verdict.NEEDS_APPROVAL
+    expected = ApprovalChannel.TEXT if modify == "none" else ApprovalChannel(modify)
+    assert decision.approval_channel is expected
+    with pytest.raises(PolicyDenied):
+        env.gate.authorize(env.action("files.write", R.MODIFY, provenance=fast))
+
+
+@pytest.mark.parametrize("tool", ["files.delete", "system.format"])
+def test_fast_path_dangerous_and_forbidden_denied(tmp_path: Path, tool: str) -> None:
+    env = make_env(tmp_path, modify="none", dangerous="text")
+    fast = frozenset({ProvenanceFlag.FAST_PATH})
+    assert env.gate.evaluate(env.action(tool, provenance=fast)).verdict is Verdict.DENY
+
+
+def test_non_fast_modify_none_still_allowed(tmp_path: Path) -> None:
+    env = make_env(tmp_path, modify="none")
+    assert env.gate.evaluate(env.action("files.write")).verdict is Verdict.ALLOW
 
 
 @pytest.mark.parametrize("tool", list(TOOLS))
