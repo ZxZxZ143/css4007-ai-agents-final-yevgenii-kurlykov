@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
+from deskpilot.intent import APP_FORMS, find_app, guard_reason, load_default
 from deskpilot.policy.types import ActionRequest, ProvenanceFlag, RiskClass
 from deskpilot.settings import Settings
 
@@ -168,6 +169,13 @@ _DRIVE_PATH: Final = re.compile(r"^[A-Za-z]:[\\/]")
 _BARE_DOMAIN: Final = re.compile(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.([a-z]{2,})(?:[/?#]\S*)?$", re.I)
 _HOST: Final = re.compile(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)+$")
 _PATH_BAD_CHARS: Final = frozenset('<>"|?*%:')
+
+
+_INTENT_ACTIONS: Final = {
+    "open_app": (TOOL_APP_OPEN, RiskClass.READ, "Открыть приложение"),
+    "focus_app": (TOOL_APP_FOCUS, RiskClass.READ, "Переключиться на приложение"),
+    "close_app": (TOOL_APP_CLOSE, RiskClass.MODIFY, "Закрыть приложение"),
+}
 
 
 class RouteKind(StrEnum):
@@ -334,6 +342,41 @@ def _strip_object(rest: str) -> tuple[str, bool]:
     return rest, quoted
 
 
+def _intent_route(rest: str, settings: Settings, run_id: str) -> RouteDecision:
+    """Learned fallback for near-miss app commands. Any doubt means `model`."""
+    if (reason := guard_reason(rest)) is not None:
+        return _model(f"intent guard: {reason}")
+    allowed = {entry.lower(): entry for entry in settings.app_allowlist}
+    aliases = {**APP_FORMS, **{key: key for key in allowed}}
+    mention = find_app(rest, aliases)
+    if mention is None or mention.app not in allowed:
+        return _model("intent: no single allowlisted app")
+    if mention.app.removesuffix(".exe") in _DENIED_APPS:
+        return _model("intent: denied app")
+    classifier = load_default()
+    if classifier is None:
+        return _model("intent classifier unavailable")
+    result = classifier.classify(mention.masked)
+    if not result.accepted():
+        return _model("intent: not confident")
+    tool, risk, verb = _INTENT_ACTIONS[result.label]
+    app = allowed[mention.app]
+    action = ActionRequest(
+        run_id=run_id,
+        tool=tool,
+        risk_class=risk,
+        args={"app": app},
+        provenance=frozenset({ProvenanceFlag.FAST_PATH}),
+        summary=f"{verb}: {app}"[:MAX_SUMMARY_LENGTH],
+    )
+    return RouteDecision(
+        kind=RouteKind.FAST_PATH,
+        action=action,
+        intent=result.label,
+        reason=f"intent:{result.label} p={result.probs[result.label]:.2f}"[:100],
+    )
+
+
 def route(goal: str, settings: Settings, run_id: str) -> RouteDecision:
     """Return a gate-ready action for a simple open/focus/close-app request, else `model`."""
     if not goal.strip() or len(goal) > MAX_GOAL_LENGTH:
@@ -354,6 +397,7 @@ def route(goal: str, settings: Settings, run_id: str) -> RouteDecision:
     while (m := re.match(rf"^{_FILLER}\s+", rest, re.I)) is not None:
         rest = rest[m.end() :]
 
+    full_rest = rest
     focus = _FOCUS_PREFIX.match(rest)
     if focus is not None:
         verb, rest = "focus", rest[focus.end() :]
@@ -363,7 +407,7 @@ def route(goal: str, settings: Settings, run_id: str) -> RouteDecision:
             return _model("no verb")
         verb = head.group(1).lower().replace("ё", "е")
         if verb not in _OPEN_VERBS | _APP_ONLY_VERBS | _CLOSE_VERBS:
-            return _model("no open verb")
+            return _intent_route(rest, settings, run_id)
         rest = rest[head.end() :]
     while (m := re.match(rf"^{_FILLER}\s+", rest, re.I)) is not None:
         rest = rest[m.end() :]
@@ -372,14 +416,14 @@ def route(goal: str, settings: Settings, run_id: str) -> RouteDecision:
 
     obj, quoted = _strip_object(rest.strip())
     if not obj:
-        return _model("no clean object")
+        return _intent_route(full_rest, settings, run_id)
 
     app_action = "focus" if verb == "focus" else "close" if verb in _CLOSE_VERBS else "open"
     target = _resolve_app(obj, settings, app_action)
     if target is None and verb in _OPEN_VERBS:
         target = _resolve_folder(obj, settings) or _resolve_path(obj, quoted) or _resolve_url(obj)
     if target is None:
-        return _model("unrecognized object")
+        return _intent_route(full_rest, settings, run_id)
 
     action = ActionRequest(
         run_id=run_id,
