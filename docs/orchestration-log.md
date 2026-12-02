@@ -80,6 +80,10 @@ One line per subagent run. The orchestrator uses this to judge whether the imple
 | 2026-12-02 | LC-06 | implementer | 1 | done | 64k | 362 s | session store, history message, back-reference cache skip, --new-session |
 | 2026-12-02 | LC-06 | reviewer | 1 | revise | 23k | 102 s | medium: model summaries of tainted runs and free-text args persisted into history; low: mock runs write the real session, unbounded load |
 | 2026-12-02 | LC-06 | implementer | 2 | done → accept (orchestrator) | 74k (cum.) | 188 s | all 4 findings fixed; orchestrator added effect-tool allowlist for summaries (untainted read runs still kept model summaries) and a test; full suite rerun |
+| 2026-12-02 | LC-14b | implementer | 1 | done → accept (orchestrator) | 32k | 119 s | 221-item hand-written intent holdout, no access to generator or router |
+| 2026-12-02 | LC-14 | implementer | 1 | done | 108k | 624 s | TF-IDF+LR intent fallback, guards, generator, eval script; branched before LC-04 merge |
+| 2026-12-02 | LC-14 | reviewer | 1 | accept (fixes) | 33k | 126 s | fuzzy app match hit common words (проводка → explorer close), stop words not guarded in code, evaluator ignored app, 19 holdout/train overlaps |
+| 2026-12-02 | LC-14 | implementer | 2 | done → accept | 120k (cum.) | 218 s | all fixes; orchestrator resolved router conflict with LC-04, adapted 5 tests, ran holdout once: 0 wrong actions |
 
 ## Usage observations
 
@@ -93,3 +97,4 @@ One line per subagent run. The orchestrator uses this to judge whether the imple
 - LC wave 1 (2026-12-02): 7 subagent runs (1 researcher, 3 implementers, 2 reviewers, LC-05 reviewed by orchestrator), about 0.32M subagent tokens. Research first paid off: the implementer of LC-01 worked from probe-verified facts and passed review in one round. Reviews found no blocking defects this wave.
 - LC wave 2 (2026-12-02): 5 subagent runs plus 2 resumes, about 0.27M subagent tokens. The independent compound holdout was the most useful artifact: it showed that the compound weakness predates LC-11 and stopped an attempt to tune the lexicon on evaluation data.
 - LC wave 3 (2026-12-02): 5 subagent runs plus 1 resume, about 0.25M subagent tokens. The LC-06 review found real privacy defects (model summaries and free-text args persisted into history). The round-2 fix still missed untainted read runs; the orchestrator closed that gap itself with an allowlist rather than a third round.
+- LC-14 (2026-12-02): 4 subagent runs plus 1 resume, about 0.29M subagent tokens. The independent holdout again set honest numbers, and the review caught fuzzy app matches on common words. A worktree branched from an older base caused a router conflict; brief future implementers to merge main first.
