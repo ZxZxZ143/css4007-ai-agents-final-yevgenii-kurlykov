@@ -113,7 +113,7 @@ def test_missing_model_disables_the_fallback(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(router, "load_default", lambda: None)
-    # A near-miss goal only the classifier can route ("закрой блокнот" is deterministic since LC-04).
+    # Only the classifier routes this near-miss goal; "закрой блокнот" is deterministic (LC-04).
     decision = route("блокнот закрой", settings, "r1")
     assert decision.kind is RouteKind.MODEL
     assert decision.reason == "intent classifier unavailable"
