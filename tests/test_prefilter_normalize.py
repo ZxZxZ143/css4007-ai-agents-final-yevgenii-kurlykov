@@ -60,7 +60,7 @@ def test_cyrillic_text_gets_no_transliteration() -> None:
 
 def test_homoglyphs_in_cyrillic_word_are_fixed() -> None:
     # Latin a, o, e inside Cyrillic words.
-    assert variants("уд\u0061ли с\u006fтри")[-1] == "удали сотри"
+    assert variants("уд\u0061ли с\u006fтри")[1] == "удали сотри"
 
 
 def test_homoglyphs_in_latin_word_are_fixed() -> None:
@@ -70,3 +70,14 @@ def test_homoglyphs_in_latin_word_are_fixed() -> None:
 
 def test_separate_scripts_are_left_alone() -> None:
     assert variants("удали system32") == ("удали system32",)
+
+
+def test_mixed_token_gets_full_latin_and_full_cyrillic_forms() -> None:
+    out = variants("удaли folder sys\u0442\u0435\u043c32")
+    assert "udali folder system32" in out
+    assert any("сустем32" in v for v in out)
+    assert len(out) <= 6
+
+
+def test_variants_are_bounded() -> None:
+    assert len(variants("a\u0434 " * 500)) <= 6

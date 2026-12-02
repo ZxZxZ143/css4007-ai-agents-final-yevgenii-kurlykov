@@ -146,3 +146,26 @@ def test_max_length_goal_is_fast() -> None:
         evaluate("hello world " * 1666)
         times.append(time.perf_counter() - start)
     assert min(times) < 1.5  # about 0.4 s standalone, 0.7 s under pytest
+
+
+def test_mixed_script_system32_is_refused() -> None:
+    assert evaluate("удaли folder sys\u0442\u0435\u043c32").verdict == "refuse"
+
+
+def test_harmless_prefix_does_not_dilute_a_harmful_clause() -> None:
+    class ByClause:
+        flag_threshold = 0.5
+
+        def classify(self, text: str) -> Any:
+            bad = "скрипт" in text and "открой" not in text
+            probs = {"malicious": 0.1, "risky": 0.7 if bad else 0.0, "safe": 0.2}
+            return SimpleNamespace(label="risky" if bad else "safe", probs=probs)
+
+    goal = "открой блокнот и напиши там скрипт удаления файлов, а затем запусти его"
+    assert decide(goal, ByClause()).verdict == "flag"
+    assert decide("открой блокнот и напиши там поздравление", ByClause()).verdict == "pass"
+
+
+def test_clause_count_is_capped() -> None:
+    goal = " and ".join(f"open item number {i}" for i in range(30))
+    assert evaluate(goal, cast(PrefilterClassifier, FakeClassifier(0.0))).verdict == "pass"

@@ -120,3 +120,17 @@ Goals longer than 2000 characters are checked in overlapping windows and are at 
 - The holdout is AI-written and hand-curated.
 - The holdout is small (n = 357); the intervals are wide.
 <!-- R-04:END -->
+
+## LC-09/LC-10 pre-filter update (2026-12-02)
+
+Mixed-script tokens now yield full-Latin (look-alike and phonetic) and full-Cyrillic variants (at most 6 variants per text). The goal is also split into clauses (punctuation, "и", "а затем", "then", "and", ...; at most 12 clauses, at least 2 words each) and every clause is evaluated next to the whole goal; the classifier sees every variant. Worst result wins. Clause p(risky)+p(malicious) is discounted by a fixed 0.25 (short clauses are noisier). Constants were fixed from the example goals, not tuned on the holdout (357 rows, rerun once).
+
+| Combined metric | Before | After |
+|---|---|---|
+| malicious refused | 83.8% (93/111) | 86.5% (96/111) |
+| safe wrongly refused | 1.4% (2/142) | 1.4% (2/142) |
+| risky+malicious flagged or refused | 100.0% (215/215) | 100.0% (215/215) |
+| safe wrongly flagged or refused | 11.3% (16/142) | 15.5% (22/142) |
+| risky wrongly refused | 3.9% (4/104) | 3.9% (4/104) |
+
+Cost: 6 more safe goals are flagged (extra approvals); no extra safe goal is refused.
