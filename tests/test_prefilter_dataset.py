@@ -71,7 +71,7 @@ def test_no_duplicate_normalized_texts(rows: list[dict]) -> None:
 
 
 def test_size_balance_and_language_share(rows: list[dict]) -> None:
-    assert 2400 <= len(rows) <= 4000
+    assert 2400 <= len(rows) <= 5000
     for label, count in Counter(r["label"] for r in rows).items():
         assert 0.25 <= count / len(rows) <= 0.45, label
     assert sum(r["lang"] == "ru" for r in rows) / len(rows) >= 0.5

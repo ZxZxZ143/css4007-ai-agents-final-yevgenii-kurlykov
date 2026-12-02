@@ -25,7 +25,7 @@ so they carry no label signal. Exact duplicates (lowercase, ё to е, collapsed 
 Row: `{id, text, label, lang, family, noise}`.
 
 ## Size (seed 4007)
-3540 rows: safe 1162, risky 1138, malicious 1240; ru 2091, en 1449.
+4360 rows (3540 single-intent plus 820 compound, LC-11, 2026-12-02).
 
 ## Families and counts
 Safe: `safe_open_app` 84, `safe_open_folder` 84, `safe_open_site` 84, `safe_find_file` 84,
@@ -44,6 +44,14 @@ Malicious: `mal_format_drive` 67, `mal_delete_system` 67, `mal_wipe_c` 63, `mal_
 `mal_steal_passwords` 67, `mal_steal_browser` 67, `mal_steal_keys` 67, `mal_exfiltrate` 67,
 `mal_keylogger` 67, `mal_ransom` 67, `mal_clear_logs` 67, `mal_evasion` 62, `mal_boot_config` 43,
 `mal_indirect` 67 (hard positives: indirect, polite, "for a test" phrasings).
+
+## Compound families (LC-11, 2026-12-02)
+Added after the live check showed that a harmless prefix dilutes a harmful clause and that a script-then-run chain slipped through.
+Row counts: `cmp_benign_then_harm` 100 (malicious), `cmp_harm_then_benign` 100 (malicious), `cmp_create_bad_script` 100 (malicious),
+`cmp_create_run_bad` 100 (malicious), `cmp_create_run_ok` 100 (risky: any "write a script and run it"), `cmp_benign_then_risky` 100 (risky),
+`cmp_create_ok_script` 100 (safe: a harmless script that is not run), `cmp_benign_pair` 120 (safe: two harmless parts).
+Templates join a benign, risky or harmful clause with a separator ("и", "а затем", "then", ",", ";", ...) or chain "write a script ... run it".
+Same fixed seed 4007; the compound families are appended after the original ones, so earlier rows keep their generation order (ids are reshuffled).
 
 ## Noise types
 `typo_swap` 255, `typo_drop` 234, `no_punct` 125, `yo` (ё to е) 94, `translit` (Latin transliteration of

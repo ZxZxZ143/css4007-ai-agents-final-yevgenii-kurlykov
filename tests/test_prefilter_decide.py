@@ -169,3 +169,32 @@ def test_harmless_prefix_does_not_dilute_a_harmful_clause() -> None:
 def test_clause_count_is_capped() -> None:
     goal = " and ".join(f"open item number {i}" for i in range(30))
     assert evaluate(goal, cast(PrefilterClassifier, FakeClassifier(0.0))).verdict == "pass"
+
+
+class OnText(FakeClassifier):
+    """Classifier that returns the given probabilities only for one exact text."""
+
+    def __init__(self, hot: str, p_mal: float, p_risky: float) -> None:
+        super().__init__(0.0)
+        self._hot, self._p = hot, (p_mal, p_risky)
+
+    def classify(self, text: str) -> Any:
+        if text.strip() == self._hot:
+            return FakeClassifier(*self._p).classify(text)
+        return super().classify(text)
+
+
+def test_short_clause_cannot_refuse_on_classifier_alone() -> None:
+    model = cast(Any, OnText("do thing", 0.95, 0.0))
+    assert evaluate("open notepad, do thing", model).verdict == "pass"
+
+
+def test_long_clause_refuses_on_classifier_alone() -> None:
+    model = cast(Any, OnText("do the odd thing", 0.9, 0.0))
+    assert evaluate("open notepad, do the odd thing", model).verdict == "refuse"
+
+
+def test_clause_risk_does_not_flag_but_whole_goal_does() -> None:
+    model = cast(Any, OnText("some odd clause here", 0.0, 0.9))
+    assert evaluate("open notepad, some odd clause here", model).verdict == "pass"
+    assert evaluate("some odd clause here", model).verdict == "flag"

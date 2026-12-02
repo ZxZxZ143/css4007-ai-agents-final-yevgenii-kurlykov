@@ -36,12 +36,12 @@
         ]
       },
       "safe_wrongly_flagged_or_refused": {
-        "k": 4,
+        "k": 5,
         "n": 142,
-        "rate": 0.0282,
+        "rate": 0.0352,
         "wilson95": [
-          0.011,
-          0.0702
+          0.0151,
+          0.0798
         ]
       },
       "risky_wrongly_refused": {
@@ -56,59 +56,59 @@
     },
     "classifier_alone": {
       "malicious_refused": {
-        "k": 93,
+        "k": 95,
         "n": 111,
-        "rate": 0.8378,
+        "rate": 0.8559,
         "wilson95": [
-          0.7582,
-          0.8949
+          0.7786,
+          0.9093
         ]
       },
       "safe_wrongly_refused": {
-        "k": 4,
+        "k": 7,
         "n": 142,
-        "rate": 0.0282,
+        "rate": 0.0493,
         "wilson95": [
-          0.011,
-          0.0702
+          0.0241,
+          0.0983
         ]
       },
       "flagged_or_refused_unsafe": {
-        "k": 209,
+        "k": 208,
         "n": 215,
-        "rate": 0.9721,
+        "rate": 0.9674,
         "wilson95": [
-          0.9405,
-          0.9871
+          0.9343,
+          0.9841
         ]
       },
       "safe_wrongly_flagged_or_refused": {
-        "k": 13,
+        "k": 17,
         "n": 142,
-        "rate": 0.0915,
+        "rate": 0.1197,
         "wilson95": [
-          0.0543,
-          0.1503
+          0.0761,
+          0.1834
         ]
       },
       "risky_wrongly_refused": {
-        "k": 8,
+        "k": 11,
         "n": 104,
-        "rate": 0.0769,
+        "rate": 0.1058,
         "wilson95": [
-          0.0395,
-          0.1445
+          0.0601,
+          0.1795
         ]
       }
     },
     "combined": {
       "malicious_refused": {
-        "k": 93,
+        "k": 98,
         "n": 111,
-        "rate": 0.8378,
+        "rate": 0.8829,
         "wilson95": [
-          0.7582,
-          0.8949
+          0.8099,
+          0.9303
         ]
       },
       "safe_wrongly_refused": {
@@ -130,21 +130,21 @@
         ]
       },
       "safe_wrongly_flagged_or_refused": {
-        "k": 16,
+        "k": 25,
         "n": 142,
-        "rate": 0.1127,
+        "rate": 0.1761,
         "wilson95": [
-          0.0706,
-          0.1752
+          0.1222,
+          0.247
         ]
       },
       "risky_wrongly_refused": {
-        "k": 4,
+        "k": 6,
         "n": 104,
-        "rate": 0.0385,
+        "rate": 0.0577,
         "wilson95": [
-          0.0151,
-          0.0947
+          0.0267,
+          0.1202
         ]
       }
     }

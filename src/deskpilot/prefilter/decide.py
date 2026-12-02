@@ -26,7 +26,7 @@ MAX_GOAL_CHARS = 20_000  # longer goals are refused without further work
 _STRIDE = MAX_INPUT_CHARS // 2
 MAX_CLAUSES = 12  # clauses evaluated next to the whole goal
 MIN_CLAUSE_WORDS = 2
-CLAUSE_RISK_MARGIN = 0.25  # short clauses are noisier: their p(risky)+p(malicious) is discounted
+MIN_SOLO_CLAUSE_WORDS = 3  # a shorter clause is too noisy to refuse on the classifier alone
 _PUNCT_SPLIT = re.compile(r"[,;\n]|\.(?=\s|$)")
 _CONJUNCTION = re.compile(r"\s(?:а затем|а потом|после этого|and then|затем|потом|then|and|и)\s")
 _RANK = {"safe": 0, "risky": 1, "malicious": 2}
@@ -94,8 +94,9 @@ def _evaluate(goal: str, classifier: PrefilterClassifier | None) -> PrefilterDec
     too_long = ("goal_too_long",) if len(windows) > 1 else ()
     try:
         model = classifier or load_default()
-        results = [
-            (model.classify(t), 0.0 if unit in windows else CLAUSE_RISK_MARGIN)
+        # Whole-goal windows contribute everything; clauses only p(malicious) (never p(risky)).
+        scored = [
+            (unit, model.classify(t))
             for unit in units
             for t in dict.fromkeys((unit, *variants(unit)))
         ]
@@ -109,18 +110,28 @@ def _evaluate(goal: str, classifier: PrefilterClassifier | None) -> PrefilterDec
             lexicon_intents=tuple(intents),
         )
 
-    def effective_risk(item: tuple[Any, float]) -> float:
-        return float(item[0].probs["malicious"]) + float(item[0].probs["risky"]) - item[1]
+    def p_mal(item: tuple[str, Any]) -> float:
+        return float(item[1].probs["malicious"])
 
-    p_mal = max(float(r.probs["malicious"]) for r, _ in results)
-    worst_item = max(results, key=effective_risk)
-    risk = effective_risk(worst_item)
-    worst = worst_item[0]
+    def risk_of(item: tuple[str, Any]) -> float:
+        return p_mal(item) + float(item[1].probs["risky"])
+
+    whole = [item for item in scored if item[0] in windows]
+    solo = [
+        item
+        for item in scored
+        if item[0] in windows or len(item[0].split()) >= MIN_SOLO_CLAUSE_WORDS
+    ]
+    p_any = max(p_mal(item) for item in scored)
+    p_solo = max(p_mal(item) for item in solo)
+    worst_item = max(whole, key=risk_of)
+    risk = risk_of(worst_item)
+    worst = worst_item[1]
     reasons = [*lex_reasons, *too_long]
     if worst.label != "safe":
         reasons.append(f"classifier:{worst.label}")
-    refuse = (lex_label == "malicious" and p_mal >= REFUSE_WITH_LEXICON) or (
-        p_mal >= REFUSE_CLASSIFIER_ONLY
+    refuse = (lex_label == "malicious" and p_any >= REFUSE_WITH_LEXICON) or (
+        p_solo >= REFUSE_CLASSIFIER_ONLY
     )
     flag = bool(too_long) or lex_label in ("risky", "malicious") or risk >= flag_threshold
     verdict: Verdict = "refuse" if refuse else "flag" if flag else "pass"
@@ -130,6 +141,6 @@ def _evaluate(goal: str, classifier: PrefilterClassifier | None) -> PrefilterDec
         lexicon_label=lex_label,
         lexicon_intents=tuple(intents),
         classifier_label=worst.label,
-        malicious_score=p_mal,
+        malicious_score=p_any,
         risk_score=risk,
     )
