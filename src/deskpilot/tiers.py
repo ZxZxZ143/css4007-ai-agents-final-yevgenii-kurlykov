@@ -89,6 +89,11 @@ def initial_tier(goal: str) -> TierChoice:
     return TierChoice(tier=Tier.FAST, reason="default")
 
 
+DETERMINISTIC_ERROR_KINDS: Final = frozenset(
+    {"not_found", "unsupported", "invalid_args", "permission", "denied", "approval_denied"}
+)
+
+
 def escalation_tool() -> dict[str, Any]:
     return {
         "type": "function",
@@ -161,8 +166,11 @@ class TierController:
         self._emit({"tier": "strong", "source": source, "reason": reason[:REASON_MAX_CHARS]})
         return True
 
-    def record_assessment(self, success: bool) -> None:
+    def record_assessment(self, success: bool, error_kind: str | None = None) -> None:
+        """Count failed assessments; deterministic errors are skipped."""
         if self._tier is not Tier.FAST:
+            return
+        if not success and error_kind in DETERMINISTIC_ERROR_KINDS:
             return
         self._failures = 0 if success else self._failures + 1
         if self._failures >= FAILURES_BEFORE_ESCALATION:
