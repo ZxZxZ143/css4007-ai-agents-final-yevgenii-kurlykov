@@ -13,7 +13,8 @@ from langchain_core.language_models.chat_models import BaseChatModel
 
 from deskpilot import __version__
 from deskpilot.agent import RunResult, build_deps, run_goal
-from deskpilot.agent.runner import report_for
+from deskpilot.agent.runner import PREFILTER_REFUSED, report_for
+from deskpilot.agent.session import SessionStore
 from deskpilot.cache import RecipeCache
 from deskpilot.model import ModelConfig, ModelConfigError, create_openai_chat, load_api_key
 from deskpilot.policy import ApprovalRequest
@@ -61,6 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--no-cache", action="store_true", help="do not use the recipe cache")
     run.add_argument("--settings", type=Path, help="settings TOML file")
     run.add_argument("--trace", type=Path, help="trace JSONL path")
+    run.add_argument("--new-session", action="store_true", help="forget the previous requests")
     run.add_argument("--json", action="store_true", help="print the run result as JSON")
     run.add_argument("--model", help="fast model id")
     run.add_argument("--strong-model", help="strong model id")
@@ -153,6 +155,9 @@ def _run(
             max_entries=settings.cache.max_entries,
         )
     trace_path = args.trace or base / "traces" / f"{date.today().isoformat()}.jsonl"
+    session = SessionStore(base / "sessions" / "current.json")
+    if args.new_session:
+        session.clear()
     missing_key: list[bool] = []
     deps = build_deps(
         settings,
@@ -162,8 +167,11 @@ def _run(
         trace_path=trace_path,
         cache=cache,
         approver=console_approver(stdin, stdout, settings.language, tty=tty),
+        history=session.history_text(),
     )
     result = run_goal(args.goal, deps)
+    if not missing_key and result.stop_reason != PREFILTER_REFUSED:
+        session.append(result, args.goal)
     if missing_key:
         print(_TEXT[settings.language]["no_key"], file=stdout)
         return EXIT_USAGE

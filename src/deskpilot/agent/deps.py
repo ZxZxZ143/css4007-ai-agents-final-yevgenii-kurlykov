@@ -55,6 +55,7 @@ class RunDeps:
     approver: Approver
     start_tier: str
     trace_path: Path
+    history: str = ""  # untrusted prior-session context for the model; never read by the gate
 
     @property
     def run_id(self) -> str:
@@ -72,6 +73,7 @@ def build_deps(
     approver: Approver = deny_all,
     extra_tools: Callable[[ToolRegistry], None] | None = None,
     clock: Callable[[], float] = time.monotonic,
+    history: str = "",
 ) -> RunDeps:
     """Build everything one run needs. `extra_tools` lets tests or later adapters add tools."""
     registry = ToolRegistry()
@@ -122,4 +124,5 @@ def build_deps(
         approver=approver,
         start_tier=start_tier,
         trace_path=trace_path,
+        history=history,
     )
