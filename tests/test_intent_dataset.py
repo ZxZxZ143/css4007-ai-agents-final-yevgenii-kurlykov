@@ -47,12 +47,17 @@ def test_evaluate_reports_wrong_actions_on_a_tiny_fixture() -> None:
         {"text": "переключись на блокнот", "label": "close_app"},  # wrong, not a close action
         {"text": "что такое калькулятор", "label": "focus_app"},  # missed: model, not wrong
     ]
+    rows += [
+        {"text": "закрой блокнот", "intent": "close_app", "app": "notepad"},
+        {"text": "закрой блокнот", "intent": "close_app", "app": "calc"},  # wrong app
+    ]
     result = evaluate.evaluate(rows)
-    assert result["n"] == 7
-    assert result["fast_path_actions"] == 5
-    assert result["wrong_actions"] == 2
-    assert result["wrong_close_actions"] == 1
-    assert result["per_class"]["close_app"] == {"precision": 0.5, "recall": 0.5, "support": 2}
+    assert result["n"] == 9
+    assert result["fast_path_actions"] == 7
+    assert result["wrong_actions"] == 3
+    assert (result["wrong_tool"], result["wrong_app"]) == (2, 1)
+    assert result["wrong_close_actions"] == 2
+    assert result["per_class"]["close_app"] == {"precision": 0.75, "recall": 0.75, "support": 4}
     assert result["confusion"]["other"]["close_app"] == 1
     assert result["confusion"]["focus_app"]["model"] == 1
-    assert "wrong-action rate: 2/7" in evaluate.format_report(result)
+    assert "wrong-action rate: 3/9" in evaluate.format_report(result)

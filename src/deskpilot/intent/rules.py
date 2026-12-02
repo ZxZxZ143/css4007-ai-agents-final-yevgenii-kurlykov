@@ -10,13 +10,14 @@ import re
 from collections.abc import Mapping
 from typing import Final, NamedTuple
 
-from rapidfuzz import fuzz, process
+from rapidfuzz.distance import Levenshtein
 
 PLACEHOLDER: Final = "zzapp"
 MAX_GOAL_CHARS: Final = 80
 MAX_WORDS: Final = 8
-FUZZY_MIN_LEN: Final = 5
-FUZZY_CUTOFF: Final = 88
+FUZZY_MIN_LEN: Final = 7
+FUZZY_MAX_EDITS: Final = 1
+NO_FUZZY_APPS: Final = frozenset({"explorer"})  # "проводник"/"проводка" are common words
 
 # Allowlist-able apps with their Russian case forms. Values are app ids.
 APP_FORMS: Final = {
@@ -44,7 +45,10 @@ APP_FORMS: Final = {
     "file explorer": "explorer",
 }
 
-_NEGATION_WORDS: Final = "не ни нельзя никогда без not never no without dont cannot cant nothing"
+_NEGATION_WORDS: Final = (
+    "не ни нет неа нельзя никогда без стоп отмена отбой отменить отмени ладно "
+    "not never no without dont cannot cant nothing nevermind stop cancel abort"
+)
 _SEQUENCE_WORDS: Final = (
     "если когда потом затем после перед пока if when then after before unless while until"
 )
@@ -54,6 +58,8 @@ _SEQUENCE: Final = frozenset(_SEQUENCE_WORDS.split())
 _CONJUNCTION: Final = frozenset(_CONJUNCTION_WORDS.split())
 _TOKEN: Final = re.compile(r"[^\W_]+")
 _ALLOWED_PUNCT: Final = frozenset("-.!?")
+_LATIN: Final = re.compile(r"[a-z]")
+_CYRILLIC: Final = re.compile(r"[а-я]")
 _INNER_DOT: Final = re.compile(r"\w\.\w")
 
 
@@ -76,6 +82,8 @@ def guard_reason(goal: str) -> str | None:
     ):
         return "digits, quotes, paths or urls"
     words = set(_TOKEN.findall(fold(goal)))
+    if any(_LATIN.search(w) and _CYRILLIC.search(w) for w in words):
+        return "mixed scripts"
     if words & _NEGATION:
         return "negation"
     if words & _SEQUENCE:
@@ -85,15 +93,30 @@ def guard_reason(goal: str) -> str | None:
     return None
 
 
+def _fuzzy_app(word: str, aliases: Mapping[str, str]) -> str | None:
+    """App of an alias one typo away from ``word``; never for truncations or NO_FUZZY_APPS."""
+    if len(word) < FUZZY_MIN_LEN:
+        return None
+    for alias, app in aliases.items():
+        if (
+            app not in NO_FUZZY_APPS
+            and " " not in alias
+            and not alias.startswith(word)
+            and Levenshtein.distance(word, alias, score_cutoff=FUZZY_MAX_EDITS) <= FUZZY_MAX_EDITS
+        ):
+            return app
+    return None
+
+
 def find_app(text: str, aliases: Mapping[str, str]) -> AppMention | None:
     """The single app mentioned in ``text`` with its mention masked, else None.
 
-    Zero apps or two distinct apps give None. Single tokens of FUZZY_MIN_LEN+ letters may match
-    an alias fuzzily (rapidfuzz ratio >= FUZZY_CUTOFF); shorter tokens must match exactly.
+    Zero apps or two distinct apps give None. A token matches an alias exactly, or (only for
+    tokens of FUZZY_MIN_LEN+ letters, one edit, not a truncated alias, not for NO_FUZZY_APPS)
+    with one typo.
     """
     folded = fold(text)
     tokens = list(_TOKEN.finditer(folded))
-    fuzzy_keys = [k for k in aliases if " " not in k and len(k) >= FUZZY_MIN_LEN]
     pieces: list[str] = []
     apps: set[str] = set()
     cursor = 0
@@ -106,9 +129,8 @@ def find_app(text: str, aliases: Mapping[str, str]) -> AppMention | None:
             app = aliases[f"{word} {tokens[i + 1].group()}"]
             end = tokens[i + 1].end()
             i += 1
-        elif app is None and len(word) >= FUZZY_MIN_LEN:
-            hit = process.extractOne(word, fuzzy_keys, scorer=fuzz.ratio, score_cutoff=FUZZY_CUTOFF)
-            app = aliases[hit[0]] if hit else None
+        elif app is None:
+            app = _fuzzy_app(word, aliases)
         if app is not None:
             apps.add(app)
             pieces += [folded[cursor : tok.start()], PLACEHOLDER]

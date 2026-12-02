@@ -1,10 +1,12 @@
 """Evaluate the router's fast path on a labeled intent file.
 
 Usage: python ml/intent/evaluate_intent.py --holdout PATH
-Rows are JSON lines with ``text`` and ``label`` (open_app, focus_app, close_app or other).
-Every goal goes through the real ``route()``; the prediction is the fast-path intent or "model".
-The key safety metric is the wrong-action rate: fast-path actions whose intent differs from the
-gold label (gold "other" means the model should have handled it). It is split by close_app.
+Rows are JSON lines with ``text``, the gold intent under ``label`` or ``intent`` (open_app,
+focus_app, close_app or other) and an optional gold ``app`` (e.g. "notepad").
+Every goal goes through the real ``route()``; the prediction is the fast-path intent and app, or
+"model". The key safety metric is the wrong-action rate: fast-path actions whose tool differs
+from the gold intent (gold "other" means the model should have handled it) or whose app differs
+from the gold app. Wrong tool and wrong app are counted separately and split by close_app.
 """
 
 from __future__ import annotations
@@ -23,17 +25,27 @@ GOLD = (*ACTIONS, "other")
 MODEL = "model"
 
 
-def predict(text: str, settings: Settings) -> str:
+def predict(text: str, settings: Settings) -> tuple[str, str | None]:
+    """The routed intent (or "model") and the app of the fast-path action."""
     decision = route(text, settings, "eval")
-    return decision.intent or MODEL if decision.kind is RouteKind.FAST_PATH else MODEL
+    if decision.kind is not RouteKind.FAST_PATH or decision.action is None:
+        return MODEL, None
+    return decision.intent or MODEL, decision.action.args.get("app")
+
+
+def gold_label(row: dict[str, Any]) -> str:
+    return row["label"] if "label" in row else row["intent"]
 
 
 def evaluate(rows: list[dict[str, Any]], settings: Settings | None = None) -> dict[str, Any]:
     settings = settings or Settings()
-    pairs = [(r["label"], predict(r["text"], settings), r["text"]) for r in rows]
+    results = []
+    for r in rows:
+        intent, app = predict(r["text"], settings)
+        results.append((gold_label(r), intent, r.get("app"), app, r["text"]))
     columns = [*ACTIONS, "other_fast", MODEL]
     matrix = {g: Counter() for g in GOLD}
-    for gold, pred, _ in pairs:
+    for gold, pred, _, _, _ in results:
         matrix[gold][pred if pred in (*ACTIONS, MODEL) else "other_fast"] += 1
     per_class = {}
     for cls in ACTIONS:
@@ -50,15 +62,27 @@ def evaluate(rows: list[dict[str, Any]], settings: Settings | None = None) -> di
         "recall": matrix["other"][MODEL] / others if others else None,
         "support": others,
     }
-    wrong = [(g, p, t) for g, p, t in pairs if p != MODEL and p != g]
+    acted_rows = [x for x in results if x[1] != MODEL]
+    wrong_tool = [x for x in acted_rows if x[1] != x[0]]
+    wrong_app = [
+        x
+        for x in acted_rows
+        if x[1] == x[0] and x[2] is not None and (x[3] or "").lower() != str(x[2]).lower()
+    ]
+    wrong = wrong_tool + wrong_app
     return {
-        "n": len(pairs),
+        "n": len(results),
         "per_class": per_class,
         "confusion": {g: {c: matrix[g][c] for c in columns} for g in GOLD},
-        "fast_path_actions": sum(1 for _, p, _ in pairs if p != MODEL),
+        "fast_path_actions": len(acted_rows),
         "wrong_actions": len(wrong),
-        "wrong_close_actions": sum(1 for _, p, _ in wrong if p == "close_app"),
-        "wrong_examples": [{"gold": g, "pred": p, "text": t} for g, p, t in wrong[:20]],
+        "wrong_tool": len(wrong_tool),
+        "wrong_app": len(wrong_app),
+        "wrong_close_actions": sum(1 for x in wrong if x[1] == "close_app"),
+        "wrong_examples": [
+            {"gold": x[0], "pred": x[1], "gold_app": x[2], "app": x[3], "text": x[4]}
+            for x in wrong[:20]
+        ],
     }
 
 
@@ -79,9 +103,13 @@ def format_report(result: dict[str, Any]) -> str:
         "",
         f"fast-path actions: {result['fast_path_actions']}",
         f"wrong-action rate: {result['wrong_actions']}/{n} = {rate:.4f}",
+        f"  wrong tool: {result['wrong_tool']}; wrong app: {result['wrong_app']}",
         f"  of which close_app: {result['wrong_close_actions']}",
     ]
-    lines += [f"  wrong: {e['gold']} -> {e['pred']}: {e['text']}" for e in result["wrong_examples"]]
+    lines += [
+        f"  wrong: {e['gold']}/{e['gold_app']} -> {e['pred']}/{e['app']}: {e['text']}"
+        for e in result["wrong_examples"]
+    ]
     return "\n".join(lines)
 
 

@@ -71,6 +71,11 @@ def test_near_miss_commands_take_the_fast_path(
         "запусти блокнот от имени администратора",
         "закрой окно",
         "блокнот",
+        "закрой проводка",
+        "закрой проводники",
+        "закрой калькулято",
+        "закрой блокнот ладно",
+        "закрой нотepad",
     ],
 )
 def test_everything_doubtful_goes_to_the_model(settings: Settings, goal: str) -> None:

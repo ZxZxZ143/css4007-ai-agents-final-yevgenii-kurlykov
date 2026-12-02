@@ -31,6 +31,13 @@ def test_router_aliases_are_covered_by_app_forms() -> None:
         "закрой www.example.com блокнот",
         "закрой блокнот в левом верхнем углу самого большого монитора",
         "x" * 81,
+        "закрой блокнот ладно",
+        "стоп закрой блокнот",
+        "нет закрой блокнот",
+        "cancel close notepad",
+        "close notepad nevermind",
+        "отмена закрой блокнот",
+        "закрой notепad",  # Latin and Cyrillic letters in one token
     ],
 )
 def test_guard_hits(goal: str) -> None:
@@ -62,6 +69,10 @@ def test_find_app_masks_case_forms_and_typos() -> None:
         "блокнот калькулятор",
         "закрой окно",
         "закрой calk",  # short tokens never match fuzzily
+        "закрой проводка",  # no fuzzy matching for explorer
+        "закрой проводники",
+        "закрой калькулято",  # truncation of an alias
+        "закрой блокнт",  # shorter than 7 letters
     ],
 )
 def test_find_app_needs_exactly_one_app(goal: str) -> None:
@@ -71,3 +82,8 @@ def test_find_app_needs_exactly_one_app(goal: str) -> None:
 def test_find_app_same_app_twice_is_still_one_app() -> None:
     mention = find_app("блокнот блокнот закрой", APP_FORMS)
     assert mention is not None and mention.masked == f"{PLACEHOLDER} {PLACEHOLDER} закрой"
+
+
+def test_one_typo_in_a_long_word_still_matches() -> None:
+    assert find_app("закрой блокнтот", APP_FORMS) == ("notepad", f"закрой {PLACEHOLDER}")
+    assert find_app("закрой калькулятр", APP_FORMS) is not None
