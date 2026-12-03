@@ -95,6 +95,22 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="global hotkey that opens the chat (default ctrl+shift+space)",
     )
+    ui.add_argument(
+        "--voice",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="mic button and push-to-talk (needs `uv sync --extra voice`; default on)",
+    )
+    ui.add_argument(
+        "--voice-auto-submit",
+        action="store_true",
+        help="send a spoken goal at once instead of waiting for Enter",
+    )
+    ui.add_argument(
+        "--voice-debug-wav",
+        action="store_true",
+        help="save each utterance as a WAV in a temp folder (debug; audio is not kept otherwise)",
+    )
     ui.add_argument("--smoke", type=float, help=argparse.SUPPRESS)  # dev: scripted window check
     check = commands.add_parser(
         "check", help="show the pre-filter decision for a goal (runs nothing; exit 3 = refuse)"
@@ -293,8 +309,21 @@ def _ui(args: argparse.Namespace, chat_factory: ChatFactory | None, stdout: Text
             )
 
         service = settings_window.SettingsService(settings_path, settings, hotkey)
+        voice = None
+        if args.voice:
+            from deskpilot.voice.controller import VoiceOptions
+
+            voice = VoiceOptions(
+                language=settings.language,
+                auto_submit=args.voice_auto_submit,
+                debug_wav=args.voice_debug_wav,
+            )
         return app.run_ui(
-            make_session, smoke=args.smoke, hotkey_spec=hotkey, settings_service=service
+            make_session,
+            smoke=args.smoke,
+            hotkey_spec=hotkey,
+            settings_service=service,
+            voice=voice,
         )
 
 

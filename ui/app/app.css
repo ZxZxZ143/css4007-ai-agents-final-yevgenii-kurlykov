@@ -244,3 +244,16 @@ details.steps[open] summary .chev { transform: rotate(90deg); }
 .stop-pill[hidden] { display: none; }
 .meta { align-self: flex-start; font: 11px var(--mono); color: var(--faint); margin-top: -6px; }
 .page-card .pt { overflow-wrap: anywhere; }
+
+/* voice */
+.send-btn { width: 32px; height: 32px; border-radius: 8px; border: 0; cursor: pointer; display: grid; place-items: center;
+  background: var(--s3); color: var(--text2); flex: none; }
+.send-btn:hover { background: var(--s2); color: var(--text); }
+.mic-btn { flex: none; }
+.mic-btn[data-voice="loading"], .mic-btn[data-voice="transcribing"] { opacity: .6; animation: breathe 1.2s ease-in-out infinite; }
+.mic-btn[data-voice="listening"] { background: var(--rec); color: #fff; animation: breathe 1s ease-in-out infinite; }
+.c-input input.partial { color: var(--muted); font-style: italic; }
+.ap-code { font: 600 15px var(--mono); color: var(--warn); margin: 2px 0 8px; overflow-wrap: anywhere; }
+.ap-note { font-size: 12px; color: var(--muted); margin: 0 0 8px; overflow-wrap: anywhere; }
+.ap-mic { width: 34px; flex: none !important; padding: 0; background: var(--accent3); color: var(--accent-ink); border: 0; }
+.ap-mic[data-voice="listening"] { background: var(--rec); color: #fff; }
