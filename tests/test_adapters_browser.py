@@ -481,7 +481,7 @@ def test_playwright_smoke(local_site: str) -> None:
     def allow(url: str) -> str:
         return checked_http_url(url, allow_loopback=True)
 
-    layer = PlaywrightLayer(headless=True)
+    layer = PlaywrightLayer(headless=True, allow_loopback=True)
     try:
         page = layer.goto(f"{local_site}/index.html", allow)
         assert page.status == 200 and page.title == "Local!"
