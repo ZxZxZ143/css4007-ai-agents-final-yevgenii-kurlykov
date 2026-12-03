@@ -16,6 +16,7 @@ dependencies = [
 [project.optional-dependencies]
 browser = ["playwright>=1.48"]
 ui = ["pywebview>=6.2,<7"]
+voice = ["sherpa-onnx==2.0.3", "vosk==0.3.45", "sounddevice>=0.5,<0.6", "numpy"]
 
 [project.scripts]
 deskpilot = "deskpilot.cli:main"
@@ -36,7 +37,10 @@ packages = ["src/deskpilot"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers -m 'not live'"
-markers = ["live: uses the real network or model (deselected by default)"]
+markers = [
+    "live: uses the real network or model (deselected by default)",
+    "voice_models: needs downloaded STT models and DESKPILOT_VOICE_MODELS=1",
+]
 
 [tool.ruff]
 target-version = "py312"

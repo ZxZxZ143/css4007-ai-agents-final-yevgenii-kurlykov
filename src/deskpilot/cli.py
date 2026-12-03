@@ -100,6 +100,14 @@ def build_parser() -> argparse.ArgumentParser:
         "check", help="show the pre-filter decision for a goal (runs nothing; exit 3 = refuse)"
     )
     check.add_argument("goal", help="the goal text to check")
+    voice = commands.add_parser("voice", help="local speech-to-text models (voice extra)")
+    voice_commands = voice.add_subparsers(dest="voice_command", required=True)
+    voice_commands.add_parser("download", help="download and verify the pinned STT models")
+    voice_commands.add_parser("status", help="show which STT models are installed")
+    voice_commands.add_parser("bench", help="measure load time, RTF and peak RSS per engine")
+    transcribe = voice_commands.add_parser("transcribe", help="transcribe a 16 kHz mono WAV")
+    transcribe.add_argument("wav", type=Path)
+    transcribe.add_argument("--engine", choices=("streaming", "final", "digits"), default="final")
     return parser
 
 
@@ -293,6 +301,33 @@ def _check(goal: str, stdout: TextIO) -> int:
     return EXIT_REFUSED if decision.verdict == "refuse" else EXIT_OK
 
 
+def _voice(args: argparse.Namespace, stdout: TextIO) -> int:
+    from deskpilot.voice import bench, models, stt
+
+    command = args.voice_command
+    if command == "status":
+        print(f"models dir: {models.models_dir()}", file=stdout)
+        for spec in models.MANIFEST:
+            state = "installed" if models.is_installed(spec) else "missing"
+            print(f"{spec.key:<10} {state:<10} {spec.size / 1e6:6.1f} MB  {spec.name}", file=stdout)
+        return EXIT_OK
+    try:
+        if command == "download":
+            for spec in models.MANIFEST:
+                print(f"{spec.key}: {models.install(spec)}", file=stdout)
+        elif command == "bench":
+            print(bench.format_table(bench.run_all()), file=stdout)
+        else:
+            engines = {"streaming": stt.SherpaStreaming, "final": stt.SherpaOffline}
+            engine = engines.get(args.engine, stt.VoskDigits)()
+            transcript = engine.transcribe(bench.read_wav(args.wav))
+            print(transcript.model_dump_json(), file=stdout)
+    except (models.ModelError, stt.VoiceError, OSError, ValueError) as exc:
+        print(f"Ошибка: {exc}", file=stdout)
+        return EXIT_NOT_COMPLETED
+    return EXIT_OK
+
+
 def main(
     argv: list[str] | None = None,
     *,
@@ -311,6 +346,8 @@ def main(
     stdout = stdout or sys.stdout
     if args.command == "check":
         return _check(args.goal, stdout)
+    if args.command == "voice":
+        return _voice(args, stdout)
     is_tty = stdin.isatty() if tty is None else tty
     try:
         if args.command == "ui":

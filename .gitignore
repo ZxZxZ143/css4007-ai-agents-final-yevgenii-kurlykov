@@ -17,3 +17,4 @@ Thumbs.db
 .claude/worktrees/
 .claude/settings.local.json
 tests/.work/
+models/
