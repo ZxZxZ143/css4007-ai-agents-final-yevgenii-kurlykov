@@ -36,7 +36,7 @@ flowchart TD
 | Adapters | Typed tools grouped by domain; mock implementation for tests | Adapter SDK |
 | Verification | Independent checks of claimed effects | Python, per-adapter verifiers |
 | Trace | Append-only run journal | JSONL |
-| UI | Tray icon, island window, approval prompt, emergency stop | PySide6 |
+| UI | Tray icon, island window, approval prompt, emergency stop | pywebview (WebView2), see §20 |
 
 ## 2. Agent loop and state
 
@@ -127,7 +127,7 @@ Managed Playwright Chromium with its own clean profile for most tasks: navigate 
 
 ## 7. UI
 
-PySide6 tray application. Wake word or hotkey opens a small top-center "island" window: listening → live transcript → compact progress indicator while executing → expands to show approval requests with the action summary and approve/deny → final result → collapses. Global emergency stop hotkey. The UI subscribes to session events; it holds no policy logic.
+pywebview (WebView2) application, see §20 (tray icon still to come). Wake word or hotkey opens a small top-center "island" window: listening → live transcript → compact progress indicator while executing → expands to show approval requests with the action summary and approve/deny → final result → collapses. Global emergency stop hotkey. The UI subscribes to session events; it holds no policy logic.
 
 ## 8. Settings
 
