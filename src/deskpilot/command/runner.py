@@ -6,6 +6,7 @@ import base64
 import contextlib
 import ctypes
 import html
+import logging
 import os
 import re
 import subprocess
@@ -26,6 +27,8 @@ COMMAND_OUTPUT_MAX_LINES = 200
 COMMAND_DRAIN_MAX_BYTES = 4 * 1024 * 1024
 POWERSHELL_EXE = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
 
+_log = logging.getLogger(__name__)
+_JOB_KILL_ON_CLOSE = 0x2000
 _CHUNK = 8192
 _JOIN_TIMEOUT_S = 2.0
 _REFUSED_STDERR = (
@@ -57,7 +60,9 @@ ENV_ALLOWLIST = (
 
 _OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?")
 _ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-_CONTROL_RE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f​-‏ -‮⁦-⁩﻿]")
+_CONTROL_RE = re.compile(
+    r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff\ud800-\udfff]"
+)
 _NATIVE_SUFFIXES = (".exe", ".com")
 
 
@@ -125,8 +130,43 @@ def sanitize(text: str) -> str:
     return _CONTROL_RE.sub("", _ANSI_RE.sub("", _OSC_RE.sub("", text)))
 
 
+class _BasicLimits(ctypes.Structure):
+    _fields_ = (
+        ("PerProcessUserTimeLimit", ctypes.c_int64),
+        ("PerJobUserTimeLimit", ctypes.c_int64),
+        ("LimitFlags", ctypes.c_uint32),
+        ("MinimumWorkingSetSize", ctypes.c_size_t),
+        ("MaximumWorkingSetSize", ctypes.c_size_t),
+        ("ActiveProcessLimit", ctypes.c_uint32),
+        ("Affinity", ctypes.c_size_t),
+        ("PriorityClass", ctypes.c_uint32),
+        ("SchedulingClass", ctypes.c_uint32),
+    )
+
+
+class _IoCounters(ctypes.Structure):
+    _fields_ = tuple((n, ctypes.c_uint64) for n in ("r", "w", "o", "rb", "wb", "ob"))
+
+
+class _ExtendedLimits(ctypes.Structure):
+    _fields_ = (
+        ("BasicLimitInformation", _BasicLimits),
+        ("IoInfo", _IoCounters),
+        ("ProcessMemoryLimit", ctypes.c_size_t),
+        ("JobMemoryLimit", ctypes.c_size_t),
+        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+        ("PeakJobMemoryUsed", ctypes.c_size_t),
+    )
+
+
 class _Job:
-    """Windows job object: terminating it kills every descendant, even orphaned ones."""
+    """Windows job object (kill-on-close): terminating it kills every descendant.
+
+    Residual window: the child runs briefly before it is assigned to the job
+    (CREATE_SUSPENDED is not available through subprocess). A descendant spawned in
+    that window is not in the job; kill_tree covers it while its parent is alive.
+    If assignment fails, the psutil fallback remains and the failure is logged.
+    """
 
     def __init__(self, proc: subprocess.Popen[bytes]) -> None:
         self._handle: int | None = None
@@ -135,13 +175,27 @@ class _Job:
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
         k32.CreateJobObjectW.restype = ctypes.c_void_p
         k32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        k32.SetInformationJobObject.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+        ]
         k32.TerminateJobObject.argtypes = [ctypes.c_void_p, ctypes.c_uint]
         k32.CloseHandle.argtypes = [ctypes.c_void_p]
         self._k32 = k32
         handle = k32.CreateJobObjectW(None, None)
-        if handle and k32.AssignProcessToJobObject(handle, int(proc._handle)):  # type: ignore[attr-defined]
+        if not handle:
+            _log.debug("CreateJobObjectW failed: %s", ctypes.get_last_error())
+            return
+        limits = _ExtendedLimits()
+        limits.BasicLimitInformation.LimitFlags = _JOB_KILL_ON_CLOSE
+        ok = k32.SetInformationJobObject(handle, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+        ok = ok and k32.AssignProcessToJobObject(handle, int(proc._handle))  # type: ignore[attr-defined]
+        if ok:
             self._handle = handle
-        elif handle:
+        else:
+            _log.debug("job setup failed: %s", ctypes.get_last_error())
             k32.CloseHandle(handle)
 
     def terminate(self) -> None:
@@ -183,19 +237,32 @@ def _oem_codepage() -> str:
         return "utf-8"
 
 
+def _unescape_xml_char(match: re.Match[str]) -> str:
+    code = int(match.group(1), 16)
+    return "\ufffd" if 0xD800 <= code <= 0xDFFF else chr(code)
+
+
 def clixml_to_text(text: str) -> str:
-    """PowerShell wraps stderr in CLIXML under -EncodedCommand; keep only error/warning text."""
-    if not text.startswith("#< CLIXML"):
+    """PowerShell wraps stderr in CLIXML under -EncodedCommand; keep only error/warning text.
+
+    Never raises: on any failure the input is returned unchanged.
+    """
+    try:
+        if not text.startswith("#< CLIXML"):
+            return text
+        pattern = r'<S S="(?:Error|warning|verbose|debug)">(.*?)</S>'
+        joined = "".join(re.findall(pattern, text, re.DOTALL))
+        return html.unescape(re.sub(r"_x([0-9A-Fa-f]{4})_", _unescape_xml_char, joined))
+    except Exception:
         return text
-    parts = re.findall(r'<S S="(?:Error|warning|verbose|debug)">(.*?)</S>', text, re.DOTALL)
-    joined = "".join(parts)
-    joined = re.sub(r"_x([0-9A-Fa-f]{4})_", lambda m: chr(int(m.group(1), 16)), joined)
-    return html.unescape(joined)
 
 
-def decode_output(data: bytes, kind: Literal["native", "cmdlet"]) -> str:
+def decode_output(
+    data: bytes, kind: Literal["native", "cmdlet"], *, is_stderr: bool = False
+) -> str:
     if kind == "cmdlet":
-        return clixml_to_text(data.decode("utf-8", errors="replace"))
+        text = data.decode("utf-8", errors="replace")
+        return clixml_to_text(text) if is_stderr else text
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
@@ -312,26 +379,31 @@ class RealRunner:
         job = _Job(proc)
         overflow = threading.Event()
         readers = (_Reader(proc.stdout, overflow), _Reader(proc.stderr, overflow))
-        for reader in readers:
-            reader.start()
         timed_out = False
-        while proc.poll() is None and not overflow.is_set():
-            if time.monotonic() - started >= timeout:
-                timed_out = True
-                break
-            time.sleep(0.02)
-        job.terminate()
-        kill_tree(proc)
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            proc.wait(timeout=_JOIN_TIMEOUT_S)
-        for reader in readers:
-            reader.join(_JOIN_TIMEOUT_S)
-        if not any(reader.is_alive() for reader in readers):
-            proc.stdout.close()
-            proc.stderr.close()
-        job.close()
-        out, out_cut = truncate_output(sanitize(decode_output(bytes(readers[0].data), plan.kind)))
-        err, err_cut = truncate_output(sanitize(decode_output(bytes(readers[1].data), plan.kind)))
+        try:
+            for reader in readers:
+                reader.start()
+            while proc.poll() is None and not overflow.is_set():
+                if time.monotonic() - started >= timeout:
+                    timed_out = True
+                    break
+                time.sleep(0.02)
+        finally:
+            job.terminate()
+            kill_tree(proc)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=_JOIN_TIMEOUT_S)
+            for reader in readers:
+                if reader.is_alive():
+                    reader.join(_JOIN_TIMEOUT_S)
+            job.close()
+            if not any(reader.is_alive() for reader in readers):
+                proc.stdout.close()
+                proc.stderr.close()
+        out_raw = decode_output(bytes(readers[0].data), plan.kind)
+        err_raw = decode_output(bytes(readers[1].data), plan.kind, is_stderr=True)
+        out, out_cut = truncate_output(sanitize(out_raw))
+        err, err_cut = truncate_output(sanitize(err_raw))
         killed = timed_out or overflow.is_set()
         return RunResult(
             exit_code=None if killed else proc.returncode,

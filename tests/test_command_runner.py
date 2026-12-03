@@ -171,6 +171,29 @@ def test_sanitize_bidi_zero_width_osc():
 
 @win
 @ps
+def test_cmdlet_stdout_starting_with_clixml_preserved(tmp_path):
+    res = RealRunner().run(cmdlet(tmp_path, "Write-Output '#< CLIXML hidden'"))
+    assert res.stdout.strip() == "#< CLIXML hidden"
+
+
+def test_clixml_surrogates_and_garbage_never_raise():
+    text = '#< CLIXML\n<Objs><S S="Error">a_xD800_b_x000D__x000A_</S></Objs>'
+    out = r.clixml_to_text(text)
+    assert "\ud800" not in out and out.startswith("a�b")
+    assert sanitize("x\ud800y") == "xy"
+    for bad in ('#< CLIXML\n<Objs><S S="Error">trunc', "#< CLIXML", '#< CLIXML <S S="Error">_xZZ_'):
+        assert isinstance(r.clixml_to_text(bad), str)
+    r.decode_output(b"\xff#< CLIXML", "cmdlet", is_stderr=True)
+
+
+def test_decode_clixml_only_on_stderr():
+    raw = b'#< CLIXML\n<Objs><S S="Error">boom</S></Objs>'
+    assert r.decode_output(raw, "cmdlet") == raw.decode()
+    assert r.decode_output(raw, "cmdlet", is_stderr=True) == "boom"
+
+
+@win
+@ps
 def test_cmdlet_error_stream_is_plain_text(tmp_path):
     res = RealRunner().run(cmdlet(tmp_path, f"Get-Item '{tmp_path / 'missing'}'"))
     assert res.exit_code != 0
