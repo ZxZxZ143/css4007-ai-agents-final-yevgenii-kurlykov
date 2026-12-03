@@ -49,7 +49,21 @@ HARD_DENY_DIR_TEMPLATES: Final[tuple[str, ...]] = (
 )
 
 # File name patterns denied everywhere, regardless of directory.
-HARD_DENY_FILE_PATTERNS: Final[tuple[str, ...]] = (".env", "*.pem", "*.key")
+HARD_DENY_FILE_PATTERNS: Final[tuple[str, ...]] = (
+    ".env",
+    ".env.*",
+    "*.pem",
+    "*.key",
+    "*.pfx",
+    "*.p12",
+    "id_rsa",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ed25519",
+    ".git-credentials",
+    ".netrc",
+    "_netrc",
+)
 
 # Drive roots and the DeskPilot settings directory are always denied.
 HARD_DENY_DRIVE_ROOTS: Final[bool] = True
