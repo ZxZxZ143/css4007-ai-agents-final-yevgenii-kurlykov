@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>pip install fails on Windows: Microsoft Visual C++ 14.0 or greater is required [Solved]</title></head>
+<body>
+<h1>pip install fails on Windows: "Microsoft Visual C++ 14.0 or greater is required"</h1>
+<div class="question"><p>Running <code>pip install somepackage</code> on Windows 11 prints
+<code>error: Microsoft Visual C++ 14.0 or greater is required</code> and
+<code>Failed building wheel for somepackage</code>. How do I fix it?</p></div>
+<div class="answer accepted"><h2>Accepted answer (142 votes)</h2>
+<p>The package has no prebuilt wheel for your Python version, so pip tries to compile it and no C++ compiler is found.</p>
+<ol>
+<li>Upgrade pip first: <code>python -m pip install --upgrade pip</code>.</li>
+<li>Try a newer package version that ships a wheel for your Python version.</li>
+<li>Otherwise install the Microsoft C++ Build Tools and select the "Desktop development with C++" workload.</li>
+<li>Restart the terminal and run <code>pip install somepackage</code> again.</li>
+</ol>
+<p>Fix confirmed: the install succeeds after the Build Tools are installed.</p></div>
+</body></html>
