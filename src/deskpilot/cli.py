@@ -32,6 +32,7 @@ EXIT_NOT_COMPLETED = 1
 EXIT_USAGE = 2
 EXIT_REFUSED = 3  # `deskpilot check`: the pre-filter would refuse the goal (flag and pass exit 0)
 EXIT_INTERRUPTED = 130
+UI_HINT = "Окну нужен pywebview: выполните  uv sync --extra ui"
 
 _YES = frozenset({"y", "yes", "д", "да"})
 _TEXT = {
@@ -74,6 +75,22 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--json", action="store_true", help="print the run result as JSON")
     run.add_argument("--model", help="fast model id")
     run.add_argument("--strong-model", help="strong model id")
+    ui = commands.add_parser(
+        "ui", help="open the desktop island window (needs `uv sync --extra ui`)"
+    )
+    ui.add_argument("--mock", action="store_true", help="use mock adapters (no real desktop)")
+    ui.add_argument("--sandbox", type=Path, help="existing directory used as the only file zone")
+    ui.add_argument(
+        "--web-fixtures",
+        action="store_true",
+        help="serve the local fixture site while the window is open (loopback allowed)",
+    )
+    ui.add_argument("--no-cache", action="store_true", help="do not use the recipe cache")
+    ui.add_argument("--settings", type=Path, help="settings TOML file")
+    ui.add_argument("--new-session", action="store_true", help="forget the previous requests")
+    ui.add_argument("--model", help="fast model id")
+    ui.add_argument("--strong-model", help="strong model id")
+    ui.add_argument("--smoke", type=float, help=argparse.SUPPRESS)  # dev: scripted window check
     check = commands.add_parser(
         "check", help="show the pre-filter decision for a goal (runs nothing; exit 3 = refuse)"
     )
@@ -214,6 +231,42 @@ def _run_with(
     return EXIT_OK if result.outcome is Outcome.COMPLETED else EXIT_NOT_COMPLETED
 
 
+def _ui(args: argparse.Namespace, chat_factory: ChatFactory | None, stdout: TextIO) -> int:
+    from deskpilot.ui import app  # light: pywebview itself is imported only when the window opens
+
+    if not app.webview_available():
+        print(UI_HINT, file=stdout)
+        return EXIT_USAGE
+    with contextlib.ExitStack() as stack:
+        web: WebHooks | None = None
+        kept: list[str] = []
+        settings = _prepare_settings(args)
+        if args.web_fixtures:
+            web, kept = fixture_web(stack.enter_context(serve_fixtures()))
+            settings = _with(settings, browser_allow_loopback=True)
+        base = default_settings_path().parent
+        if args.new_session:
+            name = "mock.json" if args.mock else "current.json"
+            SessionStore(base / "sessions" / name).clear()
+        make_chat = chat_factory or _chat_factory([])
+
+        def make_session(sink: Callable[[Any], None]) -> app.SessionLike:
+            from deskpilot.ui.session import AgentSession
+
+            return AgentSession(
+                settings,
+                sink=sink,
+                chat_factory=make_chat,
+                mode="mock" if args.mock else "real",
+                base_dir=base,
+                web=web,
+                kept=kept,
+                use_cache=not args.no_cache,
+            )
+
+        return app.run_ui(make_session, smoke=args.smoke)
+
+
 def _check(goal: str, stdout: TextIO) -> int:
     decision = evaluate(goal)
     print(f"verdict={decision.verdict}", file=stdout)
@@ -246,6 +299,8 @@ def main(
         return _check(args.goal, stdout)
     is_tty = stdin.isatty() if tty is None else tty
     try:
+        if args.command == "ui":
+            return _ui(args, chat_factory, stdout)
         return _run(args, chat_factory, stdin, stdout, is_tty)
     except SettingsError as exc:
         print(f"Ошибка настроек: {exc}", file=stdout)

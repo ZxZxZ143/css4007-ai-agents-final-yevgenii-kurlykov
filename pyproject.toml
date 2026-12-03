@@ -15,6 +15,7 @@ dependencies = [
 
 [project.optional-dependencies]
 browser = ["playwright>=1.48"]
+ui = ["pywebview>=6.2,<7"]
 
 [project.scripts]
 deskpilot = "deskpilot.cli:main"

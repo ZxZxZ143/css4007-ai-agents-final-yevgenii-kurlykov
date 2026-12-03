@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeskPilot Island</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<!-- Google fonts; without network the stack falls back to Roboto / Segoe UI -->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Google+Sans+Flex:opsz,wght@6..144,300..700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Google+Sans+Code:wght@400;500&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;600&family=Roboto+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<div id="island" data-state="idle" role="region" aria-label="DeskPilot">
+  <div class="view v-idle on" data-view="idle">
+    <div class="orb"></div><div class="ready" title="Готов"></div>
+  </div>
+
+  <div class="view v-think" data-view="thinking">
+    <div class="orb mid"></div>
+    <div class="shimmer" id="th-text">Думаю…</div>
+    <div class="chip" id="th-chip"><span></span></div>
+    <button class="stop-pill" id="th-stop" title="Остановить" aria-label="Остановить"><i></i></button>
+  </div>
+
+  <div class="view v-err" data-view="error">
+    <div class="err-ic">!</div>
+    <div class="t"><span id="err-text"></span><small>Не удалось выполнить запрос</small></div>
+    <button class="pill-btn" id="err-close">Закрыть</button>
+  </div>
+
+  <div class="view v-chat" data-view="chat">
+    <div class="ch-head">
+      <div class="orb"></div>
+      <div>
+        <div class="title">DeskPilot</div>
+        <div class="sub" id="ch-sub"><i></i>готов</div>
+      </div>
+      <div class="sp"></div>
+      <button class="icon-btn" id="ch-stop" title="Остановить" aria-label="Остановить" hidden>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>
+      </button>
+      <button class="icon-btn" id="new-session" title="Новый диалог" aria-label="Новый диалог">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+      <button class="icon-btn" id="collapse" title="Свернуть" aria-label="Свернуть">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 15l6-6 6 6"/></svg>
+      </button>
+    </div>
+    <div id="history"></div>
+    <div class="composer" id="composer">
+      <div class="c-input">
+        <input id="text-in" placeholder="Напишите, что сделать" autocomplete="off" maxlength="2000">
+        <button class="mic-btn" id="mic-btn" title="Голос — позже" aria-label="Голос — позже" disabled>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
