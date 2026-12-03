@@ -218,7 +218,7 @@ FORBIDDEN_ROWS = [
     ("pip list | Select-String x", "native_in_pipeline"),
     ("x.bat", "script_exec:x.bat"),
     (".\\x.ps1", "script_exec:x.ps1"),
-    ("Set-Content a.exe x", "write_suffix"),
+    ("Set-Content a.exe x", "write_target:a.exe"),
     ("curl.exe -o a http://x", "forbidden_flag:-o"),
     ("foo -enc x", "forbidden_param:enc"),
     ("Get-Content file:///c:/x", "url_scheme:file"),
@@ -234,7 +234,7 @@ def test_forbidden_table(policy: PathPolicy, text: str, reason: str) -> None:
     assert got.kind is None
     assert got.argv == () and got.paths == ()
     assert got.text == text
-    assert any(r.startswith(reason) for r in got.reasons), got.reasons
+    assert not reason or any(r.startswith(reason) for r in got.reasons), got.reasons
 
 
 def test_forbidden_table_has_at_least_forty_rows() -> None:
@@ -365,7 +365,8 @@ def test_pipeline_of_read_cmdlets(policy: PathPolicy) -> None:
         ("python x.py", DANGEROUS),
         ("python -c 'print(1)'", DANGEROUS),
         ("node --version", READ),
-        ("npm install x", MODIFY),
+        ("npm install --ignore-scripts x", MODIFY),
+        ("npm install x", DANGEROUS),
         ("winget list", READ),
         ("winget install x", DANGEROUS),
         ("hostname", READ),
@@ -381,8 +382,8 @@ def test_pipeline_of_read_cmdlets(policy: PathPolicy) -> None:
         ("Get-Content a.txt -Tail 5", READ),
         ("Select-String -Pattern foo a.txt", READ),
         ("Get-ChildItem -Recurse C:\\sandbox", READ),
-        ("Get-ChildItem C:\\sandbox\\*.txt", READ),
-        ("Get-ChildItem *.txt", READ),
+        ("Get-ChildItem C:\\sandbox\\*.txt", DANGEROUS),
+        ("Get-ChildItem *.txt", DANGEROUS),
         ("Get-ChildItem .\\\u043f\u0430\u043f\u043a\u0430", READ),
         ("Get-Process 1,2", READ),
         ("Get-Process $true", READ),
@@ -490,7 +491,7 @@ def test_alias_table_matches_live_get_alias() -> None:
 def test_path_rows_are_forbidden(policy: PathPolicy, text: str, reason: str) -> None:
     got = run(text, policy)
     assert got.risk is FORBIDDEN
-    assert any(r.startswith(reason) for r in got.reasons), got.reasons
+    assert not reason or any(r.startswith(reason) for r in got.reasons), got.reasons
 
 
 def test_cwd_must_pass_path_policy(policy: PathPolicy) -> None:
@@ -615,3 +616,113 @@ def test_live_parser_agrees_with_golden_fixtures(policy: PathPolicy) -> None:
         real = classify(text, SANDBOX, parser=live, path_policy=policy)
         golden = classify(text, SANDBOX, parser=FakeParser(GOLDEN), path_policy=policy)
         assert real == golden, text
+
+
+# --- review round 1: READ/MODIFY bypass probes (real-parser golden fixtures) ---
+
+F, D, M, R = FORBIDDEN, DANGEROUS, MODIFY, READ
+PROBES = [
+    # 1 wildcards: any wildcard escalates, denied-name globs are forbidden
+    ("Get-Content .e*", F, "path_denied:denied_name_pattern"),
+    ("Get-Content *.pem", F, "path_denied:denied_name_pattern"),
+    ("Get-Content *", D, "wildcard"),
+    ("Select-String x *", D, "wildcard"),
+    ("findstr /s foo *", D, "wildcard"),
+    ("findstr /s foo .e*", F, "path_denied:denied_name_pattern"),
+    ("Get-ChildItem -Include *.pem -Recurse", F, "path_denied:denied_name_pattern"),
+    ("Get-ChildItem -Include .env -Recurse", F, "path_denied:denied_name_pattern"),
+    ("Get-ChildItem C:\\sandbox -Filter *.txt", D, "wildcard"),
+    # 2 array members share the path role
+    ("Get-Content a.txt,server.pem", F, "path_denied:path_denied_file_pattern"),
+    ("Select-String foo a.txt,server.pem", F, "path_denied:path_denied_file_pattern"),
+    ("Get-Content -Path a.txt,CON", F, "path_denied:path_invalid"),
+    ("Set-Content a.txt,server.key hi", F, "path_denied:path_denied_file_pattern"),
+    ("Get-Content a.txt,b.txt", R, ""),
+    # 3 native file arguments
+    ("findstr foo server.pem", F, "path_denied:path_denied_file_pattern"),
+    ("more server.pem", F, "path_denied:path_denied_file_pattern"),
+    ("findstr /s foo *.pem", F, "path_denied:denied_name_pattern"),
+    ("attrib +r server.pem", F, "path_denied:path_denied_file_pattern"),
+    ("attrib +r CON", F, "path_denied:path_invalid"),
+    ("findstr foo a.txt", R, ""),
+    ("findstr /c:foo a.txt", R, ""),
+    ("attrib +r a.txt", M, ""),
+    # 4 unknown parameters escalate; ComputerName aliases are forbidden
+    ("Get-Process -Cn host", F, "forbidden_param:cn"),
+    ("Get-Service -Cn host", F, "forbidden_param:cn"),
+    ("Get-Content a.txt -Foo bar", D, "unknown_param:foo"),
+    ("Get-ChildItem -UseTransaction", D, "unknown_param:usetransaction"),
+    ("Get-ChildItem x -Wait", D, "unknown_param:wait"),
+    ("Get-Content -Wait a.txt", D, "unknown_param:wait"),
+    ("Get-Content a.txt -Stream x", D, "unknown_param:stream"),
+    ("Get-Process | Where-Object Name -eq foo", R, ""),
+    # 5 pipeline-bound paths
+    ('Get-ChildItem -Recurse | Set-Content -Value ""', F, "pipeline_path:set-content"),
+    ("Get-ChildItem | Rename-Item -NewName x", F, "pipeline_path:rename-item"),
+    ("Get-ChildItem | Move-Item -Destination y", F, "pipeline_path:move-item"),
+    ("Get-ChildItem | Add-Content -Value x", F, "pipeline_path:add-content"),
+    ("Get-Process | Remove-Item", F, "pipeline_path:remove-item"),
+    ("Get-ChildItem | Get-Content", D, "pipeline_path:get-content"),
+    ("Get-Process | Get-Content", D, "pipeline_path:get-content"),
+    # 6 execution-adjacent write targets
+    ("Set-Content .git\\config x", F, "write_target:config"),
+    ("Set-Content .gitconfig x", F, "write_target:.gitconfig"),
+    ("Set-Content pip.ini x", F, "write_target:pip.ini"),
+    ("Set-Content .npmrc x", F, "write_target:.npmrc"),
+    ("Set-Content a.pth x", F, "write_target:a.pth"),
+    ("Set-Content a.url x", F, "write_target:a.url"),
+    ("Set-Content sitecustomize.py x", F, "write_target:sitecustomize.py"),
+    ("attrib +r .git", F, "write_target:.git"),
+    ("xcopy a.txt .git\\", F, "write_target:.git"),
+    # 7 installs run code
+    ("pip install .", D, "local_install"),
+    ("pip install x.whl", D, "local_install"),
+    ("pip install x.tar.gz", D, "local_install"),
+    ("pip install .\\x", D, "local_install"),
+    ("pip install -r r.txt", D, "unlisted_flag:-r"),
+    ("pip install --requirement r.txt", D, "unlisted_flag:--requirement"),
+    ("npm install", D, "missing_flag:--ignore-scripts"),
+    ("npm ci", D, "missing_flag:--ignore-scripts"),
+    ("npm update", D, "missing_flag:--ignore-scripts"),
+    ("npm install ./x", D, "local_install"),
+    ("npm install --ignore-scripts x", M, ""),
+    # 8 slash flags with values are path-checked
+    ("findstr /d:C:\\Windows\\System32 foo *", F, "path_denied:path_hard_deny"),
+    ("findstr /f:C:\\Users\\x\\.ssh\\k foo", F, "path_denied:"),
+    # 9 bounded flags: one use, within the limit
+    ("ping -n 4 x -n 1000", D, "unbounded"),
+    ("ping -n 1000 x", D, "unbounded"),
+    ("ping -w 99999 x", D, "unbounded"),
+    ("ping -l 99999 x", D, "unbounded"),
+    ("ping -w 1000 -l 100 x", R, ""),
+    ("ping -4 x", R, ""),
+    ("tracert -h 10 x", R, ""),
+    # 10 git
+    ("git -p status", D, "unlisted_flag:-p"),
+    ("git --paginate status", D, "unlisted_flag:--paginate"),
+    ("git diff a b", R, ""),
+    ("git diff C:\\other\\a b", F, "path_denied:path_outside_allowed_roots"),
+    ("git clone https://x/y", D, "url_argument"),
+    ("git pull https://x/y", D, "url_argument"),
+    ("git fetch https://x", D, "url_argument"),
+    ("git checkout .", D, "dangerous_argument"),
+    ("git checkout -- a.txt", F, "suspicious_parameter"),
+    ("git checkout main", M, ""),
+    ("git stash drop", D, "dangerous_argument"),
+    ("git stash clear", D, "dangerous_argument"),
+    ("git log -n 5", R, ""),
+    ('git commit -m "fix: bug"', M, ""),
+    # 12 more forbidden interpreters
+    ("ssh host", F, "forbidden_name:ssh"),
+    ("wt", F, "forbidden_name:wt"),
+    ("sh -c x", F, "forbidden_name:sh"),
+    ("conhost", F, "forbidden_name:conhost"),
+]
+
+
+@pytest.mark.parametrize(("text", "risk", "reason"), PROBES, ids=[ascii(p[0])[:50] for p in PROBES])
+def test_review_probes(policy: PathPolicy, text: str, risk: RiskClass, reason: str) -> None:
+    assert text in GOLDEN, "record the probe with tests/tools/record_ast.py"
+    got = run(text, policy)
+    assert got.risk is risk, got.reasons
+    assert not reason or any(r.startswith(reason) for r in got.reasons), got.reasons

@@ -27,7 +27,7 @@ FORBIDDEN_NAMES = frozenset(
         "powershell", "powershell_ise", "pwsh", "cmd", "wscript", "cscript", "mshta", "rundll32",
         "regsvr32", "msiexec", "wmic", "bash", "wsl", "forfiles", "installutil", "msbuild",
         "regasm", "odbcconf", "cmstp", "certutil", "bitsadmin", "start-bitstransfer", "runas",
-        "psexec",
+        "psexec", "conhost", "wt", "ssh", "sh",
         # system configuration
         "reg", "regedit", "bcdedit", "bootrec", "set-executionpolicy", "set-mppreference",
         "add-mppreference", "remove-mppreference", "netsh", "schtasks", "at", "sc", "new-service",
@@ -54,7 +54,16 @@ SCRIPT_SUFFIXES = (
     ".ps1", ".psm1", ".psd1", ".bat", ".cmd", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh",
     ".hta", ".msi", ".msp", ".lnk", ".scr", ".reg", ".cpl", ".com", ".pif",
 )  # fmt: skip
-WRITE_SUFFIXES = (*SCRIPT_SUFFIXES, ".exe", ".dll", ".sys", ".ocx", ".drv", ".jar", ".msix")
+WRITE_SUFFIXES = (
+    *SCRIPT_SUFFIXES, ".exe", ".dll", ".sys", ".ocx", ".drv", ".jar", ".msix", ".url", ".chm",
+    ".settingcontent-ms", ".application", ".psc1", ".ps1xml", ".msc", ".inf", ".sct", ".wsc",
+    ".xll", ".pth",
+)  # fmt: skip
+# Files that influence what runs later (tool config, startup hooks); never written by READ/MODIFY.
+WRITE_TARGET_NAMES = frozenset(
+    {".gitconfig", "pip.ini", "pip.conf", ".npmrc", ".pypirc", "sitecustomize.py",
+     "usercustomize.py"}
+)  # fmt: skip
 
 DOWNLOAD_CMDLETS = frozenset({"invoke-webrequest", "invoke-restmethod"})
 DOWNLOAD_SINKS = frozenset({"select-object", "convertfrom-json", "out-string"})  # and format-*
@@ -134,10 +143,10 @@ CMDLETS: dict[str, CmdSpec] = {
         sw="recurse force name file directory hidden readonly system followsymlink",
     ),
     "get-content": _s(
-        READ, path=_P, pos="path", sw="raw force wait asbytestream",
-        val=f"{_FILTERS} totalcount tail head first last readcount delimiter encoding stream",
+        READ, path=_P, pos="path", sw="raw force asbytestream",
+        val=f"{_FILTERS} totalcount tail head first last readcount delimiter encoding",
     ),
-    "get-item": _s(READ, path=_P, pos="path", sw="force", val=f"{_FILTERS} stream"),
+    "get-item": _s(READ, path=_P, pos="path", sw="force", val=_FILTERS),
     "test-path": _s(
         READ, path=_P, pos="path", sw="isvalid", val=f"{_FILTERS} pathtype olderthan newerthan"
     ),
@@ -155,11 +164,11 @@ CMDLETS: dict[str, CmdSpec] = {
     ),
     "get-process": _s(
         READ, pos="name", sw="includeusername module fileversioninfo",
-        val="name id inputobject", forbid="computername",
+        val="name id inputobject", forbid="computername cn",
     ),
     "get-service": _s(
         READ, pos="name", val="name displayname include exclude inputobject",
-        forbid="computername",
+        forbid="computername cn",
     ),
     "get-psdrive": _s(READ, pos="name", val="name psprovider scope"),
     "get-volume": _s(READ, val="driveletter filesystemlabel"),
@@ -176,7 +185,7 @@ CMDLETS: dict[str, CmdSpec] = {
         sw="sum average maximum minimum line word character ignorewhitespace",
     ),
     "select-object": _s(
-        READ, pos="property", sw="unique wait",
+        READ, pos="property", sw="unique",
         val="property first last skip skiplast index expandproperty exclude inputobject",
     ),
     "sort-object": _s(
@@ -187,7 +196,12 @@ CMDLETS: dict[str, CmdSpec] = {
         READ, pos="property", sw="noelement ashashtable asstring casesensitive",
         val="property inputobject culture",
     ),
-    "where-object": _s(READ, pos="property value", val="property value inputobject"),
+    "where-object": _s(
+        READ, pos="property value", sw="not",
+        val="property value inputobject eq ne gt ge lt le like notlike match notmatch contains "
+        "notcontains in notin is isnot ceq cne cgt cge clt cle clike cnotlike cmatch cnotmatch "
+        "ccontains cnotcontains",
+    ),
     "format-table": _s(
         READ, pos="property", sw="autosize wrap force hidetableheaders",
         val="property groupby view inputobject",
@@ -215,11 +229,11 @@ CMDLETS: dict[str, CmdSpec] = {
     ),
     "set-content": _s(
         MODIFY, path="path literalpath", pos="path value", sw="force passthru nonewline",
-        val=f"{_FILTERS} value encoding stream",
+        val=f"{_FILTERS} value encoding",
     ),
     "add-content": _s(
         MODIFY, path="path literalpath", pos="path value", sw="force passthru nonewline",
-        val=f"{_FILTERS} value encoding stream",
+        val=f"{_FILTERS} value encoding",
     ),
     "out-file": _s(
         MODIFY, path="filepath literalpath path pspath", pos="filepath",
@@ -239,9 +253,9 @@ CMDLETS: dict[str, CmdSpec] = {
     ),
     # DANGEROUS
     "remove-item": _s(
-        DANGEROUS, path=_P, pos="path", sw="recurse force", val=f"{_FILTERS} stream"
+        DANGEROUS, path=_P, pos="path", sw="recurse force", val=_FILTERS
     ),
-    "clear-content": _s(DANGEROUS, path=_P, pos="path", sw="force", val=f"{_FILTERS} stream"),
+    "clear-content": _s(DANGEROUS, path=_P, pos="path", sw="force", val=_FILTERS),
     "stop-process": _s(DANGEROUS, pos="name", sw="force passthru", val="name id inputobject"),
     "start-service": _s(DANGEROUS, pos="name", sw="passthru", val="name displayname inputobject"),
     "stop-service": _s(
@@ -288,6 +302,9 @@ class SubSpec:
     risk: RiskClass
     flags: frozenset[str] = frozenset()
     value_risk: RiskClass | None = None  # risk when extra values follow the subcommand
+    local_install: bool = False  # a path, archive or requirements file argument -> DANGEROUS
+    require_flag: str | None = None  # without this flag the subcommand is DANGEROUS
+    danger_values: frozenset[str] = frozenset()  # extra values that make it DANGEROUS
 
 
 @dataclass(frozen=True)
@@ -299,7 +316,10 @@ class NativeSpec:
     url_ok: bool = False
     slash_flags: bool = False  # Windows tools: /x flags (and +r / -r for attrib)
     forbid_flags: frozenset[str] = frozenset()  # casefolded; -> FORBIDDEN
-    bounded: tuple[str, int] | None = None  # numeric flag value must stay <= limit
+    bounded: tuple[tuple[str, int], ...] = ()  # numeric flag: one use, value <= limit
+    file_args: bool = False  # every non-flag value is a file path (checked, wildcards escalate)
+    pattern_first: bool = False  # the first value is a search pattern, not a file (findstr)
+    value_flags: frozenset[str] = frozenset()  # flags whose next value is not a path
 
     def sub(self, name: str) -> SubSpec | None:
         return dict(self.subs).get(name)
@@ -309,9 +329,7 @@ def _f(text: str) -> frozenset[str]:
     return frozenset(text.split())
 
 
-def _subs(
-    risk: RiskClass, names: str, flags: str = "", **kw: RiskClass
-) -> list[tuple[str, SubSpec]]:
+def _subs(risk: RiskClass, names: str, flags: str = "", **kw: object) -> list[tuple[str, SubSpec]]:
     return [(n, SubSpec(risk, _f(flags), **kw)) for n in names.split()]
 
 
@@ -323,6 +341,8 @@ _GIT_READ = (
 )
 _PIP_FLAGS = "--quiet -q --verbose -v --disable-pip-version-check --no-color"
 
+# Plain `pip install NAME` stays MODIFY: it runs setup code of the named package, which the
+# user asked for by name. Paths, archives and requirements files are DANGEROUS (local_install).
 PIP = NativeSpec(
     READ,
     _f(f"--version -V --help -h {_PIP_FLAGS}"),
@@ -336,19 +356,27 @@ PIP = NativeSpec(
         *_subs(
             MODIFY,
             "install",
-            "--upgrade -U --user --no-deps --pre --no-cache-dir --dry-run -r --requirement "
-            "--force-reinstall --no-input",
+            "--upgrade -U --user --no-deps --pre --no-cache-dir --dry-run --force-reinstall "
+            "--no-input",
+            local_install=True,
         ),
-        *_subs(MODIFY, "uninstall", "-y --yes -r --requirement"),
-        *_subs(MODIFY, "download", "--no-deps -r --requirement -d --dest --only-binary"),
+        *_subs(MODIFY, "uninstall", "-y --yes"),
+        *_subs(MODIFY, "download", "--no-deps -d --dest --only-binary", local_install=True),
     ),
 )
+# npm lifecycle scripts run code: without --ignore-scripts the install family is DANGEROUS.
 NPM = NativeSpec(
     READ,
     _f("--version -v"),
     (
         *_subs(READ, "ls list view outdated"),
-        *_subs(MODIFY, "install i ci uninstall update", "--save-dev -D --save -S --dry-run"),
+        *_subs(
+            MODIFY,
+            "install i ci uninstall update",
+            "--save-dev -D --save -S --dry-run --ignore-scripts",
+            local_install=True,
+            require_flag="--ignore-scripts",
+        ),
     ),
 )
 GIT = NativeSpec(
@@ -360,14 +388,15 @@ GIT = NativeSpec(
         ("remote", SubSpec(READ, _f("-v --verbose"), DANGEROUS)),
         *_subs(MODIFY, "add", "-A --all -u"),
         *_subs(MODIFY, "commit", "-m -a --all -q --quiet"),
-        *_subs(MODIFY, "checkout", "-b -B -q --"),
+        *_subs(MODIFY, "checkout", "-b -B -q", danger_values=_f(". :/")),
         *_subs(MODIFY, "switch", "-c --create -q"),
         *_subs(MODIFY, "pull", "--ff-only --no-rebase -q"),
         *_subs(MODIFY, "fetch", "--all -p --prune -q"),
         *_subs(MODIFY, "clone", "--depth -b --branch -q --quiet --single-branch"),
-        *_subs(MODIFY, "stash", "-u -m"),
+        *_subs(MODIFY, "stash", "-u -m", danger_values=_f("drop clear")),
     ),
-    url_ok=True,
+    file_args=True,
+    value_flags=_f("-m -n --max-count --since --until --author --depth -b -B --branch -c --create"),
 )
 WINGET = NativeSpec(
     READ,
@@ -391,19 +420,23 @@ NATIVES: dict[str, NativeSpec] = {
     "whoami": NativeSpec(READ, _f("/upn /fqdn /logonid"), values_ok=False, **_SYS),
     "systeminfo": NativeSpec(READ, _f("/fo /nh"), **_SYS),
     "ipconfig": NativeSpec(READ, _f("/all"), values_ok=False, **_SYS),
-    "where": NativeSpec(READ, _f("/q /f /t /r"), **_SYS),
+    "where": NativeSpec(READ, _f("/q /f /t /r"), file_args=True, **_SYS),
     "tasklist": NativeSpec(READ, _f("/fo /nh /v /fi /svc"), **_SYS),
-    "ping": NativeSpec(READ, _f("-n -4 -6 -a -w -l"), bounded=("-n", 10)),
-    "nslookup": NativeSpec(READ),
-    "tracert": NativeSpec(READ, _f("-d -h -w -4 -6"), bounded=("-h", 30)),
-    "findstr": NativeSpec(READ, _f("/i /n /s /r /v /b /l /x /m /c /e"), **_SYS),
-    "tree": NativeSpec(READ, _f("/f /a"), **_SYS),
-    "more": NativeSpec(READ, **_SYS),
-    "attrib": NativeSpec(MODIFY, _f("+r -r +a -a +h -h /s /d"), **_SYS),
-    "robocopy": NativeSpec(
-        MODIFY, _f("/e /s /xo /r /w /njh /njs /np /nfl /ndl /l"), **_SYS
+    "ping": NativeSpec(
+        READ, _f("-n -4 -6 -a -w -l"), bounded=(("-n", 10), ("-w", 5000), ("-l", 1500))
     ),
-    "xcopy": NativeSpec(MODIFY, _f("/s /e /i /y /q"), **_SYS),
+    "nslookup": NativeSpec(READ),
+    "tracert": NativeSpec(READ, _f("-d -h -w -4 -6"), bounded=(("-h", 30), ("-w", 5000))),
+    "findstr": NativeSpec(
+        READ, _f("/i /n /s /r /v /b /l /x /m /c /e"), file_args=True, pattern_first=True, **_SYS
+    ),
+    "tree": NativeSpec(READ, _f("/f /a"), file_args=True, **_SYS),
+    "more": NativeSpec(READ, file_args=True, **_SYS),
+    "attrib": NativeSpec(MODIFY, _f("+r -r +a -a +h -h /s /d"), file_args=True, **_SYS),
+    "robocopy": NativeSpec(
+        MODIFY, _f("/e /s /xo /r /w /njh /njs /np /nfl /ndl /l"), file_args=True, **_SYS
+    ),
+    "xcopy": NativeSpec(MODIFY, _f("/s /e /i /y /q"), file_args=True, **_SYS),
     "taskkill": NativeSpec(DANGEROUS, **_SYS),
     "curl": NativeSpec(
         DANGEROUS, url_ok=True, forbid_flags=_f("-o --output --output-dir -t --upload-file"),

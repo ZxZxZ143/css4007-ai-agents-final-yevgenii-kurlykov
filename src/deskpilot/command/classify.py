@@ -3,12 +3,15 @@
 The classifier only decides risk; it never executes anything. Anything it does not
 recognise is FORBIDDEN (unknown syntax) or DANGEROUS (unknown command name). The result
 is advisory input for the action gate and is never a permission.
+
+Known limits, by design: overwriting an existing file without -Force stays MODIFY (the approval
+policy for MODIFY decides); wildcards are never expanded, they only escalate or deny.
 """
 
 import re
 import unicodedata
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path, PureWindowsPath
 from typing import Literal
@@ -19,6 +22,7 @@ from deskpilot.command import tables as T
 from deskpilot.command.astmodel import AstNode, ParseFailed
 from deskpilot.command.ceilings import MAX_STAGES
 from deskpilot.command.parser import Parser
+from deskpilot.limits import HARD_DENY_FILE_PATTERNS
 from deskpilot.policy.paths import PathPolicy
 from deskpilot.policy.types import RiskClass
 
@@ -76,6 +80,7 @@ class _Ctx:
     paths: list[Path] = field(default_factory=list)
     names: list[str] = field(default_factory=list)
     reasons: list[str] = field(default_factory=list)
+    floor: RiskClass = RiskClass.READ  # escalations found while checking arguments
 
 
 @dataclass(frozen=True)
@@ -89,6 +94,7 @@ class _Item:
     literal: bool = False  # $true/$false/$null
     number: bool = False
     in_array: bool = False
+    group: int = -1  # AST index of the array literal this value belongs to
 
 
 @dataclass(frozen=True)
@@ -145,8 +151,9 @@ def _classify(text: str, ctx: _Ctx, parser: Parser) -> Classification:
     ):
         raise _Deny("download_pipeline")
     risk = RiskClass.READ
-    for s in stages:
-        risk = _max(risk, _stage_risk(s, ctx))
+    for idx, s in enumerate(stages):
+        risk = _max(risk, _stage_risk(s, ctx, idx, stages))
+    risk = _max(risk, ctx.floor)
     native = not stages[0].cmdlet
     argv = (stages[0].name, *_native_args(stages[0])) if native else ()
     return Classification(
@@ -244,7 +251,7 @@ def _read_element(
             members = kids[node.index]
             seen.update(m.index for m in members)
             return [
-                _read_value(m, in_array=True)
+                replace(_read_value(m, in_array=True), group=node.index)
                 if m.type in ("StringConstantExpressionAst", "ConstantExpressionAst")
                 else _unknown(m)
                 for m in members
@@ -304,17 +311,56 @@ def _check_name(stage: _Stage) -> None:
 # --- per-stage risk ---------------------------------------------------------------------------
 
 
-def _stage_risk(stage: _Stage, ctx: _Ctx) -> RiskClass:
+def _stage_risk(stage: _Stage, ctx: _Ctx, idx: int, stages: list[_Stage]) -> RiskClass:
     risk = RiskClass.DANGEROUS if stage.path_invoked else RiskClass.READ
     if stage.path_invoked:
         ctx.reasons.append("path_invoked")
         _check_path(stage.name, ctx)
     if stage.cmdlet:
-        return _max(risk, _cmdlet_risk(stage, ctx))
+        return _max(risk, _cmdlet_risk(stage, ctx, idx, stages))
     return _max(risk, _native_risk(stage, ctx))
 
 
+def _escalate(ctx: _Ctx, reason: str) -> None:
+    ctx.floor = RiskClass.DANGEROUS
+    if reason not in ctx.reasons:
+        ctx.reasons.append(reason)
+
+
+def _denied_name(component: str) -> bool:
+    """True if a file name (or a glob that could match one) hits a hard-denied name."""
+    c = component.casefold()
+    patterns = [p.casefold() for p in HARD_DENY_FILE_PATTERNS]
+    if any(fnmatchcase(c, p) for p in patterns):
+        return True
+    if _WILD_RE.search(c) and re.sub(r"[*?\[\]]", "", c):
+        return any(fnmatchcase(p.replace("*", "x"), c) for p in patterns)
+    return False
+
+
+def _check_glob(text: str, ctx: _Ctx) -> None:
+    """-Include/-Filter/-Exclude values: denied names are FORBIDDEN, any wildcard escalates."""
+    if _denied_name(re.split(r"[\\/]", text)[-1]):
+        raise _Deny("path_denied:denied_name_pattern")
+    if _WILD_RE.search(text):
+        _escalate(ctx, "wildcard")
+
+
+def _check_write_target(resolved: Path, raw: str) -> None:
+    parts = [p.casefold() for p in resolved.parts]
+    name = parts[-1]
+    if (
+        ".git" in parts
+        or name in T.WRITE_TARGET_NAMES
+        or name.endswith(T.WRITE_SUFFIXES)
+        or raw.casefold().endswith(T.WRITE_SUFFIXES)
+    ):
+        raise _Deny(f"write_target:{name}")
+
+
 def _check_path(raw: str, ctx: _Ctx) -> Path:
+    if _WILD_RE.search(raw):
+        _check_glob(raw, ctx)
     check = ctx.policy.check(_anchor(_literal_prefix(raw), ctx.cwd))
     if not check.ok or check.resolved is None:
         raise _Deny(f"path_denied:{_why(check.reason)}")
@@ -372,9 +418,32 @@ def _is_url(text: str) -> bool:
 # --- cmdlets ---
 
 _EMPTY = T.CmdSpec(RiskClass.DANGEROUS)
+_GLOB_PARAMS = frozenset({"filter", "include", "exclude"})
+_SOURCE_PARAMS = frozenset({"path", "literalpath", "pspath", "lp", "filepath"})
+_STRING_OUTPUT = frozenset({"get-content", "out-string", "write-output", "convertto-json"})
+_PASS_THROUGH = frozenset({"select-object", "sort-object", "where-object"})
 
 
-def _cmdlet_risk(stage: _Stage, ctx: _Ctx) -> RiskClass:
+def _units(items: tuple[_Item, ...]) -> list[list[_Item]]:
+    """Group the members of one array literal so they share a role."""
+    units: list[list[_Item]] = []
+    for it in items:
+        if units and it.group >= 0 and units[-1][-1].group == it.group:
+            units[-1].append(it)
+        else:
+            units.append([it])
+    return units
+
+
+def _string_fed(stages: list[_Stage], idx: int) -> bool:
+    """True if stage idx receives plain strings (never file or process objects)."""
+    prev = stages[idx - 1].cmd
+    if prev in _STRING_OUTPUT:
+        return True
+    return prev in _PASS_THROUGH and idx > 1 and _string_fed(stages, idx - 1)
+
+
+def _cmdlet_risk(stage: _Stage, ctx: _Ctx, idx: int, stages: list[_Stage]) -> RiskClass:
     known = T.CMDLETS.get(stage.cmd)
     spec = known or _EMPTY
     risk = spec.risk
@@ -382,19 +451,21 @@ def _cmdlet_risk(stage: _Stage, ctx: _Ctx) -> RiskClass:
         ctx.reasons.append(f"unknown_command:{stage.cmd}")
     elif risk is RiskClass.DANGEROUS:
         ctx.reasons.append(f"dangerous_command:{stage.cmd}")
-    items = stage.items
+    units = _units(stage.items)
     bound: set[str] = set()
-    positional: list[_Item] = []
+    positional: list[list[_Item]] = []
     roles: list[tuple[_Item, str]] = []
+    sources: set[int] = set()  # ids of items bound to a source path parameter
     forbidden = T.GLOBAL_FORBIDDEN_PARAMS | spec.forbid
     i = 0
-    while i < len(items):
-        item = items[i]
-        if item.kind == "value":
-            positional.append(item)
+    while i < len(units):
+        unit = units[i]
+        first = unit[0]
+        if first.kind == "value":
+            positional.append(unit)
             i += 1
             continue
-        p = item.text.casefold()
+        p = first.text.casefold()
         if any(f.startswith(p) for f in forbidden):
             raise _Deny(f"forbidden_param:{p}")
         matches = {p} if p in spec.known else {k for k in spec.known if k.startswith(p)}
@@ -405,49 +476,71 @@ def _cmdlet_risk(stage: _Stage, ctx: _Ctx) -> RiskClass:
         role = "unknown"
         if matches & spec.path:
             role = "path"
+        elif matches & _GLOB_PARAMS:
+            role = "glob"
         elif matches and matches <= spec.switches:
             role = "switch"
         elif matches:
             role = "value"
-        nxt = items[i + 1] if i + 1 < len(items) else None
-        take = nxt is not None and nxt.kind == "value" and (role != "switch" or nxt.attached)
+        elif known is not None:
+            risk = _max(risk, RiskClass.DANGEROUS)
+            ctx.reasons.append(f"unknown_param:{p}")
+        nxt = units[i + 1] if i + 1 < len(units) and units[i + 1][0].kind == "value" else None
+        take = nxt is not None and (role != "switch" or nxt[0].attached)
         if (
             "windowstyle".startswith(p)
             and "windowstyle" in spec.val
             and nxt is not None
-            and nxt.kind == "value"
-            and nxt.text.casefold() in ("hidden", "1")
+            and nxt[0].text.casefold() in ("hidden", "1")
         ):
             raise _Deny("forbidden_param:windowstyle_hidden")
         if "argumentlist".startswith(p):
-            roles.append((item, "arglist"))
+            roles.append((first, "arglist"))
         if take and nxt is not None:
-            roles.append((nxt, "path" if role == "path" else role))
+            roles.extend((it, role) for it in nxt)
+            if matches & _SOURCE_PARAMS:
+                sources.update(id(it) for it in nxt)
             i += 2
         else:
             i += 1
     free = [n for n in spec.pos if n not in bound]
-    for k, item in enumerate(positional):
+    for k, unit in enumerate(positional):
         name = free[k] if k < len(free) else None
-        roles.append((item, "path" if name in spec.path else "positional"))
+        role = "path" if name in spec.path else "glob" if name in _GLOB_PARAMS else "positional"
+        roles.extend((it, role) for it in unit)
+        if name in _SOURCE_PARAMS:
+            sources.update(id(it) for it in unit)
     exec_targets: list[str] = []
+    has_path = False
     for item, role in roles:
         if item.kind == "flag":
             continue
         _check_value(item, spec.forbid_values)
-        if role == "path" and item.literal:
-            raise _Deny("suspicious_argument")
+        if role == "path":
+            has_path = has_path or id(item) in sources
+            if item.literal:
+                raise _Deny("suspicious_argument")
+        if role == "glob":
+            _check_glob(item.text, ctx)
+            continue
         if _is_url(item.text):
             continue
         pathlike = (
             role == "path" or _is_pathlike(item.text) or (role == "unknown" and bool(spec.path))
         )
         if pathlike:
-            _check_path(item.text, ctx)
+            resolved = _check_path(item.text, ctx)
             if role == "path":
                 exec_targets.append(item.text)
-            if spec.risk is RiskClass.MODIFY and item.text.casefold().endswith(T.WRITE_SUFFIXES):
-                raise _Deny("write_suffix")
+            if spec.risk is RiskClass.MODIFY:
+                _check_write_target(resolved, item.text)
+    if idx > 0 and spec.path and not has_path:
+        # The path comes from the pipeline (file or process objects): it cannot be checked.
+        if spec.risk is not RiskClass.READ:
+            raise _Deny(f"pipeline_path:{stage.cmd}")
+        if not _string_fed(stages, idx):
+            risk = _max(risk, RiskClass.DANGEROUS)
+            ctx.reasons.append(f"pipeline_path:{stage.cmd}")
     if "argumentlist" in spec.val and any(r == "arglist" for _, r in roles):
         target = exec_targets[0] if exec_targets else ""
         base = re.split(r"[\\/]", target.casefold())[-1].removesuffix(".exe")
@@ -499,6 +592,8 @@ def _arguments(stage: _Stage, spec: T.NativeSpec) -> list[_Arg]:
 
 def _flag_key(arg: _Arg, spec: T.NativeSpec) -> str:
     text = arg.text
+    if text in spec.flags:
+        return text
     if _DIGIT_FLAG_RE.match(text):
         return "-N"
     if text.startswith("/"):
@@ -527,24 +622,52 @@ def _native_risk(stage: _Stage, ctx: _Ctx) -> RiskClass:
         ctx.reasons.append(f"unknown_command:{name}")
     if not listed:
         _check_unlisted_params(stage)
-    for arg in args:
+    first_value = next((n for n, a in enumerate(args) if not a.flag), -1)
+    skip_first = spec is not None and (
+        bool(spec.subs)
+        or (
+            spec.pattern_first
+            and not any(_flag_key(a, spec) in ("/c", "/g") for a in args if a.flag)
+        )
+    )
+    write = spec is not None and spec.file_args and spec.risk is RiskClass.MODIFY
+    skip_next = False
+    for n, arg in enumerate(args):
         text = arg.text
         if arg.flag:
-            if arg.value_text is None or text.startswith("/"):
-                continue
-            text = arg.value_text
-            if not (text.startswith((".", "~")) or any(c in text for c in "\\/")):
-                continue
-        if not arg.flag and _is_url(text):
-            _check_value(_Item("value", text))
+            skip_next = spec is not None and _flag_key(arg, spec) in spec.value_flags
+            for part in _flag_value_parts(arg):
+                _check_value(_Item("value", part))
+                resolved = _check_path(part, ctx)
+                if write:
+                    _check_write_target(resolved, part)
+            continue
+        _check_value(_Item("value", text))
+        if _is_url(text):
             if spec is None or not spec.url_ok:
                 risk = _max(risk, RiskClass.DANGEROUS)
                 ctx.reasons.append("url_argument")
             continue
-        _check_value(_Item("value", text))
-        if _is_pathlike(text):
-            _check_path(text, ctx)
+        if skip_next or (n == first_value and skip_first):
+            skip_next = False
+            continue
+        if (spec is not None and spec.file_args) or _is_pathlike(text):
+            resolved = _check_path(text, ctx)
+            if write:
+                _check_write_target(resolved, text)
     return risk
+
+
+def _flag_value_parts(arg: _Arg) -> list[str]:
+    """Path-like values written inside a flag: /d:dir1;dir2 and --opt=./x."""
+    if arg.text.startswith("/") and ":" in arg.text:
+        value = arg.text.split(":", 1)[1]
+        return [v for v in value.split(";") if _is_pathlike(v) or _WILD_RE.search(v)]
+    if arg.value_text is not None and (
+        arg.value_text.startswith((".", "~")) or any(c in arg.value_text for c in "\\/")
+    ):
+        return [arg.value_text]
+    return []
 
 
 def _check_unlisted_params(stage: _Stage) -> None:
@@ -572,35 +695,58 @@ def _listed_native(spec: T.NativeSpec, args: list[_Arg]) -> tuple[RiskClass, lis
     values = [a for a in args if not a.flag]
     sub = None
     risk = spec.risk
+    first_value = next((n for n, a in enumerate(args) if not a.flag), len(args))
     allowed = spec.flags
     if spec.subs and values:
         sub = spec.sub(values[0].text.casefold())
         if sub is None:
             return RiskClass.DANGEROUS, [f"unlisted_subcommand:{values[0].text}"]
-        risk, allowed = sub.risk, spec.flags | sub.flags
-    for f in flags:
+        risk = sub.risk
+    for n, f in enumerate(args):
+        if not f.flag:
+            continue
         key = _flag_key(f, spec)
-        if key not in allowed:
+        # flags before the subcommand are global options: only the top-level list applies
+        ok = allowed if n < first_value or sub is None else allowed | sub.flags
+        if key not in ok:
             risk = RiskClass.DANGEROUS
             reasons.append(f"unlisted_flag:{key}")
     extra = values[1:] if sub is not None else values
-    if extra and sub is not None and sub.value_risk is not None:
-        risk = _max(risk, sub.value_risk)
-    elif extra and sub is None and not spec.values_ok:
+    if sub is not None:
+        if sub.value_risk is not None and extra:
+            risk = _max(risk, sub.value_risk)
+        if sub.danger_values and any(v.text in sub.danger_values for v in extra):
+            risk = RiskClass.DANGEROUS
+            reasons.append("dangerous_argument")
+        if sub.local_install and any(_local_arg(v.text) for v in extra):
+            risk = RiskClass.DANGEROUS
+            reasons.append("local_install")
+        if sub.require_flag and not any(_flag_key(f, spec) == sub.require_flag for f in flags):
+            risk = RiskClass.DANGEROUS
+            reasons.append(f"missing_flag:{sub.require_flag}")
+    elif extra and not spec.values_ok:
         risk = RiskClass.DANGEROUS
         reasons.append("unexpected_argument")
-    if spec.bounded is not None and not _within_bound(spec.bounded, args):
+    if not _within_bounds(spec, args):
         risk = RiskClass.DANGEROUS
-        reasons.append(f"unbounded:{spec.bounded[0]}")
+        reasons.append("unbounded")
     return risk, reasons
 
 
-def _within_bound(bound: tuple[str, int], args: list[_Arg]) -> bool:
-    flag, limit = bound
-    for i, a in enumerate(args):
-        if a.flag and a.text.split(":", 1)[0] == flag:
+def _local_arg(text: str) -> bool:
+    return _is_pathlike(text) or text.casefold().endswith((".whl", ".tar.gz", ".tgz", ".zip"))
+
+
+def _within_bounds(spec: T.NativeSpec, args: list[_Arg]) -> bool:
+    """Each bounded flag may appear once, with a numeric value up to its limit."""
+    for flag, limit in spec.bounded:
+        seen = [(i, a) for i, a in enumerate(args) if a.flag and a.text.split(":", 1)[0] == flag]
+        if len(seen) > 1:
+            return False
+        for i, a in seen:
             raw = a.value_text or (
                 args[i + 1].text if i + 1 < len(args) and not args[i + 1].flag else ""
             )
-            return raw.isdigit() and int(raw) <= limit
+            if not (raw.isdigit() and int(raw) <= limit):
+                return False
     return True
