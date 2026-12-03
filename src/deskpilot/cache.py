@@ -31,6 +31,7 @@ MAX_RECIPE_BYTES = 64 * 1024
 MAX_FILE_BYTES = 5 * 1024 * 1024
 FILE_VERSION = 1
 _CACHEABLE_RISKS = frozenset({RiskClass.READ, RiskClass.MODIFY})
+NEVER_CACHED_TOOLS = frozenset({"command.run"})  # free-form commands are never replayed
 _SPACES = re.compile(r"\s+")
 _TRAILING = ".!?…"
 
@@ -137,7 +138,9 @@ def _recipe_problem(items: Sequence[tuple[RiskClass, dict[str, Any]]]) -> str | 
 def cacheability(steps: Sequence[CandidateStep]) -> tuple[bool, str]:
     problem = _recipe_problem([(s.risk_class, s.args) for s in steps])
     if problem is None:
-        if any(not s.ok for s in steps):
+        if any(s.tool in NEVER_CACHED_TOOLS for s in steps):
+            problem = "tool never cached"
+        elif any(not s.ok for s in steps):
             problem = "failed step"
         elif any(not s.verified for s in steps):
             problem = "unverified step"
@@ -271,8 +274,10 @@ class RecipeCache:
         for item in raw:
             try:
                 recipe = Recipe.model_validate(item)
-                valid = recipe.key == _key(recipe.goal, recipe.context) and not _recipe_problem(
-                    [(st.risk_class, st.args) for st in recipe.steps]
+                valid = (
+                    recipe.key == _key(recipe.goal, recipe.context)
+                    and not any(st.tool in NEVER_CACHED_TOOLS for st in recipe.steps)
+                    and not _recipe_problem([(st.risk_class, st.args) for st in recipe.steps])
                 )
             except Exception:  # noqa: BLE001 - any bad entry is dropped, never raised
                 continue

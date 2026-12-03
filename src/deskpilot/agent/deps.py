@@ -16,6 +16,7 @@ from deskpilot.adapters import (
     ToolContext,
     ToolRegistry,
     register_browser_tools,
+    register_command_tools,
     register_file_tools,
     register_search_tools,
     register_sysinfo_tools,
@@ -24,6 +25,7 @@ from deskpilot.adapters import (
 from deskpilot.adapters.browser import BrowserLayer, KeepOpenPolicy
 from deskpilot.adapters.search import SearchProvider
 from deskpilot.cache import RecipeCache
+from deskpilot.command.parser import PowerShellParser
 from deskpilot.model import ModelClient, ModelConfig
 from deskpilot.policy import (
     ActionGate,
@@ -107,11 +109,18 @@ def build_deps(
     register_search_tools(
         registry, mock_provider=web.search_provider, real_provider=web.search_provider
     )
+    path_policy = PathPolicy.from_settings(settings)
+    register_command_tools(
+        registry,
+        path_policy=path_policy,
+        parser=PowerShellParser(),
+        sandbox_dir=settings.sandbox_dir,
+        allowed_roots=settings.allowed_roots,
+    )
     if extra_tools is not None:
         extra_tools(registry)
     run_id = uuid.uuid4().hex
     trace = TraceRecorder(trace_path, run_id, listener=trace_listener)
-    path_policy = PathPolicy.from_settings(settings)
     budgets = BudgetTracker(settings.budgets, clock=clock)
     approvals = ApprovalStore()
     gate = ActionGate(

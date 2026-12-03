@@ -272,3 +272,18 @@ otepad.exe` is a launcher stub, the real process runs from `WindowsApps`, one No
 - **AgentSession** runs one goal at a time in a worker thread. Progress comes from an optional `TraceRecorder` listener and carries only tool names and fixed phrases, never arguments or page text. The approver blocks the worker until an Approve/Deny with the exact `approval_id`; timeout, Stop and close deny. Stop sets `RunDeps.cancel`, checked before each model call, at the gate and after an approval wait; the run ends `partial`/`failed` with `stopped_by_user`.
 - **Window:** frameless, topmost, `WS_EX_TOOLWINDOW` (no taskbar button), `WS_EX_NOACTIVATE` except while the chat is open. The Win11 system backdrop is disabled (DWMWA_SYSTEMBACKDROP_TYPE) because it ignores the region. Click-through outside the island uses `SetWindowRgn` from box reports sent by the page; pixels inside the region are painted black because WebView2 transparency is not reliable. Hotkey via `RegisterHotKey` (default Ctrl+Shift+Space, `--hotkey`).
 - **Page:** text-only rendering (textContent), CSP `default-src 'none'`, approve/deny only from trusted clicks on the card of that approval. Fonts still load from Google Fonts; bundling them is open.
+
+## 21. Restricted command layer (December 3, 2026)
+
+One tool, `command.run(command, cwd, timeout_s)`, in `adapters/command.py`. It never opens a shell: the text is parsed (PowerShell AST), classified default-closed and run by `command/runner.py` without string interpolation. Design: `docs/plans/2026-12-03-command-layer.md`.
+
+- **Risk.** `risk` is a callable: `classify(...).risk`, `max_risk=DANGEROUS`. FORBIDDEN is a valid `risk_for` result; the gate denies it before execution (`forbidden_risk_class`). The classifier gets `path_policy` and the parser from a registration closure; `build_deps` passes the same `PathPolicy` the gate uses.
+- **cwd.** Default is `sandbox_dir`, else the first allowed root; a relative `cwd` is joined to it. It must pass `PathPolicy` and be an existing folder, otherwise the action is FORBIDDEN. `paths()` returns the cwd plus `Classification.paths`.
+- **Start-Process arguments.** The classifier does not path-check them for GUI exes, so the adapter checks every constant under a Start-Process command (`notepad server.pem` becomes FORBIDDEN).
+- **TOCTOU.** `execute` and `mock` classify again and refuse when the risk, text or argv differ from the gate-time classification, and never run FORBIDDEN, even when called directly.
+- **Native exe.** `shutil.which(name, path=SCRUBBED)` with the runner's `build_env` PATH minus entries inside allowed roots or the cwd (relative entries drop out). The result must be absolute, `.exe`/`.com`, and outside every root and the cwd. Executables given by path are refused in v1. Mock mode does not resolve.
+- **Approval text.** `CommandTools.summary()` builds `<RISK> in <cwd>: <text> (exe: <abs>)` (at most 500 chars). Open: the graph still builds the summary as `tool + args JSON` (200 chars); wiring `summary()` needs a spec hook in `graph.py`/`registry.py`.
+- **Result.** `exit_code, stdout, stderr, truncated, timed_out, duration_ms, resolved_exe, risk`; `stdout` and `stderr` are untrusted, so later actions carry `untrusted_content`. Timeout is `min(timeout_s, budgets.command_timeout_s, 120)`; settings only lower it.
+- **Exclusions.** `command.run` is not in `EFFECT_TOOLS` and `cache.NEVER_CACHED_TOOLS` keeps it out of recipes (store and load).
+- **Known gate limit.** `ActionGate._decide` uses `max(declared, action.risk_class)` and the declared value of a callable-risk tool is `max_risk`, so every `command.run` is gated as DANGEROUS (READ and MODIFY included, as for `files.write`). Two strict xfail tests record it.
+
