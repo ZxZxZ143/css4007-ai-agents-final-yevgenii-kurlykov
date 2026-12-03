@@ -13,13 +13,16 @@ import time
 from collections import deque
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from pydantic import ValidationError
 
 from deskpilot import __version__
 from deskpilot.ui import protocol, win32
 from deskpilot.ui.protocol import UiEvent
+
+if TYPE_CHECKING:
+    from deskpilot.ui.settings_window import SettingsService
 
 WINDOW_TITLE = "DeskPilot Island"
 WINDOW_CSS_W, WINDOW_CSS_H = 500, 660  # fits the largest state (chat panel 468 x 600)
@@ -107,10 +110,17 @@ def _number(value: object) -> float | None:
 class Bridge:
     """The `js_api` object. Only the public methods below are visible to the page."""
 
-    def __init__(self, session: SessionLike, pump: EventPump, shell: Shell) -> None:
+    def __init__(
+        self,
+        session: SessionLike,
+        pump: EventPump,
+        shell: Shell,
+        open_settings: Callable[[], None] | None = None,
+    ) -> None:
         self._session = session
         self._pump = pump
         self._shell = shell
+        self._open_settings = open_settings
 
     def send(self, command: object) -> str:
         """Validate a UI command and pass it to the session. Returns '' or an error text."""
@@ -118,10 +128,23 @@ class Bridge:
             parsed = protocol.parse_command(command)
         except ValidationError:
             return "invalid command"
+        if isinstance(parsed, protocol.OpenSettings):
+            return self._settings_window()
+        if isinstance(parsed, protocol.SaveSettings):
+            return "invalid command"  # only the settings window saves
         try:
             self._session.handle(parsed)
         except Exception:
             return "command failed"
+        return ""
+
+    def _settings_window(self) -> str:
+        if self._open_settings is None:
+            return "settings unavailable"
+        try:
+            self._open_settings()
+        except Exception:
+            return "settings not opened"
         return ""
 
     def report_box(self, x: Any, y: Any, w: Any, h: Any, radius: Any, state: Any) -> str:
@@ -202,6 +225,15 @@ class WindowShell:
             win32.set_no_activate(self.hwnd, False)
             win32.bring_to_front(self.hwnd)
 
+    def toggle(self) -> None:
+        """Tray click: hide the island, or show it again when hidden."""
+        if self.hwnd is None:
+            return
+        if win32.is_visible(self.hwnd):
+            win32.hide_window(self.hwnd)
+        else:
+            win32.bring_to_front(self.hwnd)
+
     def show_chat(self) -> None:
         """Global hotkey: show, raise, open the chat and focus the input."""
         self.activate()
@@ -224,6 +256,94 @@ class WindowShell:
             f"class={out_class!r} ours={out_root == self.hwnd}\n"
             f"  point inside island -> class={in_class!r} ours={in_root == self.hwnd}"
         )
+
+
+class SessionHolder:
+    """The session the window talks to. Saved settings take effect with the next goal.
+
+    After `settings_saved` the next `SubmitGoal` that finds the session idle replaces it with a
+    fresh one from the factory (which reads the settings file again). A run in progress keeps
+    its session; the swap waits for the first goal after it ends. History lives in files, so
+    the new session continues the same dialog.
+    """
+
+    def __init__(self, factory: SessionFactory, sink: Callable[[UiEvent], None]) -> None:
+        self._factory = factory
+        self._sink = sink
+        self._lock = threading.Lock()
+        self._stale = False
+        self._current = factory(sink)
+
+    @property
+    def busy(self) -> bool:
+        return self._current.busy
+
+    def start(self) -> None:
+        self._current.start()
+
+    def settings_saved(self) -> None:
+        self._stale = True
+
+    def handle(self, command: protocol.UiCommand) -> None:
+        with self._lock:
+            if self._stale and isinstance(command, protocol.SubmitGoal):
+                self._swap()
+            session = self._current
+        session.handle(command)
+
+    def close(self, timeout_s: float = 5.0) -> None:
+        self._current.close(timeout_s)
+
+    def _swap(self) -> None:
+        if self._current.busy:
+            return
+        try:
+            fresh = self._factory(self._sink)
+        except Exception:  # keep the old session; the next goal tries again
+            return
+        old, self._current, self._stale = self._current, fresh, False
+        old.close()
+
+
+class Stoppable(Protocol):
+    def stop(self) -> None: ...
+
+
+class Lifecycle:
+    """Orderly shutdown, shared by window close and the tray Quit item.
+
+    Order: stop the run and deny any pending approval (`session.close`, the same path as a
+    window close), remove the tray icon, stop the hotkey thread, then close the windows.
+    """
+
+    def __init__(
+        self,
+        session: SessionLike,
+        tray: Stoppable | None,
+        hotkey: Stoppable,
+        close_windows: Callable[[], None],
+    ) -> None:
+        self._session = session
+        self._tray = tray
+        self._hotkey = hotkey
+        self._close_windows = close_windows
+        self._lock = threading.Lock()
+        self._cleaned = False
+
+    def cleanup(self) -> None:
+        """Everything except the windows. Idempotent."""
+        with self._lock:
+            if self._cleaned:
+                return
+            self._cleaned = True
+        self._session.close()
+        if self._tray is not None:
+            self._tray.stop()
+        self._hotkey.stop()
+
+    def quit(self) -> None:
+        self.cleanup()
+        self._close_windows()
 
 
 class ScriptedSession:
@@ -295,13 +415,27 @@ def run_ui(
     *,
     smoke: float | None = None,
     hotkey_spec: str = DEFAULT_HOTKEY,
+    settings_service: SettingsService | None = None,
 ) -> int:
     """Open the island and block until it closes. `smoke` seconds: scripted session, then exit."""
     import webview  # lazy: the `ui` extra is optional
 
+    from deskpilot.ui.settings_window import SettingsWindow
+    from deskpilot.ui.tray import Tray, TrayActions, Win32Tray
+
     pump = EventPump()
-    session: SessionLike = ScriptedSession(pump.push) if smoke else session_factory(pump.push)
+    holder: SessionHolder | None = None
+    session: SessionLike
+    if smoke:
+        session = ScriptedSession(pump.push)
+    else:
+        session = holder = SessionHolder(session_factory, pump.push)
     shell = WindowShell()
+    settings_window = (
+        SettingsWindow(settings_service, holder.settings_saved if holder else lambda: None)
+        if settings_service is not None
+        else None
+    )
     window = webview.create_window(
         WINDOW_TITLE,
         url=str(UI_DIR / "index.html"),
@@ -313,11 +447,33 @@ def run_ui(
         resizable=False,
         easy_drag=False,
         background_color="#000000",
-        js_api=Bridge(session, pump, shell),
+        js_api=Bridge(
+            session, pump, shell, settings_window.open if settings_window is not None else None
+        ),
     )
     shell.bind(window)
     window.events.closed += pump.detach
     hotkey = win32.HotkeyListener(hotkey_spec, shell.show_chat)
+
+    def close_windows() -> None:
+        if settings_window is not None:
+            settings_window.close()
+        window.destroy()
+
+    def in_thread(action: Callable[[], None]) -> Callable[[], None]:
+        """Run on a worker thread: the tray thread must stay free (and quit joins it)."""
+        return lambda: threading.Thread(target=action, daemon=True).start()
+
+    tray = Tray(
+        TrayActions(
+            toggle=shell.toggle,
+            new_session=lambda: session.handle(protocol.NewSession()),
+            settings=in_thread(settings_window.open) if settings_window else lambda: None,
+            quit=in_thread(lambda: lifecycle.quit()),
+        ),
+        Win32Tray(),
+    )
+    lifecycle = Lifecycle(session, tray, hotkey, close_windows)
 
     def boot() -> None:
         try:
@@ -329,17 +485,21 @@ def run_ui(
                     "окно открывается кликом. Другая комбинация: deskpilot ui --hotkey ctrl+alt+d",
                     flush=True,
                 )
+            tray_ok = tray.start()
+            if not tray_ok:
+                print("Значок в трее недоступен: окно управляется горячей клавишей.", flush=True)
+            if smoke:
+                print(f"[smoke] tray icon added: {tray_ok}", flush=True)
             session.start()
             if isinstance(session, ScriptedSession):
                 _smoke(shell, session, smoke or 0.0, window)
         except Exception:
             print("Не удалось подготовить окно DeskPilot; закрываю его.", flush=True)
-            window.destroy()
+            lifecycle.quit()
 
     try:
         webview.start(boot)
     finally:
-        hotkey.stop()
+        lifecycle.cleanup()
         pump.detach()
-        session.close()
     return 0

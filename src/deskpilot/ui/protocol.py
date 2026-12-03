@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter
 
 GOAL_MAX = 2000
 TEXT_MAX = 4000
@@ -75,8 +75,49 @@ class UiError(_Msg):
     message: str = Field(max_length=500)
 
 
+MODEL_ID_PATTERN = r"^[A-Za-z0-9._:/\-]{1,100}$"
+
+
+class SettingsValues(_Msg):
+    """The editable settings. Python validates them again with the real Settings model.
+
+    Allowed roots, the sandbox and every budget except the command timeout are not here: the
+    UI cannot send them (extra fields are rejected).
+    """
+
+    language: str = Field(max_length=8)
+    model_id: str = Field(pattern=MODEL_ID_PATTERN)
+    strong_model_id: str = Field(pattern=MODEL_ID_PATTERN)
+    approvals_modify: str = Field(max_length=8)
+    approvals_dangerous: str = Field(max_length=8)
+    hotkey: str = Field(min_length=1, max_length=40)
+    command_timeout_s: StrictInt
+
+
+class SettingsState(_Msg):
+    type: Literal["settings_state"] = "settings_state"
+    values: SettingsValues
+    allowed_roots: tuple[str, ...] = Field(max_length=50)  # read-only in v1
+    sandbox_dir: str | None
+    timeout_max_s: int
+    saved: bool = False
+
+
+class SettingsError(_Msg):
+    type: Literal["settings_error"] = "settings_error"
+    message: str = Field(max_length=500)
+
+
 UiEvent = Annotated[
-    Ready | RunStarted | Progress | ApprovalAsk | ApprovalDone | RunOutcome | UiError,
+    Ready
+    | RunStarted
+    | Progress
+    | ApprovalAsk
+    | ApprovalDone
+    | RunOutcome
+    | UiError
+    | SettingsState
+    | SettingsError,
     Field(discriminator="type"),
 ]
 
@@ -106,8 +147,17 @@ class NewSession(_Msg):
     type: Literal["new_session"] = "new_session"
 
 
+class OpenSettings(_Msg):
+    type: Literal["open_settings"] = "open_settings"
+
+
+class SaveSettings(_Msg):
+    type: Literal["save_settings"] = "save_settings"
+    values: SettingsValues
+
+
 UiCommand = Annotated[
-    SubmitGoal | Approve | Deny | Stop | NewSession,
+    SubmitGoal | Approve | Deny | Stop | NewSession | OpenSettings | SaveSettings,
     Field(discriminator="type"),
 ]
 

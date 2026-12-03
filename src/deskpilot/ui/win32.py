@@ -32,7 +32,7 @@ EX_STYLE_NAMES = {
 _HWND_TOPMOST = -1
 _SWP_NOSIZE, _SWP_NOMOVE, _SWP_NOZORDER = 0x1, 0x2, 0x4
 _SWP_NOACTIVATE, _SWP_FRAMECHANGED, _SWP_SHOWWINDOW = 0x10, 0x20, 0x40
-_SW_SHOWNOACTIVATE = 4
+_SW_HIDE, _SW_SHOWNOACTIVATE = 0, 4
 _SPI_GETWORKAREA = 0x30
 _GA_ROOT = 2
 _DWMWA_SYSTEMBACKDROP_TYPE, _DWMSBT_NONE = 38, 1
@@ -172,6 +172,7 @@ def _load() -> _Libs:
             (u.GetDpiForWindow, wintypes.UINT, [h]),
             (u.SystemParametersInfoW, b, [wintypes.UINT, wintypes.UINT, ptr, wintypes.UINT]),
             (u.ShowWindow, b, [h, i]),
+            (u.IsWindowVisible, b, [h]),
             (u.SetForegroundWindow, b, [h]),
             (u.WindowFromPoint, h, [wintypes.POINT]),
             (u.GetAncestor, h, [h, wintypes.UINT]),
@@ -259,6 +260,14 @@ def bring_to_front(hwnd: int) -> None:
     user32.ShowWindow(_hwnd(hwnd), _SW_SHOWNOACTIVATE)
     place_window_topmost(hwnd)
     user32.SetForegroundWindow(_hwnd(hwnd))
+
+
+def is_visible(hwnd: int) -> bool:
+    return bool(_load().user32.IsWindowVisible(_hwnd(hwnd)))
+
+
+def hide_window(hwnd: int) -> None:
+    _load().user32.ShowWindow(_hwnd(hwnd), _SW_HIDE)
 
 
 def place_window_topmost(hwnd: int) -> None:

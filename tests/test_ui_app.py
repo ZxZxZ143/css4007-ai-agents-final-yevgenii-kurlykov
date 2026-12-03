@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from deskpilot.cli import main
-from deskpilot.ui import app, protocol, win32
+from deskpilot.ui import app, protocol, tray, win32
 
 EVIL = 'x"); alert(1); //</script><img src=x onerror=alert(2)>' + chr(0x2028)
 
@@ -275,7 +275,11 @@ def test_ui_launches_the_window_with_a_lazy_agent_session(
     launched: dict[str, Any] = {}
 
     def fake_run_ui(
-        factory: app.SessionFactory, *, smoke: float | None = None, hotkey_spec: str
+        factory: app.SessionFactory,
+        *,
+        smoke: float | None = None,
+        hotkey_spec: str,
+        **_: Any,
     ) -> int:
         launched.update(factory=factory, smoke=smoke, hotkey=hotkey_spec)
         return 0
@@ -311,12 +315,19 @@ def test_hotkey_option_is_passed_and_validated(
     monkeypatch.setattr(app, "webview_available", lambda: True)
     seen: list[str] = []
     monkeypatch.setattr(
-        app, "run_ui", lambda f, *, smoke=None, hotkey_spec: seen.append(hotkey_spec) or 0
+        app, "run_ui", lambda f, *, smoke=None, hotkey_spec, **_: seen.append(hotkey_spec) or 0
     )
     assert main(["ui", "--mock", "--hotkey", "ctrl+alt+d"]) == 0 and seen == ["ctrl+alt+d"]
     out = io.StringIO()
     assert main(["ui", "--mock", "--hotkey", "banana"], stdout=out) == 2
     assert "--hotkey" in out.getvalue() and seen == ["ctrl+alt+d"]
+
+
+class NoTray:
+    def start(self, on_click: Any, on_menu: Any) -> bool:
+        return True
+
+    def stop(self) -> None: ...
 
 
 class FakeEvents:
@@ -355,6 +366,7 @@ def _run_ui_with(monkeypatch: pytest.MonkeyPatch, setup: Any, hotkey_ok: bool) -
     monkeypatch.setitem(sys.modules, "webview", fake)
     monkeypatch.setattr(app.WindowShell, "setup", setup)
     monkeypatch.setattr(win32, "HotkeyListener", Listener)
+    monkeypatch.setattr(tray, "Win32Tray", NoTray)
 
     class Session(FakeSession):
         def close(self, timeout_s: float = 5.0) -> None:
