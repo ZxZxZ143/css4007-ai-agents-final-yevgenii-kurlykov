@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import ctypes
+import html
 import os
 import re
 import subprocess
@@ -27,7 +28,9 @@ POWERSHELL_EXE = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
 
 _CHUNK = 8192
 _JOIN_TIMEOUT_S = 2.0
-_REFUSED_STDERR = "refused: argv[0] must be an absolute path to an existing file"
+_REFUSED_STDERR = (
+    "refused: argv[0] must be an absolute local .exe/.com file and SystemRoot must be set"
+)
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
@@ -52,8 +55,10 @@ ENV_ALLOWLIST = (
     "PROCESSOR_ARCHITECTURE",
 )
 
+_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?")
 _ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+_CONTROL_RE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f​-‏ -‮⁦-⁩﻿]")
+_NATIVE_SUFFIXES = (".exe", ".com")
 
 
 class ExecPlan(BaseModel):
@@ -84,6 +89,10 @@ def _norm(path: str) -> str:
     return os.path.normcase(os.path.realpath(path))
 
 
+def _is_unc(path: str) -> bool:
+    return path.startswith(("\\\\", "//"))
+
+
 def _inside(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip("\\/") + os.sep)
 
@@ -97,11 +106,13 @@ def build_env(
     roots = [_norm(str(r)) for r in forbidden_path_roots]
     kept: list[str] = []
     for entry in lowered.get("path", "").split(os.pathsep):
-        if not entry or not os.path.isdir(entry):
+        if not entry or _is_unc(entry) or not os.path.isabs(entry) or not os.path.isdir(entry):
             continue
-        real = _norm(entry)
-        if not any(_inside(real, root) for root in roots):
-            kept.append(entry)
+        real = os.path.realpath(entry)
+        if _is_unc(real):
+            continue
+        if not any(_inside(os.path.normcase(real), root) for root in roots):
+            kept.append(real)
     env["PATH"] = os.pathsep.join(kept)
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
@@ -109,9 +120,38 @@ def build_env(
 
 
 def sanitize(text: str) -> str:
-    """Strip ANSI CSI sequences and control characters except newline and tab."""
+    """Strip ANSI CSI/OSC sequences, control, bidi and zero-width chars (keeps newline, tab)."""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    return _CONTROL_RE.sub("", _ANSI_RE.sub("", text))
+    return _CONTROL_RE.sub("", _ANSI_RE.sub("", _OSC_RE.sub("", text)))
+
+
+class _Job:
+    """Windows job object: terminating it kills every descendant, even orphaned ones."""
+
+    def __init__(self, proc: subprocess.Popen[bytes]) -> None:
+        self._handle: int | None = None
+        if os.name != "nt":
+            return
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateJobObjectW.restype = ctypes.c_void_p
+        k32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        k32.TerminateJobObject.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        self._k32 = k32
+        handle = k32.CreateJobObjectW(None, None)
+        if handle and k32.AssignProcessToJobObject(handle, int(proc._handle)):  # type: ignore[attr-defined]
+            self._handle = handle
+        elif handle:
+            k32.CloseHandle(handle)
+
+    def terminate(self) -> None:
+        if self._handle:
+            self._k32.TerminateJobObject(self._handle, 1)
+
+    def close(self) -> None:
+        if self._handle:
+            self._k32.CloseHandle(self._handle)
+            self._handle = None
 
 
 def truncate_output(
@@ -143,9 +183,19 @@ def _oem_codepage() -> str:
         return "utf-8"
 
 
+def clixml_to_text(text: str) -> str:
+    """PowerShell wraps stderr in CLIXML under -EncodedCommand; keep only error/warning text."""
+    if not text.startswith("#< CLIXML"):
+        return text
+    parts = re.findall(r'<S S="(?:Error|warning|verbose|debug)">(.*?)</S>', text, re.DOTALL)
+    joined = "".join(parts)
+    joined = re.sub(r"_x([0-9A-Fa-f]{4})_", lambda m: chr(int(m.group(1), 16)), joined)
+    return html.unescape(joined)
+
+
 def decode_output(data: bytes, kind: Literal["native", "cmdlet"]) -> str:
     if kind == "cmdlet":
-        return data.decode("utf-8", errors="replace")
+        return clixml_to_text(data.decode("utf-8", errors="replace"))
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
@@ -194,7 +244,12 @@ class _Reader(threading.Thread):
 
 
 class RealRunner:
-    """Refuses (exit_code None, fixed stderr, nothing executed) invalid native argv[0]."""
+    """Executes a classified plan with hard bounds; the caller validates cwd.
+
+    Invalid native argv[0] (relative, UNC, not .exe/.com, not a file), a missing
+    powershell or a missing SystemRoot gives exit_code None and a fixed stderr;
+    nothing is executed.
+    """
 
     def __init__(self, forbidden_path_roots: Sequence[Path] = ()) -> None:
         self._forbidden_roots = tuple(forbidden_path_roots)
@@ -218,10 +273,18 @@ class RealRunner:
                 return None
             script = FIXED_PREFIX + "\n" + plan.text
             encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-            argv = [POWERSHELL_EXE, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]
+            argv = [
+                POWERSHELL_EXE,
+                "-NoProfile",
+                "-NonInteractive",
+                "-EncodedCommand",
+                encoded,
+            ]
             return argv, POWERSHELL_EXE
         exe = plan.argv[0] if plan.argv else ""
-        if not (os.path.isabs(exe) and os.path.isfile(exe)):
+        if _is_unc(exe) or not os.path.isabs(exe) or not os.path.isfile(exe):
+            return None
+        if not exe.lower().endswith(_NATIVE_SUFFIXES):
             return None
         return list(plan.argv), exe
 
@@ -230,6 +293,9 @@ class RealRunner:
         if built is None:
             return self._refuse(plan)
         argv, resolved = built
+        env = build_env(os.environ, self._forbidden_roots)
+        if "SystemRoot" not in env:
+            return self._refuse(plan)
         timeout = max(1, min(plan.timeout_s, COMMAND_HARD_TIMEOUT_S))
         started = time.monotonic()
         proc = subprocess.Popen(
@@ -239,10 +305,11 @@ class RealRunner:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             cwd=plan.cwd,
-            env=build_env(os.environ, self._forbidden_roots),
+            env=env,
             creationflags=_CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP,
         )
         assert proc.stdout is not None and proc.stderr is not None
+        job = _Job(proc)
         overflow = threading.Event()
         readers = (_Reader(proc.stdout, overflow), _Reader(proc.stderr, overflow))
         for reader in readers:
@@ -253,14 +320,16 @@ class RealRunner:
                 timed_out = True
                 break
             time.sleep(0.02)
-        if proc.poll() is None:
-            kill_tree(proc)
+        job.terminate()
+        kill_tree(proc)
         with contextlib.suppress(subprocess.TimeoutExpired):
             proc.wait(timeout=_JOIN_TIMEOUT_S)
         for reader in readers:
             reader.join(_JOIN_TIMEOUT_S)
-        proc.stdout.close()
-        proc.stderr.close()
+        if not any(reader.is_alive() for reader in readers):
+            proc.stdout.close()
+            proc.stderr.close()
+        job.close()
         out, out_cut = truncate_output(sanitize(decode_output(bytes(readers[0].data), plan.kind)))
         err, err_cut = truncate_output(sanitize(decode_output(bytes(readers[1].data), plan.kind)))
         killed = timed_out or overflow.is_set()

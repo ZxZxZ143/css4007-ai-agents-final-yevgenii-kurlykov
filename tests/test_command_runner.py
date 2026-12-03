@@ -53,7 +53,7 @@ def test_build_env_path_filtering(tmp_path):
     good.mkdir()
     src = {"PATH": os.pathsep.join([str(bad), str(good), str(tmp_path / "missing")]), "X": "1"}
     env = build_env(src, [bad])
-    assert env["PATH"] == str(good)
+    assert env["PATH"] == os.path.realpath(good)
     assert "X" not in env
     assert env["PYTHONUTF8"] == "1"
     assert env["PYTHONIOENCODING"] == "utf-8"
@@ -98,8 +98,83 @@ def test_timeout_kills_grandchild(tmp_path):
     assert res.timed_out and res.exit_code is None
     assert time.monotonic() - start < 15
     pid = int(res.stdout.split()[0])
-    time.sleep(0.3)
-    assert not psutil.pid_exists(pid)
+    assert wait_dead(pid)
+
+
+def wait_dead(pid: int, deadline_s: float = 10.0) -> bool:
+    end = time.monotonic() + deadline_s
+    while time.monotonic() < end:
+        if not psutil.pid_exists(pid):
+            return True
+        time.sleep(0.05)
+    return False
+
+
+@win
+def test_detached_grandchild_holding_pipe_does_not_hang(tmp_path):
+    code = (
+        "import subprocess,sys;"
+        "c=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)'],"
+        "creationflags=0x00000208);"
+        "print('hi',c.pid,flush=True)"
+    )
+    start = time.monotonic()
+    res = RealRunner().run(native(tmp_path, code, timeout=30))
+    assert time.monotonic() - start < 15
+    assert res.stdout.startswith("hi") and res.exit_code == 0
+    assert wait_dead(int(res.stdout.split()[1]))
+
+
+def test_stderr_heavy_writer_no_deadlock(tmp_path):
+    code = "import sys;sys.stderr.write('e'*3000000);sys.stdout.write('ok')"
+    res = RealRunner().run(native(tmp_path, code))
+    assert res.exit_code == 0 and res.stdout == "ok" and res.truncated
+    assert res.stderr.startswith("e")
+
+
+@win
+@pytest.mark.parametrize("name", ["a.bat", "a.cmd", "a.ps1", "a.txt"])
+def test_script_suffix_refused(tmp_path, name):
+    script = tmp_path / name
+    script.write_text("@echo hi", encoding="utf-8")
+    plan = ExecPlan(kind="native", text="x", argv=(str(script),), cwd=tmp_path, timeout_s=5)
+    res = RealRunner().run(plan)
+    assert res.exit_code is None and "refused" in res.stderr
+
+
+def test_unc_and_directory_refused(tmp_path):
+    for exe in ("\\\\host\\share\\a.exe", "//host/share/a.exe", str(tmp_path)):
+        plan = ExecPlan(kind="native", text="x", argv=(exe,), cwd=tmp_path, timeout_s=5)
+        assert RealRunner().run(plan).exit_code is None
+
+
+def test_missing_systemroot_refused(tmp_path, monkeypatch):
+    for key in [k for k in os.environ if k.lower() == "systemroot"]:
+        monkeypatch.delenv(key)
+    res = RealRunner().run(native(tmp_path, "print(1)"))
+    assert res.exit_code is None and "SystemRoot" in res.stderr
+
+
+def test_build_env_drops_relative_and_unc_entries(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "rel").mkdir()
+    ok = tmp_path / "ok"
+    ok.mkdir()
+    path = os.pathsep.join(["rel", "\\\\host\\share", str(ok)])
+    assert build_env({"PATH": path})["PATH"] == os.path.realpath(ok)
+
+
+def test_sanitize_bidi_zero_width_osc():
+    dirty = "a‮b⁦c​d﻿e f\x1b]0;title\x07g\x1b]8;;http://x\x1b\\h"
+    assert sanitize(dirty) == "abcdef" + "gh"
+
+
+@win
+@ps
+def test_cmdlet_error_stream_is_plain_text(tmp_path):
+    res = RealRunner().run(cmdlet(tmp_path, f"Get-Item '{tmp_path / 'missing'}'"))
+    assert res.exit_code != 0
+    assert "CLIXML" not in res.stderr and "missing" in res.stderr
 
 
 def test_native_cyrillic_roundtrip(tmp_path):
