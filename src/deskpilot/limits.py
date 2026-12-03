@@ -60,3 +60,11 @@ HARD_DENY_INSTALL_DIR: Final[bool] = True
 # Risk classes whose handling settings can never relax.
 ALWAYS_DENIED_RISK_CLASSES: Final[frozenset[str]] = frozenset({"forbidden"})
 ALWAYS_APPROVED_RISK_CLASSES: Final[frozenset[str]] = frozenset({"dangerous"})
+
+# Managed browser caps (adapters/browser.py). The text cap matches the adapter output string cap.
+BROWSER_TEXT_MAX_CHARS: Final = 4000
+BROWSER_EXCERPT_CHARS: Final = 1000
+BROWSER_MAX_LINKS: Final = 50
+BROWSER_LINK_TEXT_CHARS: Final = 120
+BROWSER_MAX_NAVIGATIONS: Final = 30
+BROWSER_NAV_TIMEOUT_S: Final = 15
