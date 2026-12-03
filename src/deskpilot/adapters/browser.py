@@ -1,5 +1,9 @@
 """Managed browser adapter: read-only page navigation on a throwaway Chromium profile.
 
+Real-layer guards: every request is URL-validated and its host resolved; popups and new tabs
+are closed and WebSockets are closed. Residual risk: name resolution is checked before the
+request and Chromium resolves again (TOCTOU), so DNS rebinding is reduced, not eliminated.
+
 Tools never submit forms, type, download or touch the user's own browser profile. Every URL
 (the request, each redirect hop, each followed link) goes through the shared http(s) validator.
 Page text, titles and link data are untrusted. `browser.keep_open` hands the current page to
@@ -12,13 +16,16 @@ the user's default browser, which is how a run "leaves the page open".
 from __future__ import annotations
 
 import atexit
+import concurrent.futures
 import contextlib
+import ipaddress
 import re
+import socket
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any, Final, Protocol
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -223,11 +230,57 @@ def _playwright_error(exc: Exception) -> ToolError:
     return ToolError("transient", "page could not be loaded")
 
 
+_RESOLVE_TIMEOUT_S: Final = 3.0
+Resolver = Callable[[str], list[str]]
+
+
+def system_resolver(host: str) -> list[str]:
+    """All addresses of `host` via getaddrinfo, bounded by a short timeout."""
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    try:
+        infos = pool.submit(socket.getaddrinfo, host, None).result(timeout=_RESOLVE_TIMEOUT_S)
+    finally:
+        pool.shutdown(wait=False)
+    return [str(info[4][0]).split("%")[0] for info in infos]
+
+
+def address_denied(address: str, *, allow_loopback: bool) -> bool:
+    """True for loopback (unless allowed), private, link-local, multicast, reserved, unspecified."""
+    ip = ipaddress.ip_address(address)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.is_loopback:
+        return not allow_loopback
+    return (
+        ip.is_private or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified
+    )
+
+
+def host_allowed(host: str, resolve: Resolver, *, allow_loopback: bool) -> bool:
+    """Best effort against names that resolve to internal addresses (DNS rebinding)."""
+    try:
+        addresses = resolve(host)
+        return bool(addresses) and not any(
+            address_denied(a, allow_loopback=allow_loopback) for a in addresses
+        )
+    except (OSError, ValueError, concurrent.futures.TimeoutError):
+        return False
+
+
 class PlaywrightLayer:
     """Chromium through the Playwright sync API: fresh non-persistent context, one page."""
 
-    def __init__(self, *, headless: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        headless: bool = True,
+        allow_loopback: bool = False,
+        resolver: Resolver = system_resolver,
+    ) -> None:
         self._headless = headless
+        self._allow_loopback = allow_loopback
+        self._resolver = resolver
+        self._hosts: dict[str, bool] = {}
         self._pw: Any = None
         self._browser: Any = None
         self._context: Any = None
@@ -253,11 +306,28 @@ class PlaywrightLayer:
                 service_workers="block",
             )
             self._context.route("**/*", self._route)
+            if hasattr(self._context, "route_web_socket"):  # Playwright >= 1.48
+                self._context.route_web_socket("**/*", lambda ws: ws.close())
             self._page = self._context.new_page()
+            self._context.on("page", self._close_extra_page)
         except Exception as exc:
             self.close()
             raise ToolError("unsupported", "browser unavailable: Chromium could not start") from exc
         atexit.register(self.close)
+
+    def _close_extra_page(self, page: Any) -> None:
+        """Popups and new tabs are not allowed: only the managed page stays."""
+        if page is not self._page:
+            with contextlib.suppress(Exception):
+                page.close()
+
+    def _host_ok(self, url: str) -> bool:
+        host = (urlparse(url).hostname or "").lower()
+        if host not in self._hosts:
+            self._hosts[host] = host_allowed(
+                host, self._resolver, allow_loopback=self._allow_loopback
+            )
+        return self._hosts[host]
 
     def _route(self, route: Any) -> None:
         url = route.request.url
@@ -269,6 +339,9 @@ class PlaywrightLayer:
                 raise ToolError("internal", "no URL check")
             self._check(url)
         except ToolError:
+            route.abort()
+            return
+        if not self._host_ok(url):
             route.abort()
             return
         route.continue_()
@@ -400,12 +473,16 @@ class BrowserTools:
         self._real = real
         self._opener = opener
         self._navigations = 0
+        self._links: tuple[Link, ...] | None = None  # snapshot of the last page or links() call
 
     def _layer(self, ctx: ToolContext) -> BrowserLayer:
         if ctx.mode == "mock":
             return self._mock
         if self._real is None:
-            self._real = PlaywrightLayer(headless=ctx.settings.browser_headless)
+            self._real = PlaywrightLayer(
+                headless=ctx.settings.browser_headless,
+                allow_loopback=ctx.settings.browser_allow_loopback,
+            )
         return self._real
 
     @staticmethod
@@ -418,8 +495,8 @@ class BrowserTools:
             raise ToolError("permission", "navigation limit for this run reached")
         self._navigations += 1
 
-    @staticmethod
-    def _summary(page: Page) -> NavigateResult:
+    def _summary(self, page: Page) -> NavigateResult:
+        self._links = page.links
         text, cut = _cut(page.text, BROWSER_EXCERPT_CHARS)
         return NavigateResult(
             url=page.url, title=page.title, status=page.status, text=text, truncated=cut
@@ -442,24 +519,27 @@ class BrowserTools:
 
     def links(self, _args: NoArgs, ctx: ToolContext) -> LinksResult:
         page = self._page(ctx)
+        self._links = page.links
         shown = page.links[:BROWSER_MAX_LINKS]
         items = [LinkItem(index=i, text=lk.text, href=lk.href) for i, lk in enumerate(shown)]
         return LinksResult(url=page.url, links=items, truncated=len(page.links) > len(shown))
 
     def follow(self, args: FollowArgs, ctx: ToolContext) -> NavigateResult:
-        """Follow link `index` of the current page's `browser.links` list; never a free URL."""
-        page = self._page(ctx)
-        if args.index >= min(len(page.links), BROWSER_MAX_LINKS):
+        """Follow a link from the last captured link list by index; never a free URL."""
+        if self._links is None:
+            raise ToolError("invalid_args", "call browser.links first")
+        if args.index >= min(len(self._links), BROWSER_MAX_LINKS):
             raise ToolError("invalid_args", "link index out of range")
         self._count_navigation()
-        return self._summary(self._layer(ctx).goto(page.links[args.index].href, self._check(ctx)))
+        href = self._links[args.index].href
+        return self._summary(self._layer(ctx).goto(href, self._check(ctx)))
 
     def back(self, _args: NoArgs, ctx: ToolContext) -> NavigateResult:
         self._count_navigation()
         return self._summary(self._layer(ctx).back(self._check(ctx)))
 
     def keep_open(self, _args: NoArgs, ctx: ToolContext) -> KeepOpenResult:
-        url = self._check(ctx)(self._page(ctx).url)
+        url = checked_http_url(self._page(ctx).url)  # loopback pages are never handed out
         if ctx.mode != "mock":
             self._opener(url)
         return KeepOpenResult(url=url)
@@ -500,7 +580,7 @@ def register_browser_tools(
     mock_layer: BrowserLayer | None = None,
     real_layer: BrowserLayer | None = None,
     opener: Callable[[str], None] = open_in_default_browser,
-) -> None:
+) -> BrowserTools:
     """Register the browser tools. Layers and the default-browser opener can be injected."""
     default_site = {
         "https://example.com/": (
@@ -523,7 +603,7 @@ def register_browser_tools(
             NavigateResult,
             tools.navigate,
             _verify_loaded,
-            frozenset({"title", "text"}),
+            frozenset({"url", "title", "text"}),
         ),
         (
             TOOL_READ_TEXT,
@@ -533,7 +613,7 @@ def register_browser_tools(
             TextResult,
             tools.read_text,
             None,
-            frozenset({"text"}),
+            frozenset({"url", "text"}),
         ),
         (
             TOOL_LINKS,
@@ -543,7 +623,7 @@ def register_browser_tools(
             LinksResult,
             tools.links,
             None,
-            frozenset({"links"}),
+            frozenset({"url", "links"}),
         ),
         (
             TOOL_FOLLOW,
@@ -553,7 +633,7 @@ def register_browser_tools(
             NavigateResult,
             tools.follow,
             _verify_loaded,
-            frozenset({"title", "text"}),
+            frozenset({"url", "title", "text"}),
         ),
         (
             TOOL_BACK,
@@ -562,7 +642,7 @@ def register_browser_tools(
             NavigateResult,
             tools.back,
             _verify_loaded,
-            frozenset({"title", "text"}),
+            frozenset({"url", "title", "text"}),
         ),
         (
             TOOL_KEEP_OPEN,
@@ -571,7 +651,7 @@ def register_browser_tools(
             KeepOpenResult,
             tools.keep_open,
             _verify_keep_open,
-            frozenset(),
+            frozenset({"url"}),
         ),
     )
     for name, description, args_model, result_model, run, check, untrusted in rows:
@@ -588,3 +668,4 @@ def register_browser_tools(
                 untrusted_fields=untrusted,
             )
         )
+    return tools

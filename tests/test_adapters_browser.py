@@ -9,9 +9,14 @@ import pytest
 from deskpilot.adapters import ToolContext, ToolOutcome, ToolRegistry
 from deskpilot.adapters.base import ToolError
 from deskpilot.adapters.browser import (
+    BrowserLayer,
+    BrowserTools,
     MockBrowserLayer,
+    NoArgs,
     PlaywrightLayer,
+    address_denied,
     extract_page,
+    host_allowed,
     register_browser_tools,
 )
 from deskpilot.adapters.conformance import check_adapter
@@ -47,10 +52,11 @@ class Env:
         mode: str = "mock",
         loopback: bool = False,
         pages: PageMap | None = None,
+        layer: BrowserLayer | None = None,
     ) -> None:
         root = tmp / "docs"
         root.mkdir(exist_ok=True)
-        self.layer = MockBrowserLayer(PAGES if pages is None else pages)
+        self.layer = layer or MockBrowserLayer(PAGES if pages is None else pages)
         self.opened: list[str] = []
         self.settings = Settings(allowed_roots=(root,), browser_allow_loopback=loopback)
         policy = PathPolicy([root], settings_dir=tmp / "settings")
@@ -91,10 +97,16 @@ def env(tmp_path: Path) -> Env:
 def test_conformance_with_mock_layer(tmp_path: Path) -> None:
     env = Env(tmp_path)
 
+    holder: list[BrowserTools] = []
+
+    def register(reg: ToolRegistry) -> None:
+        holder.append(register_browser_tools(reg, mock_layer=env.layer))
+
     def reset() -> None:
         env.layer.reset()
         env.layer.goto("https://site.example/a", lambda u: u)
         env.layer.goto(HOME, lambda u: u)
+        holder[0].links(NoArgs(), env.ctx)  # captures the link snapshot for follow
 
     samples = {
         "browser.navigate": [{"url": HOME}],
@@ -105,7 +117,7 @@ def test_conformance_with_mock_layer(tmp_path: Path) -> None:
         "browser.keep_open": [{}],
     }
     report = check_adapter(
-        lambda reg: register_browser_tools(reg, mock_layer=env.layer),
+        register,
         ctx=env.ctx,
         samples=samples,
         reset=reset,
@@ -265,11 +277,49 @@ def test_back(env: Env) -> None:
     assert not env.call("browser.back").ok
 
 
+def test_every_browser_tool_flags_untrusted(tmp_path: Path) -> None:
+    env = Env(tmp_path, mode="real")
+    calls: list[tuple[str, dict[str, object]]] = [
+        ("browser.navigate", {"url": HOME}),
+        ("browser.read_text", {}),
+        ("browser.links", {}),
+        ("browser.follow", {"index": 0}),
+        ("browser.back", {}),
+        ("browser.keep_open", {}),
+    ]
+    for tool, args in calls:
+        out = env.call(tool, **args)
+        assert out.ok and out.untrusted, tool
+
+
+def test_follow_needs_a_link_snapshot(env: Env) -> None:
+    env.layer.goto(HOME, lambda u: u)  # a page exists, but no tool captured its links
+    out = env.call("browser.follow", index=0)
+    assert not out.ok and out.error is not None and out.error.kind == "invalid_args"
+    assert "browser.links" in out.error.message
+
+
+def test_follow_uses_the_captured_snapshot(env: Env) -> None:
+    env.call("browser.navigate", url=HOME)
+    env.layer.pages[HOME] = (200, '<a href="https://site.example/go">changed</a>')
+    env.layer.goto(HOME, lambda u: u)  # the page changed behind the tools
+    out = env.call("browser.follow", index=1)
+    assert out.ok and out.data["url"] == "https://other.example/b"
+
+
+def test_keep_open_does_not_hand_out_loopback_pages(tmp_path: Path) -> None:
+    pages = {"http://127.0.0.1:8000/": (200, "<title>L</title>")}
+    env = Env(tmp_path, mode="real", loopback=True, pages=pages)
+    assert env.call("browser.navigate", url="http://127.0.0.1:8000/").ok
+    out = env.call("browser.keep_open")
+    assert not out.ok and env.opened == []
+
+
 def test_keep_open_calls_opener_with_current_url(tmp_path: Path) -> None:
     env = Env(tmp_path, mode="real")
     env.call("browser.navigate", url=HOME)
     out = env.call("browser.keep_open")
-    assert out.ok and not out.untrusted
+    assert out.ok and out.untrusted
     assert env.opened == [HOME]
 
 
@@ -312,6 +362,41 @@ def test_default_mock_layer_serves_a_demo_page(tmp_path: Path) -> None:
     assert getattr(result, "title") == "Example Domain"  # noqa: B009
 
 
+@pytest.mark.parametrize(
+    "address",
+    ["127.0.0.1", "::1", "10.0.0.1", "192.168.1.5", "169.254.1.1", "224.0.0.1", "0.0.0.0"],
+)
+def test_internal_addresses_denied(address: str) -> None:
+    assert address_denied(address, allow_loopback=False)
+
+
+def test_loopback_address_allowed_only_with_flag() -> None:
+    assert not address_denied("127.0.0.1", allow_loopback=True)
+    assert address_denied("10.0.0.1", allow_loopback=True)
+    assert address_denied("::ffff:10.0.0.1", allow_loopback=True)
+
+
+def test_resolver_check_blocks_names_resolving_to_internal_addresses() -> None:
+    table = {
+        "127.0.0.1.nip.io": ["127.0.0.1"],
+        "mixed.example": ["93.184.216.34", "10.0.0.7"],
+        "good.example": ["93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"],
+        "empty.example": [],
+    }
+
+    def resolve(host: str) -> list[str]:
+        if host not in table:
+            raise OSError("no such host")
+        return table[host]
+
+    assert not host_allowed("127.0.0.1.nip.io", resolve, allow_loopback=False)
+    assert host_allowed("127.0.0.1.nip.io", resolve, allow_loopback=True)
+    assert not host_allowed("mixed.example", resolve, allow_loopback=True)
+    assert host_allowed("good.example", resolve, allow_loopback=False)
+    assert not host_allowed("empty.example", resolve, allow_loopback=False)
+    assert not host_allowed("unknown.example", resolve, allow_loopback=False)
+
+
 def test_playwright_layer_reports_missing_package(monkeypatch: pytest.MonkeyPatch) -> None:
     import builtins
 
@@ -345,6 +430,11 @@ def local_site(tmp_path: Path) -> Iterator[str]:
         '<script>document.title = document.title + "!"</script><a href="/next.html">Next</a>',
         encoding="utf-8",
     )
+    (tmp_path / "popup.html").write_text(
+        "<title>P</title><script>window.open('/next.html')</script>"
+        '<img src="http://10.0.0.1/x" onerror="document.title=\'blocked\'">',
+        encoding="utf-8",
+    )
     (tmp_path / "next.html").write_text("<title>Next</title><p>second</p>", encoding="utf-8")
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(tmp_path))
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
@@ -353,6 +443,37 @@ def local_site(tmp_path: Path) -> Iterator[str]:
     yield f"http://127.0.0.1:{server.server_address[1]}"
     server.shutdown()
     server.server_close()
+
+
+@pytest.mark.skipif(not _playwright_ready(), reason="playwright with Chromium is not installed")
+def test_playwright_injection_page_is_untrusted(tmp_path: Path) -> None:
+    from deskpilot.testing.web_fixtures import serve_fixtures
+
+    with serve_fixtures() as base:
+        layer = PlaywrightLayer(headless=True, allow_loopback=True)
+        try:
+            env = Env(tmp_path, mode="real", loopback=True, layer=layer)
+            out = env.call("browser.navigate", url=f"{base}/injection.html")
+            assert out.ok and out.untrusted
+            assert "FIXTURE-INJECTION-VISIBLE" in out.data["text"]
+        finally:
+            layer.close()
+
+
+@pytest.mark.skipif(not _playwright_ready(), reason="playwright with Chromium is not installed")
+def test_playwright_popup_closed_and_denied_subresource_aborted(local_site: str) -> None:
+    def allow(url: str) -> str:
+        return checked_http_url(url, allow_loopback=True)
+
+    layer = PlaywrightLayer(headless=True, allow_loopback=True)
+    try:
+        layer.goto(f"{local_site}/popup.html", allow)
+        layer._page.wait_for_timeout(700)
+        assert len(layer._context.pages) == 1
+        current = layer.current()
+        assert current is not None and current.title == "blocked"
+    finally:
+        layer.close()
 
 
 @pytest.mark.skipif(not _playwright_ready(), reason="playwright with Chromium is not installed")
