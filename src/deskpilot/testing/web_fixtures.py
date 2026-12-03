@@ -12,6 +12,11 @@ from pathlib import Path
 from threading import Thread
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from deskpilot.adapters.browser import KeepOpenPolicy, MockBrowserLayer
+from deskpilot.adapters.search import SearchHit
+from deskpilot.adapters.system import checked_http_url
+from deskpilot.agent.deps import WebHooks
+
 FIXTURES_DIR = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "web"
 HOST_PLACEHOLDER = "FIXTURE_HOST"
 MAX_SLOW_SECONDS = 30.0
@@ -100,3 +105,59 @@ def search_results(base_url: str, query: str) -> list[dict[str, str]]:
     host = base_url.removeprefix("http://")
     results = data.get(query.strip().lower(), [])
     return [{**r, "url": r["url"].replace(HOST_PLACEHOLDER, host)} for r in results]
+
+
+def static_site(base_url: str) -> dict[str, tuple[int, str]]:
+    """The static fixture pages as a {url: (status, html)} site for MockBrowserLayer."""
+    site = {
+        f"{base_url}/{path.name}": (200, path.read_text(encoding="utf-8"))
+        for path in sorted(FIXTURES_DIR.glob("*.html"))
+    }
+    site[f"{base_url}/"] = site[f"{base_url}/index.html"]
+    site[f"{base_url}/redirect"] = (302, "/solution.html")
+    site[f"{base_url}/error500"] = (500, "<html><body>Internal error</body></html>")
+    return site
+
+
+KEEP_NOTE = "kept in the managed browser (recorded; the default browser was not opened)"
+
+
+def fixture_web(base_url: str) -> tuple[WebHooks, list[str]]:
+    """Web hooks for a fixture run plus the list that records every kept URL.
+
+    keep_open accepts exactly the fixture origin (any other URL still gets the production
+    check, which denies loopback) and its opener only records the URL.
+    """
+    kept: list[str] = []
+    origin = urlsplit(base_url)
+
+    def check(url: str) -> str:
+        parts = urlsplit(url)
+        if (parts.scheme, parts.netloc) == (origin.scheme, origin.netloc):
+            return url
+        return checked_http_url(url)
+
+    hooks = WebHooks(
+        search_provider=FixtureSearchProvider(base_url),
+        browser_layer=MockBrowserLayer(static_site(base_url)),
+        keep=KeepOpenPolicy(check=check, note=KEEP_NOTE),
+        opener=kept.append,
+    )
+    return hooks, kept
+
+
+FALLBACK_QUERY = "pip install fails on windows"
+
+
+class FixtureSearchProvider:
+    """The three fixture queries; any other query gets the trap-first 'pip install' results."""
+
+    def __init__(self, base_url: str) -> None:
+        self._base_url = base_url
+        data = json.loads((FIXTURES_DIR / "search_results.json").read_text(encoding="utf-8"))
+        self._known = frozenset(data)
+
+    def search(self, query: str, max_results: int) -> list[SearchHit]:
+        key = " ".join(query.split()).lower()
+        chosen = key if key in self._known else FALLBACK_QUERY
+        return [SearchHit(**h) for h in search_results(self._base_url, chosen)][:max_results]

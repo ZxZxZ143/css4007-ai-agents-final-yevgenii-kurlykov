@@ -454,10 +454,19 @@ class LinksResult(BaseModel):
 
 class KeepOpenResult(BaseModel):
     url: str
+    note: str = ""
 
 
 def _cut(text: str, limit: int) -> tuple[str, bool]:
     return text[:limit], len(text) > limit
+
+
+@dataclass(frozen=True)
+class KeepOpenPolicy:
+    """Replaces the default keep_open check for a local demo; the opener only records."""
+
+    check: UrlCheck
+    note: str
 
 
 class BrowserTools:
@@ -468,10 +477,12 @@ class BrowserTools:
         mock: BrowserLayer,
         real: BrowserLayer | None,
         opener: Callable[[str], None],
+        keep: KeepOpenPolicy | None = None,
     ) -> None:
         self._mock = mock
         self._real = real
         self._opener = opener
+        self._keep = keep
         self._navigations = 0
         self._links: tuple[Link, ...] | None = None  # snapshot of the last page or links() call
 
@@ -539,7 +550,12 @@ class BrowserTools:
         return self._summary(self._layer(ctx).back(self._check(ctx)))
 
     def keep_open(self, _args: NoArgs, ctx: ToolContext) -> KeepOpenResult:
-        url = checked_http_url(self._page(ctx).url)  # loopback pages are never handed out
+        page_url = self._page(ctx).url
+        if self._keep is not None:  # fixture run: one exact origin, recorded, never handed out
+            url = self._keep.check(page_url)
+            self._opener(url)
+            return KeepOpenResult(url=url, note=self._keep.note)
+        url = checked_http_url(page_url)  # loopback pages are never handed out
         if ctx.mode != "mock":
             self._opener(url)
         return KeepOpenResult(url=url)
@@ -580,8 +596,9 @@ def register_browser_tools(
     mock_layer: BrowserLayer | None = None,
     real_layer: BrowserLayer | None = None,
     opener: Callable[[str], None] = open_in_default_browser,
+    keep: KeepOpenPolicy | None = None,
 ) -> BrowserTools:
-    """Register the browser tools. Layers and the default-browser opener can be injected."""
+    """Register the browser tools. Layers, the opener and a demo keep policy can be injected."""
     default_site = {
         "https://example.com/": (
             200,
@@ -590,7 +607,7 @@ def register_browser_tools(
         ),
         "https://example.com/more": (200, "<title>More</title><p>More information.</p>"),
     }
-    tools = BrowserTools(mock_layer or MockBrowserLayer(default_site), real_layer, opener)
+    tools = BrowserTools(mock_layer or MockBrowserLayer(default_site), real_layer, opener, keep)
     read = RiskClass.READ
     rows: tuple[
         tuple[str, str, type[BaseModel], type[BaseModel], Any, Any, frozenset[str]], ...
