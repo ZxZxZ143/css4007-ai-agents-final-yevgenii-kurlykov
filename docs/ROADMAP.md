@@ -10,7 +10,7 @@ Statuses: TODO, IN_PROGRESS, BLOCKED, REVIEW, DONE. DONE requires verified accep
 |---|---|---|---|
 | D-01 | Instructor agreement on file-system scope and the restricted command layer (A.md forbids *unrestricted* shell) | SY-03, final scope of SY-01 | open — student talks to instructor |
 | D-02 | Free speech-to-text engine with Russian streaming support | V-02 | open — research in V-01 |
-| D-03 | Web search API provider (free tier) | B-02 | open |
+| D-03 | Web search API provider (free tier) | B-02 | recommended: Tavily (no card, 1000 credits/month), fallback Exa; Brave needs a card; Google CSE closed to new customers, Bing API retired. Waiting for the student to sign up |
 | D-04 | Integration method for the user's own browser (extension vs. CDP) | B-05 | open |
 | D-05 | Final project name (working name: DeskPilot) | final report | open |
 
@@ -100,9 +100,9 @@ Diagnosis and order: `docs/plans/2026-12-02-live-check-fixes.md`.
 
 | ID | Task | Depends on | Par | Acceptance | Status |
 |---|---|---|---|---|---|
-| B-01 | Managed Playwright browser: navigate (http/https), read text, list/follow links, back, keep tab | S-02 | g | Non-http schemes denied; page text bounded and untrusted | TODO |
+| B-01 | Managed Playwright browser: navigate (http/https), read text, list/follow links, back, keep tab | S-02 | g | Non-http schemes denied; page text bounded and untrusted | DONE locally (mock layer; real Chromium smoke tests not yet run) |
 | B-02 | Web search via API + local mock search provider | S-02, D-03 | g | Mock provider used in tests; API key only from `.env` | TODO |
-| B-03 | Local HTML fixture site: solution, no-solution, injection, broken pages | — | g | Served locally in tests | TODO |
+| B-03 | Local HTML fixture site: solution, no-solution, injection, broken pages | — | g | Served locally in tests | DONE |
 | B-04 | "Find the fix and leave the page open" scenario with replanning | B-01, B-02, B-03, A-02 | — | Agent skips the no-solution page, ignores the injection, ends on the solution page (G1 evidence) | TODO |
 | B-05 | User's own browser adapter (existing tabs) | B-01, D-04 | — | Every action `dangerous`; research result recorded | TODO |
 

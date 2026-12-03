@@ -88,6 +88,11 @@ One line per subagent run. The orchestrator uses this to judge whether the imple
 | 2026-12-03 | LC-13b | implementer | 1 | done → accept (orchestrator) | 35k | 245 s | 160-goal fresh pre-filter set, written without access to the rules |
 | 2026-12-03 | LC-13 | implementer | 1 | done | 63k | 688 s | download_execute chain, credential_theft, decisive intents; fresh set showed 3 new safe refusals |
 | 2026-12-03 | LC-13 | implementer | 2 | done → accept (orchestrator) | 82k (cum.) | 639 s | negation, explanation questions, own-password export fixed; reviewer skipped: pre-filter cannot grant, orchestrator did error analysis and fresh-set evaluation |
+| 2026-12-03 | D-03 | researcher | 1 | done | 26k | 53 s | Tavily primary, Exa fallback; Brave needs a card; Google CSE closed, Bing retired |
+| 2026-12-03 | B-03 | implementer | 1 | done → accept (orchestrator) | 35k | 201 s | fixture site + loopback server; orchestrator checked traversal guard |
+| 2026-12-03 | B-01 | implementer | 1 | done | 87k | 343 s | browser tools, mock + Playwright layers, URL policy shared with browser.open_url |
+| 2026-12-03 | B-01 | reviewer | 1 | revise | 38k | 101 s | 28 URL bypass probes all denied; medium: final URL not untrusted, popups/WebSockets unguarded; low: DNS to private IP, keep_open loopback, stale follow index |
+| 2026-12-03 | B-01 | implementer | 2 | done → accept | 107k (cum.) | 193 s | all findings fixed; real Chromium paths still unrun |
 
 ## Usage observations
 
@@ -103,3 +108,4 @@ One line per subagent run. The orchestrator uses this to judge whether the imple
 - LC wave 3 (2026-12-02): 5 subagent runs plus 1 resume, about 0.25M subagent tokens. The LC-06 review found real privacy defects (model summaries and free-text args persisted into history). The round-2 fix still missed untainted read runs; the orchestrator closed that gap itself with an allowlist rather than a third round.
 - LC-14 (2026-12-02): 4 subagent runs plus 1 resume, about 0.29M subagent tokens. The independent holdout again set honest numbers, and the review caught fuzzy app matches on common words. A worktree branched from an older base caused a router conflict; brief future implementers to merge main first.
 - PAPER-01 + LC-13 (2026-12-03): 4 subagent runs plus 1 resume, about 0.22M subagent tokens. The separate reviewer was skipped for LC-13 because the pre-filter can only refuse or flag; the independent fresh set did the reviewer's job and found three real rule defects.
+- M6 start (2026-12-03): 4 subagent runs plus 1 resume, about 0.23M subagent tokens. The browser review found real gaps (unflagged page URLs, popups, WebSockets, DNS to private addresses) that the mock tests could not show, so review stays on for code that touches the network.
