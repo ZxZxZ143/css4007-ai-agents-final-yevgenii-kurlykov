@@ -17,6 +17,7 @@ class AstNode(BaseModel):
     value: str | None = None  # constant value
     op: str | None = None  # invocation operator, token kind
     string_type: str | None = None  # BareWord / SingleQuoted / DoubleQuoted / ...
+    splat: bool = False  # variable used as @name
 
 
 class ParseResult(BaseModel):

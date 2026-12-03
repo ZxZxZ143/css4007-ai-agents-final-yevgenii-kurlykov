@@ -1,6 +1,7 @@
 import base64
 import json
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -203,7 +204,49 @@ def test_cache_is_bounded_lru(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(calls) == 4
 
 
-@pytest.mark.skipif(not Path(POWERSHELL_EXE).exists(), reason="Windows PowerShell 5.1 missing")
-@pytest.mark.parametrize("text", ["iex", "& $x", "pip --version"])
+def test_splat_flag_recorded() -> None:
+    for text in ("Get-Process @a", "Get-ChildItem @p"):
+        var = next(n for n in GOLDEN[text].nodes if n.type == "VariableExpressionAst")
+        assert var.splat is True
+    plain = next(n for n in GOLDEN["& $x"].nodes if n.type == "VariableExpressionAst")
+    assert plain.splat is False
+
+
+def test_concurrent_parses_only_raise_parse_failed(monkeypatch: pytest.MonkeyPatch) -> None:
+    parser = PowerShellParser(cache_size=4)
+    _fake_run(monkeypatch, out=b'{"errors":[],"nodes":[]}')
+    errors: list[BaseException] = []
+
+    def work(k: int) -> None:
+        for i in range(50):
+            try:
+                parser.parse(f"cmd{(i + k) % 9}" if i % 7 else "a\nb")
+            except ParseFailed:
+                pass
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+    threads = [threading.Thread(target=work, args=(k,)) for k in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert len(parser._cache) <= 4
+
+
+LIVE = pytest.mark.skipif(not Path(POWERSHELL_EXE).exists(), reason="powershell.exe 5.1 missing")
+
+
+@LIVE
+@pytest.mark.parametrize("text", list(GOLDEN))
 def test_live_parse_matches_golden(text: str) -> None:
     assert PowerShellParser().parse(text) == GOLDEN[text]
+
+
+@LIVE
+def test_live_non_ascii_round_trip() -> None:
+    text = "Get-ChildItem .\\папка"
+    result = PowerShellParser().parse(text)
+    assert result == GOLDEN[text]
+    assert any(n.value == ".\\папка" for n in result.nodes)

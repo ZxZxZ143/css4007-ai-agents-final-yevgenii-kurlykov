@@ -63,7 +63,11 @@ TEXTS = [
     "$(iex 1)",
     "Get-ChildItem; Get-Process",
     "Get-Process > C:\\x.txt",
+    # one-line pseudo here-string; real here-strings need newlines and fail the input gate
     "@'x'@",
+    "Get-Process @a",
+    "Get-ChildItem @p",
+    "Get-ChildItem .\\папка",
     "Get-Process && Get-Date",
     "Get-ChildItem -Path C:\\x -Filter *.txt }}} (",
     # positives

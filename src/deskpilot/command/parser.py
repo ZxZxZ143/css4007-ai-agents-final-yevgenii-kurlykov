@@ -2,7 +2,10 @@
 
 import base64
 import json
+import os
 import subprocess
+import tempfile
+import threading
 import unicodedata
 from collections import OrderedDict
 from collections.abc import Mapping
@@ -19,6 +22,9 @@ from deskpilot.command.ceilings import (
 
 STDOUT_CAP = 256 * 1024
 CACHE_SIZE = 64
+# The stdout cap is checked after the run: the fixed script emits a few KB for at most
+# COMMAND_MAX_CHARS characters, and the 5 s timeout bounds what a misbehaving child can buffer.
+_ENV_KEYS = ("SystemRoot", "SystemDrive", "windir", "TEMP", "TMP", "PATHEXT")
 
 # Fixed script: reads base64(UTF-8) text from stdin and only calls ParseInput.
 PARSER_SCRIPT = r"""
@@ -46,7 +52,7 @@ $nodes = for ($i = 0; $i -lt $all.Count; $i++) {
   elseif ($n -is [System.Management.Automation.Language.ConstantExpressionAst]) {
     $o.value = [string]$n.Value }
   if ($n -is [System.Management.Automation.Language.VariableExpressionAst]) {
-    $o.name = $n.VariablePath.UserPath }
+    $o.name = $n.VariablePath.UserPath; $o.splat = [bool]$n.Splatted }
   [pscustomobject]$o
 }
 $res = [ordered]@{ errors = @($errs | ForEach-Object { $_.ErrorId }); nodes = @($nodes) }
@@ -81,17 +87,21 @@ class PowerShellParser:
     def __init__(self, cache_size: int = CACHE_SIZE) -> None:
         self._cache: OrderedDict[str, ParseResult] = OrderedDict()
         self._cache_size = cache_size
+        self._lock = threading.Lock()
 
     def parse(self, text: str) -> ParseResult:
         check_input(text)
-        cached = self._cache.get(text)
-        if cached is not None:
-            self._cache.move_to_end(text)
-            return cached
+        with self._lock:
+            cached = self._cache.get(text)
+            if cached is not None:
+                self._cache.move_to_end(text)
+                return cached
         result = self._run(text)
-        self._cache[text] = result
-        if len(self._cache) > self._cache_size:
-            self._cache.popitem(last=False)
+        with self._lock:
+            self._cache[text] = result
+            self._cache.move_to_end(text)
+            while len(self._cache) > self._cache_size:
+                self._cache.popitem(last=False)
         return result
 
     def _run(self, text: str) -> ParseResult:
@@ -111,6 +121,8 @@ class PowerShellParser:
                 timeout=COMMAND_PARSE_TIMEOUT_S,
                 shell=False,
                 check=False,
+                cwd=tempfile.gettempdir(),
+                env={k: os.environ[k] for k in _ENV_KEYS if k in os.environ},
             )
         except subprocess.TimeoutExpired as exc:
             raise ParseFailed("parse_timeout") from exc
