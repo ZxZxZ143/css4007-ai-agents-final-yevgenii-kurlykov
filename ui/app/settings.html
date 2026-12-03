@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:">
+<title>DeskPilot Settings</title>
+<link rel="stylesheet" href="settings.css">
+</head>
+<body>
+<h1>Настройки DeskPilot</h1>
+<form id="form" autocomplete="off">
+  <label>Язык
+    <select id="language"><option value="ru">ru</option><option value="en">en</option></select>
+  </label>
+  <label>Модель
+    <input id="model_id" maxlength="100" spellcheck="false">
+  </label>
+  <label>Сильная модель
+    <input id="strong_model_id" maxlength="100" spellcheck="false">
+  </label>
+  <label>Подтверждение изменений (modify)
+    <select id="approvals_modify"><option value="text">text</option><option value="voice">voice</option><option value="none">none</option></select>
+  </label>
+  <label>Подтверждение опасных действий (dangerous)
+    <select id="approvals_dangerous"><option value="text">text</option><option value="voice">voice</option></select>
+  </label>
+  <label>Горячая клавиша (после перезапуска)
+    <input id="hotkey" maxlength="40" spellcheck="false">
+  </label>
+  <label>Таймаут команды, с <span id="timeout-max"></span>
+    <input id="command_timeout_s" inputmode="numeric" maxlength="4">
+  </label>
+  <div class="ro">
+    <div class="cap">Разрешённые папки (только чтение)</div>
+    <ul id="roots"></ul>
+    <div class="cap">Песочница (только чтение)</div>
+    <div id="sandbox"></div>
+  </div>
+  <div id="status" role="status"></div>
+  <div class="row"><button type="submit" id="save">Сохранить</button></div>
+  <p class="hint">Изменения применяются к следующему запросу, не к выполняющемуся.</p>
+</form>
+<script src="settings.js"></script>
+</body>
+</html>

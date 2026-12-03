@@ -1,0 +1,17 @@
+:root { color-scheme: dark; --bg: #101114; --fg: #e8eaed; --muted: #9aa0a6; --line: #2b2e34; --ok: #6fd08c; --err: #ff7b72; --accent: #7aa2ff; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 20px 24px; background: var(--bg); color: var(--fg); font: 14px "Segoe UI", Roboto, sans-serif; }
+h1 { font-size: 18px; font-weight: 600; margin: 0 0 16px; }
+label { display: block; margin-bottom: 12px; color: var(--muted); font-size: 12px; }
+input, select { display: block; width: 100%; margin-top: 4px; padding: 8px 10px; background: #1a1c20; color: var(--fg); border: 1px solid var(--line); border-radius: 8px; font: inherit; }
+input:focus, select:focus { outline: 1px solid var(--accent); }
+.ro { margin: 6px 0 12px; padding: 10px 12px; border: 1px dashed var(--line); border-radius: 8px; font-size: 12px; color: var(--muted); }
+.ro .cap { margin: 4px 0; text-transform: uppercase; letter-spacing: .04em; font-size: 11px; }
+.ro ul { margin: 0 0 8px; padding-left: 18px; word-break: break-all; }
+#sandbox { word-break: break-all; }
+#status { min-height: 20px; font-size: 13px; }
+#status.ok { color: var(--ok); }
+#status.err { color: var(--err); white-space: pre-wrap; }
+.row { display: flex; justify-content: flex-end; margin-top: 8px; }
+button { padding: 8px 18px; background: var(--accent); color: #0b0d12; border: 0; border-radius: 8px; font: inherit; font-weight: 600; cursor: pointer; }
+.hint { margin: 10px 0 0; color: var(--muted); font-size: 12px; }

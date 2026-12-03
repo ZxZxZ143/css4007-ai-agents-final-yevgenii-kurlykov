@@ -239,13 +239,16 @@ def _run_with(
 def _ui(args: argparse.Namespace, chat_factory: ChatFactory | None, stdout: TextIO) -> int:
     from deskpilot.ui import (
         app,
+        settings_window,
         win32,
     )  # light: pywebview itself is imported only when the window opens
 
     if not app.webview_available():
         print(UI_HINT, file=stdout)
         return EXIT_USAGE
-    hotkey = args.hotkey or app.DEFAULT_HOTKEY
+    settings_path = args.settings or default_settings_path()
+    saved_hotkey = settings_window.load_hotkey(settings_window.prefs_path(settings_path))
+    hotkey = args.hotkey or saved_hotkey or app.DEFAULT_HOTKEY
     try:
         win32.parse_hotkey(hotkey)
     except ValueError as exc:
@@ -267,8 +270,11 @@ def _ui(args: argparse.Namespace, chat_factory: ChatFactory | None, stdout: Text
         def make_session(sink: Callable[[Any], None]) -> app.SessionLike:
             from deskpilot.ui.session import AgentSession
 
+            fresh = _prepare_settings(args)  # re-read: a saved change applies to the next goal
+            if web is not None:
+                fresh = _with(fresh, browser_allow_loopback=True)
             return AgentSession(
-                settings,
+                fresh,
                 sink=sink,
                 chat_factory=make_chat,
                 mode="mock" if args.mock else "real",
@@ -278,7 +284,10 @@ def _ui(args: argparse.Namespace, chat_factory: ChatFactory | None, stdout: Text
                 use_cache=not args.no_cache,
             )
 
-        return app.run_ui(make_session, smoke=args.smoke, hotkey_spec=hotkey)
+        service = settings_window.SettingsService(settings_path, settings, hotkey)
+        return app.run_ui(
+            make_session, smoke=args.smoke, hotkey_spec=hotkey, settings_service=service
+        )
 
 
 def _check(goal: str, stdout: TextIO) -> int:

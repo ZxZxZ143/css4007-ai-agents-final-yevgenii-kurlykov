@@ -214,6 +214,7 @@ input.addEventListener("keydown", e => {
   input.value = "";
 });
 $("#collapse").onclick = collapse;
+$("#open-settings").onclick = e => { if (e.isTrusted) send({ type: "open_settings" }); };
 $("#err-close").onclick = () => setState("idle");
 $("#th-stop").onclick = $("#ch-stop").onclick = () => send({ type: "stop" });
 $("#new-session").onclick = () => {
