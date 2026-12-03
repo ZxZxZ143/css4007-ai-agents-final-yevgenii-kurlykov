@@ -1,0 +1,11 @@
+"""Hard limits of the command layer. Code constants, never settings."""
+
+COMMAND_MAX_CHARS = 400
+COMMAND_PARSE_TIMEOUT_S = 5
+COMMAND_HARD_TIMEOUT_S = 120
+COMMAND_OUTPUT_HEAD = 2500
+COMMAND_OUTPUT_TAIL = 1400
+COMMAND_OUTPUT_MAX_LINES = 200
+COMMAND_DRAIN_MAX_BYTES = 4 * 1024 * 1024
+MAX_STAGES = 3
+POWERSHELL_EXE = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
