@@ -154,8 +154,8 @@ function showApproval(a) {
   history.appendChild(card); scrollDown();
   approval = { id: a.approval_id, card };
   // Approvals leave only through an explicit click on this card's own buttons.
-  allow.onclick = () => { if (approval && approval.id === a.approval_id) send({ type: "approve", approval_id: a.approval_id }); };
-  deny.onclick = () => { if (approval && approval.id === a.approval_id) send({ type: "deny", approval_id: a.approval_id }); };
+  allow.onclick = e => { if (e.isTrusted && approval && approval.id === a.approval_id) send({ type: "approve", approval_id: a.approval_id }); };
+  deny.onclick = e => { if (e.isTrusted && approval && approval.id === a.approval_id) send({ type: "deny", approval_id: a.approval_id }); };
 }
 function resolveApproval(d) {
   if (!approval || approval.id !== d.approval_id) return;

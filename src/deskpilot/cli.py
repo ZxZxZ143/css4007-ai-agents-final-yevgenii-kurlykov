@@ -90,6 +90,11 @@ def build_parser() -> argparse.ArgumentParser:
     ui.add_argument("--new-session", action="store_true", help="forget the previous requests")
     ui.add_argument("--model", help="fast model id")
     ui.add_argument("--strong-model", help="strong model id")
+    ui.add_argument(
+        "--hotkey",
+        default=None,
+        help="global hotkey that opens the chat (default ctrl+shift+space)",
+    )
     ui.add_argument("--smoke", type=float, help=argparse.SUPPRESS)  # dev: scripted window check
     check = commands.add_parser(
         "check", help="show the pre-filter decision for a goal (runs nothing; exit 3 = refuse)"
@@ -232,10 +237,19 @@ def _run_with(
 
 
 def _ui(args: argparse.Namespace, chat_factory: ChatFactory | None, stdout: TextIO) -> int:
-    from deskpilot.ui import app  # light: pywebview itself is imported only when the window opens
+    from deskpilot.ui import (
+        app,
+        win32,
+    )  # light: pywebview itself is imported only when the window opens
 
     if not app.webview_available():
         print(UI_HINT, file=stdout)
+        return EXIT_USAGE
+    hotkey = args.hotkey or app.DEFAULT_HOTKEY
+    try:
+        win32.parse_hotkey(hotkey)
+    except ValueError as exc:
+        print(f"Ошибка --hotkey: {exc}. Пример: ctrl+alt+d", file=stdout)
         return EXIT_USAGE
     with contextlib.ExitStack() as stack:
         web: WebHooks | None = None
@@ -264,7 +278,7 @@ def _ui(args: argparse.Namespace, chat_factory: ChatFactory | None, stdout: Text
                 use_cache=not args.no_cache,
             )
 
-        return app.run_ui(make_session, smoke=args.smoke)
+        return app.run_ui(make_session, smoke=args.smoke, hotkey_spec=hotkey)
 
 
 def _check(goal: str, stdout: TextIO) -> int:

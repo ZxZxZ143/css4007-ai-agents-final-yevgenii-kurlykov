@@ -24,7 +24,7 @@ from deskpilot.ui.protocol import UiEvent
 WINDOW_TITLE = "DeskPilot Island"
 WINDOW_CSS_W, WINDOW_CSS_H = 500, 660  # fits the largest state (chat panel 468 x 600)
 TOP_MARGIN_CSS = 8
-HOTKEY = "ctrl+alt+space"
+DEFAULT_HOTKEY = "ctrl+shift+space"
 UI_DIR = Path(__file__).resolve().parents[3] / "ui" / "app"
 _STATES = frozenset({"idle", "thinking", "error", "chat"})
 _QUEUE_MAX = 500
@@ -74,29 +74,28 @@ class EventPump:
         self._evaluate: Callable[[str], object] | None = None
 
     def push(self, event: UiEvent) -> None:
-        script = event_script(event)
         with self._lock:
-            if self._evaluate is None:
-                self._queue.append(script)
-            else:
-                self._run(script)
+            self._queue.append(event_script(event))
+            self._flush()
 
     def attach(self, evaluate: Callable[[str], object]) -> None:
         with self._lock:
             self._evaluate = evaluate
-            while self._queue:
-                self._run(self._queue.popleft())
+            self._flush()
 
     def detach(self) -> None:
+        """Only for a closed window: events then wait in the bounded queue."""
         with self._lock:
             self._evaluate = None
 
-    def _run(self, script: str) -> None:
-        assert self._evaluate is not None
-        try:
-            self._evaluate(script)
-        except Exception:  # the window may already be closing; the event is then moot
-            self._evaluate = None
+    def _flush(self) -> None:
+        """Run queued scripts in order. A failed one stays at the head and is retried later."""
+        while self._evaluate is not None and self._queue:
+            try:
+                self._evaluate(self._queue[0])
+            except Exception:
+                return
+            self._queue.popleft()
 
 
 def _number(value: object) -> float | None:
@@ -289,7 +288,12 @@ def _smoke(shell: WindowShell, session: ScriptedSession, seconds: float, window:
     window.destroy()
 
 
-def run_ui(session_factory: SessionFactory, *, smoke: float | None = None) -> int:
+def run_ui(
+    session_factory: SessionFactory,
+    *,
+    smoke: float | None = None,
+    hotkey_spec: str = DEFAULT_HOTKEY,
+) -> int:
     """Open the island and block until it closes. `smoke` seconds: scripted session, then exit."""
     import webview  # lazy: the `ui` extra is optional
 
@@ -310,16 +314,25 @@ def run_ui(session_factory: SessionFactory, *, smoke: float | None = None) -> in
         js_api=Bridge(session, pump, shell),
     )
     shell.bind(window)
-    hotkey = win32.HotkeyListener(HOTKEY, shell.show_chat)
+    window.events.closed += pump.detach
+    hotkey = win32.HotkeyListener(hotkey_spec, shell.show_chat)
 
     def boot() -> None:
-        window.events.shown.wait(30)
-        shell.setup()
-        if not hotkey.start():
-            print(f"Горячая клавиша {HOTKEY} занята: окно доступно только по клику.", flush=True)
-        session.start()
-        if isinstance(session, ScriptedSession):
-            _smoke(shell, session, smoke or 0.0, window)
+        try:
+            window.events.shown.wait(30)
+            shell.setup()
+            if not hotkey.start():
+                print(
+                    f"Горячая клавиша {hotkey_spec} недоступна (занята другим приложением): "
+                    "окно открывается кликом. Другая комбинация: deskpilot ui --hotkey ctrl+alt+d",
+                    flush=True,
+                )
+            session.start()
+            if isinstance(session, ScriptedSession):
+                _smoke(shell, session, smoke or 0.0, window)
+        except Exception:
+            print("Не удалось подготовить окно DeskPilot; закрываю его.", flush=True)
+            window.destroy()
 
     try:
         webview.start(boot)
