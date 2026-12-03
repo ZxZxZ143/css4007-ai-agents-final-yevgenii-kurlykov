@@ -136,6 +136,64 @@ def test_tool_risks_uses_static_or_declared_max() -> None:
     assert registry.tool_risks() == {"t.a": RiskClass.READ, "t.b": RiskClass.MODIFY}
 
 
+def test_tool_risks_uses_min_risk_floor_for_callable_risk() -> None:
+    registry = ToolRegistry()
+    registry.register(
+        make_spec(
+            "t.c",
+            risk=lambda a: RiskClass.READ,
+            max_risk=RiskClass.DANGEROUS,
+            min_risk=RiskClass.MODIFY,
+        )
+    )
+    assert registry.tool_risks() == {"t.c": RiskClass.MODIFY}
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"risk": RiskClass.READ, "min_risk": RiskClass.READ},
+        {
+            "risk": lambda a: RiskClass.READ,
+            "max_risk": RiskClass.MODIFY,
+            "min_risk": RiskClass.DANGEROUS,
+        },
+        {
+            "risk": lambda a: RiskClass.READ,
+            "max_risk": RiskClass.DANGEROUS,
+            "min_risk": RiskClass.FORBIDDEN,
+        },
+    ],
+)
+def test_register_rejects_bad_min_risk(kw: dict) -> None:
+    with pytest.raises(ConformanceError):
+        ToolRegistry().register(make_spec(**kw))
+
+
+def test_build_action_rejects_risk_above_declared_maximum() -> None:
+    registry = ToolRegistry()
+    registry.register(
+        make_spec("t.d", risk=lambda a: RiskClass.DANGEROUS, max_risk=RiskClass.MODIFY)
+    )
+    with pytest.raises(ToolError):
+        registry.build_action("r", "t.d", {})
+
+
+def test_build_action_lets_forbidden_through_for_the_gate() -> None:
+    registry = ToolRegistry()
+    registry.register(
+        make_spec("t.f", risk=lambda a: RiskClass.FORBIDDEN, max_risk=RiskClass.MODIFY)
+    )
+    assert registry.build_action("r", "t.f", {}).risk_class is RiskClass.FORBIDDEN
+
+
+def test_spec_summary_replaces_the_caller_summary() -> None:
+    registry = ToolRegistry()
+    registry.register(make_spec("t.s", summary=lambda a: "built by code " + a.text))
+    action = registry.build_action("r", "t.s", {"text": "x"}, summary="from the model")
+    assert action.summary == "built by code x"
+
+
 # -- model tools and version -------------------------------------------------
 
 

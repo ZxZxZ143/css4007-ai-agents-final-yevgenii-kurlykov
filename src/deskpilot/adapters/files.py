@@ -602,7 +602,7 @@ def register_file_tools(registry: ToolRegistry) -> None:
             "Write UTF-8 text (max 100000 chars) to a plain text file. overwrite=true replaces "
             "an existing file and is dangerous. Changes need user approval.",
             args_model=WriteArgs, result_model=FileResult, risk=_write_risk,
-            max_risk=RiskClass.DANGEROUS,
+            max_risk=RiskClass.DANGEROUS, min_risk=RiskClass.MODIFY,
             execute=_write, mock=_write, verify=_verify_file, paths=_one_path,
         ),
         _spec(

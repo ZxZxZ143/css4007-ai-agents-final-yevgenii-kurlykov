@@ -101,13 +101,21 @@ class ToolSpec:
     verify: Callable[[Any, Any, ToolContext], VerifyResult] | None = None
     untrusted_fields: frozenset[str] = frozenset()
     max_risk: RiskClass | None = None  # required when `risk` is a callable
+    min_risk: RiskClass | None = None  # optional gate floor for a callable `risk`
+    summary: Callable[[Any], str] | None = None  # approval text built by code from valid args
 
     def risk_for(self, args: Any) -> RiskClass:
         return self.risk if isinstance(self.risk, RiskClass) else self.risk(args)
 
     def declared_risk(self) -> RiskClass | None:
-        """Static risk for the gate: the fixed value, or the declared maximum."""
+        """Ceiling for conformance: the fixed value, or the declared maximum."""
         return self.risk if isinstance(self.risk, RiskClass) else self.max_risk
+
+    def gate_risk(self) -> RiskClass | None:
+        """Floor the gate applies: the fixed value, or `min_risk`, else the maximum (strict)."""
+        if isinstance(self.risk, RiskClass):
+            return self.risk
+        return self.min_risk or self.max_risk
 
 
 def bound_data(value: Any) -> tuple[Any, bool]:

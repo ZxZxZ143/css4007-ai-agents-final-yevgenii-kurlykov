@@ -130,6 +130,26 @@ def test_modify_and_dangerous_need_approval(env: Env) -> None:
     assert env.decision("files.write", path=r + r"\a.txt", overwrite=True) is Verdict.NEEDS_APPROVAL
 
 
+def test_write_is_modify_or_dangerous_by_overwrite_through_the_gate(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.settings = Settings(
+        allowed_roots=(env.root,), approvals={"modify": "none", "dangerous": "text"}
+    )
+    env.gate = ActionGate(
+        env.settings,
+        tool_risks=env.registry.tool_risks(),
+        paths=PathPolicy([env.root], settings_dir=tmp_path / "settings"),
+        budgets=BudgetTracker(env.settings.budgets),
+        approvals=env.approvals,
+        file_ops=env.registry.file_ops,
+    )
+    path = str(env.root / "a.txt")
+    assert env.decision("files.write", path=path, text="x") is Verdict.ALLOW
+    assert (
+        env.decision("files.write", path=path, text="x", overwrite=True) is Verdict.NEEDS_APPROVAL
+    )
+
+
 def test_unapproved_action_is_not_executed(env: Env) -> None:
     action = env.registry.build_action(
         "run1", "files.create_file", {"path": str(env.root / "a.txt")}

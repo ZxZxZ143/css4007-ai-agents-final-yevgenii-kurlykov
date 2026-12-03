@@ -116,6 +116,7 @@ def build_deps(
         parser=PowerShellParser(),
         sandbox_dir=settings.sandbox_dir,
         allowed_roots=settings.allowed_roots,
+        real_mode=mode == "real",
     )
     if extra_tools is not None:
         extra_tools(registry)

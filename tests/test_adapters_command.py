@@ -52,12 +52,6 @@ READ_CMD, MODIFY_CMD, DANGEROUS_CMD, FORBIDDEN_CMD = (
 )
 
 
-GATE_FLOOR = pytest.mark.xfail(
-    strict=True,
-    reason="gate takes max(declared max_risk, action risk): every command.run is DANGEROUS",
-)
-
-
 def run_result(stdout: str = "", exit_code: int = 0) -> RunResult:
     return RunResult(
         exit_code=exit_code,
@@ -98,6 +92,7 @@ class Env:
             path_policy=self.policy,
             parser=parser or FakeParser(GOLDEN),
             runner=self.runner,
+            real_mode=mode == "real",
             mock_runner=self.runner,
             sandbox_dir=self.root,
             allowed_roots=(self.root,),
@@ -146,9 +141,10 @@ def env(tmp_path: Path) -> Env:
 
 def test_tool_is_registered_with_declared_ceiling(env: Env) -> None:
     assert env.registry.names() == ("command.run",)
-    assert env.registry.tool_risks() == {"command.run": RiskClass.DANGEROUS}
+    assert env.registry.tool_risks() == {"command.run": RiskClass.READ}  # gate floor
     spec = env.registry.get("command.run")
-    assert spec is not None and spec.untrusted_fields == {"stdout", "stderr"}
+    assert spec is not None and spec.declared_risk() is RiskClass.DANGEROUS
+    assert spec.untrusted_fields == {"stdout", "stderr"}
 
 
 @pytest.mark.parametrize(
@@ -180,14 +176,12 @@ def test_risk_classes_follow_the_classifier(env: Env) -> None:
 # -- gate ----------------------------------------------------------------------
 
 
-@GATE_FLOOR
 def test_read_command_runs_without_approval(env: Env) -> None:
     assert env.decide(READ_CMD).verdict is Verdict.ALLOW
     assert env.run(READ_CMD).ok
     assert [p.text for p in env.runner.calls] == [READ_CMD]
 
 
-@GATE_FLOOR
 def test_modify_follows_settings(tmp_path: Path) -> None:
     env = Env(tmp_path, approvals={"modify": "none", "dangerous": "text"})
     assert env.decide(MODIFY_CMD).verdict is Verdict.ALLOW
@@ -199,7 +193,7 @@ def test_read_and_modify_commands_run_once_approved(env: Env) -> None:
 
 
 def test_dangerous_needs_approval_and_summary_has_exact_text(env: Env) -> None:
-    summary = env.tools.summary(CommandRunArgs(command=DANGEROUS_CMD), env.ctx)
+    summary = env.tools.summary(CommandRunArgs(command=DANGEROUS_CMD))
     assert summary == f"DANGEROUS in {env.root.resolve()}: {DANGEROUS_CMD}"
     action = env.registry.build_action(
         "run1", "command.run", {"command": DANGEROUS_CMD}, summary=summary
@@ -212,6 +206,14 @@ def test_dangerous_needs_approval_and_summary_has_exact_text(env: Env) -> None:
     permit = env.gate.authorize(action, approval_id=request.approval_id)
     assert env.registry.dispatch(action, permit, env.ctx).ok
     assert [p.text for p in env.runner.calls] == [DANGEROUS_CMD]
+
+
+def test_approval_request_carries_the_code_built_summary(env: Env) -> None:
+    action = env.action(DANGEROUS_CMD)  # no caller summary: the spec hook builds it
+    decision = env.gate.evaluate(action)
+    request = env.gate.request_approval(action, decision)
+    assert request.summary == f"DANGEROUS in {env.root.resolve()}: {DANGEROUS_CMD}"
+    assert action.summary == request.summary
 
 
 def test_denied_approval_never_executes(env: Env) -> None:
@@ -419,7 +421,7 @@ def test_path_entries_in_cwd_roots_or_relative_are_scrubbed(tmp_path: Path) -> N
     source["PATH"] = os.pathsep.join(entries)
     make_exe(env.root, "git.exe")
     with pytest.raises(ToolError) as caught:
-        env.tools.resolve_exe("git", (env.root / "sub").resolve(), env.ctx)
+        env.tools.resolve_exe("git", (env.root / "sub").resolve())
     assert caught.value.kind == "not_found"
 
 
@@ -428,7 +430,7 @@ def test_exe_inside_an_allowed_root_is_rejected_even_if_which_returns_it(tmp_pat
     env, _ = real_env(tmp_path, which=lambda name, path=None: holder[0])
     holder.append(str(make_exe(env.root / "tools")))
     with pytest.raises(ToolError) as caught:
-        env.tools.resolve_exe("git", env.root.resolve(), env.ctx)
+        env.tools.resolve_exe("git", env.root.resolve())
     assert caught.value.kind == "permission"
 
 
@@ -437,7 +439,7 @@ def test_exe_inside_cwd_is_rejected_even_if_which_returns_it(tmp_path: Path) -> 
     env, _ = real_env(tmp_path, which=lambda name, path=None: holder[0])
     holder.append(str(make_exe(tmp_path / "bin")))
     with pytest.raises(ToolError) as caught:
-        env.tools.resolve_exe("git", tmp_path / "bin", env.ctx)
+        env.tools.resolve_exe("git", tmp_path / "bin")
     assert caught.value.kind == "permission"
 
 
@@ -446,28 +448,28 @@ def test_script_and_shortcut_suffixes_are_rejected(tmp_path: Path, suffix: str) 
     script = make_exe(tmp_path / "bin", "git" + suffix)
     env, _ = real_env(tmp_path, which=lambda name, path=None: str(script))
     with pytest.raises(ToolError) as caught:
-        env.tools.resolve_exe("git", env.root.resolve(), env.ctx)
+        env.tools.resolve_exe("git", env.root.resolve())
     assert caught.value.kind == "permission"
 
 
 def test_relative_which_result_is_rejected(tmp_path: Path) -> None:
     env, _ = real_env(tmp_path, which=lambda name, path=None: "git.exe")
     with pytest.raises(ToolError):
-        env.tools.resolve_exe("git", env.root.resolve(), env.ctx)
+        env.tools.resolve_exe("git", env.root.resolve())
 
 
 @pytest.mark.parametrize("name", [".\\x.exe", "C:\\x\\y.exe", "sub/y.exe"])
 def test_executables_given_by_path_are_refused(env: Env, name: str) -> None:
     with pytest.raises(ToolError):
-        env.tools.resolve_exe(name, env.root.resolve(), env.ctx)
+        env.tools.resolve_exe(name, env.root.resolve())
 
 
 def test_summary_names_the_resolved_exe_for_natives(tmp_path: Path) -> None:
     good = make_exe(tmp_path / "bin")
     env = Env(tmp_path, mode="real", env={"PATH": str(good.parent), "SystemRoot": "C:\\Windows"})
-    summary = env.tools.summary(CommandRunArgs(command="pip install ."), env.ctx)
+    summary = env.tools.summary(CommandRunArgs(command="pip install ."))
     assert summary.startswith("DANGEROUS in ") and "pip install ." in summary
-    only_git = env.tools.summary(CommandRunArgs(command="git status"), env.ctx)
+    only_git = env.tools.summary(CommandRunArgs(command="git status"))
     assert only_git.lower().endswith(f"(exe: {good})".lower())
     assert len(only_git) <= 500
 

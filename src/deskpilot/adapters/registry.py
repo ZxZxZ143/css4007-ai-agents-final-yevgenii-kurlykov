@@ -27,6 +27,7 @@ from deskpilot.policy.types import ActionRequest, ProvenanceFlag, RiskClass, Ver
 _NAME_RE = re.compile(TOOL_NAME_PATTERN)
 _MODEL_SEP = "__"
 _MAX_SUMMARY = 500
+_ORDER = {RiskClass.READ: 0, RiskClass.MODIFY: 1, RiskClass.DANGEROUS: 2}
 
 
 class ConformanceError(Exception):
@@ -94,6 +95,11 @@ class ToolRegistry:
             raise ConformanceError(f"{spec.name}: a callable risk needs max_risk")
         if declared is RiskClass.FORBIDDEN:
             raise ConformanceError(f"{spec.name}: forbidden risk cannot be a tool")
+        if spec.min_risk is not None:
+            if isinstance(spec.risk, RiskClass):
+                raise ConformanceError(f"{spec.name}: min_risk needs a callable risk")
+            if spec.min_risk is RiskClass.FORBIDDEN or _ORDER[spec.min_risk] > _ORDER[declared]:
+                raise ConformanceError(f"{spec.name}: min_risk must not exceed max_risk")
         unknown = spec.untrusted_fields - set(spec.result_model.model_fields)
         if unknown:
             raise ConformanceError(f"{spec.name}: unknown untrusted fields {sorted(unknown)}")
@@ -105,9 +111,7 @@ class ToolRegistry:
         return tuple(sorted(self._specs))
 
     def tool_risks(self) -> Mapping[str, RiskClass]:
-        return {
-            name: spec.declared_risk() or RiskClass.DANGEROUS for name, spec in self._specs.items()
-        }
+        return {name: spec.gate_risk() or RiskClass.DANGEROUS for name, spec in self._specs.items()}
 
     def model_tools(self) -> list[dict[str, Any]]:
         return [
@@ -158,10 +162,20 @@ class ToolRegistry:
             args = spec.args_model.model_validate(dict(raw_args), strict=True)
         except ValidationError as exc:
             raise ToolError("invalid_args", "arguments failed validation") from exc
+        risk = spec.risk_for(args)
+        ceiling = spec.declared_risk()
+        if (
+            risk is not RiskClass.FORBIDDEN
+            and ceiling is not None
+            and _ORDER[risk] > _ORDER[ceiling]
+        ):
+            raise ToolError("internal", "tool risk exceeds its declared maximum")
+        if spec.summary is not None:
+            summary = spec.summary(args)
         return ActionRequest(
             run_id=run_id,
             tool=spec.name,
-            risk_class=spec.risk_for(args),
+            risk_class=risk,
             args=args.model_dump(mode="json"),
             paths=spec.paths(args),
             provenance=provenance,

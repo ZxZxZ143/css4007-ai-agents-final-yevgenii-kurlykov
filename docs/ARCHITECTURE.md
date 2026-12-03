@@ -96,6 +96,7 @@ Runs after the pre-filter and before the agent. A goal that is exactly one "open
 ### Budgets (configurable within hard maxima)
 
 Steps, model calls, tool calls, retries per operation (default 2), file operations per run, open browser tabs, command wall time, total run time, tokens. Exhaustion stops dispatch and yields an explicit stop reason.
+- Callable-risk tools are gated at max(min_risk, computed risk); without `min_risk` the floor is `max_risk` (strict).
 
 ## 5. Untrusted content
 
@@ -282,8 +283,7 @@ One tool, `command.run(command, cwd, timeout_s)`, in `adapters/command.py`. It n
 - **Start-Process arguments.** The classifier does not path-check them for GUI exes, so the adapter checks every constant under a Start-Process command (`notepad server.pem` becomes FORBIDDEN).
 - **TOCTOU.** `execute` and `mock` classify again and refuse when the risk, text or argv differ from the gate-time classification, and never run FORBIDDEN, even when called directly.
 - **Native exe.** `shutil.which(name, path=SCRUBBED)` with the runner's `build_env` PATH minus entries inside allowed roots or the cwd (relative entries drop out). The result must be absolute, `.exe`/`.com`, and outside every root and the cwd. Executables given by path are refused in v1. Mock mode does not resolve.
-- **Approval text.** `CommandTools.summary()` builds `<RISK> in <cwd>: <text> (exe: <abs>)` (at most 500 chars). Open: the graph still builds the summary as `tool + args JSON` (200 chars); wiring `summary()` needs a spec hook in `graph.py`/`registry.py`.
+- **Approval text.** `ToolSpec.summary` (a hook `args -> str`) lets a tool build the approval text; `build_action` uses it instead of the caller's summary. `CommandTools.summary` gives `<RISK> in <cwd>: <text> (exe: <abs>)` (at most 500 chars; the approval store itself keeps 200).
 - **Result.** `exit_code, stdout, stderr, truncated, timed_out, duration_ms, resolved_exe, risk`; `stdout` and `stderr` are untrusted, so later actions carry `untrusted_content`. Timeout is `min(timeout_s, budgets.command_timeout_s, 120)`; settings only lower it.
 - **Exclusions.** `command.run` is not in `EFFECT_TOOLS` and `cache.NEVER_CACHED_TOOLS` keeps it out of recipes (store and load).
-- **Known gate limit.** `ActionGate._decide` uses `max(declared, action.risk_class)` and the declared value of a callable-risk tool is `max_risk`, so every `command.run` is gated as DANGEROUS (READ and MODIFY included, as for `files.write`). Two strict xfail tests record it.
-
+- **Gate floor.** Callable-risk tools are gated at `max(min_risk, computed risk)`: `ToolSpec.min_risk` (READ for `command.run`, MODIFY for `files.write`; default is the strict `max_risk`) feeds `registry.tool_risks()`. `build_action` rejects a computed risk above `max_risk` (FORBIDDEN passes so the gate denies it).

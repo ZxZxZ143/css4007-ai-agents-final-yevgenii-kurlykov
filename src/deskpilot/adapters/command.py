@@ -108,7 +108,9 @@ class CommandTools:
         allowed_roots: Sequence[Path],
         env: Mapping[str, str] | None = None,
         which: Which = shutil.which,
+        real_mode: bool = False,
     ) -> None:
+        self._real_mode = real_mode
         self._policy = path_policy
         self._parser = parser
         self._mock_runner = mock_runner
@@ -168,15 +170,11 @@ class CommandTools:
 
     # -- native exe ------------------------------------------------------------------
 
-    def _forbidden_dirs(self, ctx: ToolContext, cwd: Path) -> list[Path]:
-        extra = [ctx.sandbox_dir] if ctx.sandbox_dir else []
-        return [*ctx.settings.allowed_roots, *extra, *self._roots, cwd]
-
-    def resolve_exe(self, name: str, cwd: Path, ctx: ToolContext) -> str:
+    def resolve_exe(self, name: str, cwd: Path) -> str:
         """Absolute .exe/.com from the scrubbed PATH; never from cwd or an allowed root."""
         if any(c in name for c in "\\/:"):
             raise ToolError("permission", "executables given by path are not supported")
-        forbidden = self._forbidden_dirs(ctx, cwd)
+        forbidden = [*self._roots, *([self._sandbox] if self._sandbox else []), cwd]
         scrubbed = build_env(self._env, forbidden)["PATH"]
         found = self._which(name, path=scrubbed)
         if not found or not os.path.isabs(found):
@@ -190,14 +188,14 @@ class CommandTools:
 
     # -- execution -------------------------------------------------------------------
 
-    def summary(self, args: CommandRunArgs, ctx: ToolContext) -> str:
+    def summary(self, args: CommandRunArgs) -> str:
         """Approval text built by code: risk, cwd, exact command, resolved exe for natives."""
         found = self.assess(args)
         text = f"{found.risk.value.upper()} in {found.cwd}: {args.command}"
         native = found.cls is not None and found.cls.kind == "native"
-        if native and found.cls is not None and found.cwd is not None and ctx.mode == "real":
+        if native and found.cls is not None and found.cwd is not None and self._real_mode:
             try:
-                text += f" (exe: {self.resolve_exe(found.cls.argv[0], found.cwd, ctx)})"
+                text += f" (exe: {self.resolve_exe(found.cls.argv[0], found.cwd)})"
             except ToolError:
                 text += " (exe: unresolved)"
         return text[:MAX_SUMMARY_CHARS]
@@ -216,7 +214,7 @@ class CommandTools:
         cls = found.cls
         argv = cls.argv
         if cls.kind == "native" and ctx.mode == "real":
-            argv = (self.resolve_exe(cls.argv[0], found.cwd, ctx), *cls.argv[1:])
+            argv = (self.resolve_exe(cls.argv[0], found.cwd), *cls.argv[1:])
         budget = ctx.settings.budgets.command_timeout_s
         timeout = min(args.timeout_s, budget, COMMAND_HARD_TIMEOUT_S)
         assert cls.kind is not None
@@ -243,6 +241,7 @@ def register_command_tools(
     allowed_roots: Sequence[Path] = (),
     env: Mapping[str, str] | None = None,
     which: Which = shutil.which,
+    real_mode: bool = False,
 ) -> CommandTools:
     """Register `command.run`. `path_policy` must be the object the gate uses."""
     tools = CommandTools(
@@ -254,6 +253,7 @@ def register_command_tools(
         allowed_roots=allowed_roots,
         env=env,
         which=which,
+        real_mode=real_mode,
     )
     registry.register(
         ToolSpec(
@@ -267,6 +267,8 @@ def register_command_tools(
             result_model=CommandRunResult,
             risk=tools.risk,
             max_risk=RiskClass.DANGEROUS,
+            min_risk=RiskClass.READ,
+            summary=tools.summary,
             execute=tools.execute,
             mock=tools.mock,
             paths=tools.paths,
