@@ -138,7 +138,7 @@ Diagnosis and order: `docs/plans/2026-12-02-live-check-fixes.md`.
 | ID | Task | Depends on | Acceptance | Status |
 |---|---|---|---|---|
 | C-01 | Select eligible research paper (released June 22 – December 22, 2026) and fill `reports/paper-selection.md` | — | Metadata verified; **due December 6** | TODO |
-| C-02 | Test suite: ≥12 application tests (target 16) incl. G1–G4, mapped in the proposal | A-04, P-05, B-04 | pytest + CI green | TODO |
+| C-02 | Test suite: ≥12 application tests (target 16) incl. G1–G4, mapped in the proposal | A-04, P-05, B-04 | pytest + CI green | DONE locally (December 3, 2026; merge 8fa650c): `docs/TEST_MAP.md`, 15 of 16 proposal tests covered, T12 voice planned; CI pending (not pushed) |
 | C-03 | Real-model evaluation runs on scenario set, metrics with denominators | SY-05, B-04 | Raw evidence stored, failures kept | TODO |
 | C-04 | Live demo script and rehearsal (voice + text fallback) | C-03, U-04 | Timed rehearsal recorded | TODO |
 | C-05 | Research presentation (5–7 min) | C-01 | Rehearsed | TODO |
