@@ -9,7 +9,7 @@ Statuses: TODO, IN_PROGRESS, BLOCKED, REVIEW, DONE. DONE requires verified accep
 | ID | Decision | Needed before | Status |
 |---|---|---|---|
 | D-01 | Instructor agreement on file-system scope and the restricted command layer (A.md forbids *unrestricted* shell) | SY-03, final scope of SY-01 | DONE (December 3, 2026): the instructor allowed the restricted command layer (parsed, classified, bounded; no unrestricted shell) and the planned file-system scope |
-| D-02 | Free speech-to-text engine with Russian streaming support | V-02 | open — research in V-01 |
+| D-02 | Free speech-to-text engine with Russian streaming support | V-02 | DONE (December 3, 2026): local sherpa-onnx (streaming ru zipformer + GigaAM v3 final) with Vosk available; ARCHITECTURE §22 |
 | D-03 | Web search API provider (free tier) | B-02 | DONE: Tavily (no card, 1000 credits/month), fallback Exa; Brave needs a card; Google CSE closed to new customers, Bing API retired. Key in local `.env` |
 | D-04 | Integration method for the user's own browser (extension vs. CDP) | B-05 | open |
 | D-05 | Final project name (working name: DeskPilot) | final report | open |
@@ -110,10 +110,10 @@ Diagnosis and order: `docs/plans/2026-12-02-live-check-fixes.md`.
 
 | ID | Task | Depends on | Par | Acceptance | Status |
 |---|---|---|---|---|---|
-| V-01 | Research: free STT with Russian streaming, latency and CPU on the target laptop | — | h | Recommendation with measurements → D-02 | TODO |
-| V-02 | Audio capture + push-to-talk + streaming transcript into the session | V-01 | — | Recorded audio fixtures transcribed in tests | TODO |
+| V-01 | Research: free STT with Russian streaming, latency and CPU on the target laptop | — | h | Recommendation with measurements → D-02 | DONE (December 3, 2026): research + V-02a benchmark (RTF 0.04/0.07/0.03, RSS 145/317/222 MB on SAPI fixtures) |
+| V-02 | Audio capture + push-to-talk + streaming transcript into the session | V-01 | — | Recorded audio fixtures transcribed in tests | DONE locally (December 3, 2026; V-02a/b/c, reviewed): pinned models, mic toggle, live partials, GigaAM final with confidence; real-mic check by the student pending; not pushed |
 | V-03 | Wake phrase detection | V-02 | i | False-activation rate measured on background audio | TODO |
-| V-04 | Voice approval channel: challenge code, confidence threshold, text fallback | V-02, P-03 | i | Wrong code, low confidence and timeout never approve | TODO |
+| V-04 | Voice approval channel: challenge code, confidence threshold, text fallback | V-02, P-03 | i | Wrong code, low confidence and timeout never approve | DONE locally (December 3, 2026): island voice answer -> `resolve_voice`, tests through the real ApprovalStore and gate; real-mic check pending |
 | V-05 | Optional spoken responses (TTS) | V-02 | i | Can be disabled in settings | TODO |
 
 ## M8 — Desktop UI

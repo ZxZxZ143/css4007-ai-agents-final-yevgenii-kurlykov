@@ -4,34 +4,32 @@ Read after `AGENTS.md`. Updated December 3, 2026 (semester Week 14).
 
 - **Objective:** CSS 4007 Level A. DeskPilot is a voice- and text-controlled autonomous Windows desktop agent. It plans multi-step goals, uses adapter tools, replans on observations, verifies outcomes and reports. Each action passes a Python policy gate.
 - **Architecture:** Python 3.12, uv, Pydantic, LangGraph, OpenAI GPT via `langchain-openai` (configurable, default `gpt-5.6-luna`).
-  - Two policy layers: a request pre-filter (lexicon, fuzzy matching, TF-IDF + LR), which may refuse or flag but never grants; and the action gate (zones, risk classes, approvals, budgets). Callable-risk tools are gated at max(min_risk, computed risk).
-  - Adapters: files, apps, sysinfo, the restricted command layer (`command.run`), Playwright browser and Tavily search.
-  - UI: a pywebview island window driven by `ui/protocol.py` events.
-  - Details are in `docs/ARCHITECTURE.md`; the command layer is in §21.
-- **Safety invariants:** Hard-deny zones and file names (keys, `.env*`, credentials), forbidden command classes and mandatory approval for dangerous actions are code constants. Paths are checked after real-path resolution. Approvals are action-bound, single-use and expiring; the approval text always shows the full command first. All tool output is untrusted.
-- **Workflow:** The orchestrator delegates micro-tasks to Sonnet subagents (implementer → reviewer, researcher) in worktrees. Briefs and reports are in English, JSON per `docs/agent-report.schema.json`. Each run is logged in `docs/orchestration-log.md`. Security code gets bypass-hunt reviews; they caught real defects in SY-03.2 and SY-03.4.
+  - Two policy layers: a pre-filter that may refuse or flag but never grants, and an action gate (zones, risk classes, approvals, budgets; callable-risk tools gated at max(min_risk, computed risk)).
+  - Adapters: files, apps, sysinfo, `command.run` (restricted PowerShell, §21), Playwright browser, Tavily search.
+  - UI: pywebview island plus tray and settings window (§20).
+  - Voice is local: sherpa-onnx streaming + GigaAM, mic toggle, voice approval by on-screen code (§22).
+- **Safety invariants:**
+  - Hard-deny zones and file names (keys, `.env*`, credentials), forbidden command classes and mandatory approval for dangerous actions are code constants.
+  - Approvals are action-bound, single-use and expiring; the approval text shows the full command first.
+  - Voice approval needs a confirm word, the exact code and confidence ≥0.8; anything else falls back to buttons.
+  - All tool output and transcripts are untrusted.
+- **Workflow:**
+  - The orchestrator delegates micro-tasks to Sonnet subagents in worktrees and logs each run in `docs/orchestration-log.md`.
+  - Security and policy code always gets a review; docs-only and test-only work may be orchestrator-checked.
+  - Worktrees can start from an old base; briefs must say `git merge --ff-only main` first.
 - **State:**
-  - M0–M3, M5 (SY-01/02/04, S-02), the LC waves and the M6 browser/search work are DONE and CI-green up to cfca01f.
-  - Local only, not pushed (CI pending):
-    - the UI island (U-01.1–.3);
-    - the SY-05 file-scenario tests;
-    - SY-03 complete: the PowerShell AST parser, the default-closed classifier and the job-object runner (2 review rounds each), and the `command.run` adapter (merge 7612200).
-  - 2999 pytest passed; ruff clean. `uv` is in `.venv-tools/bin`, not on PATH.
-- **Blockers and decisions:**
-  - D-01 is resolved (restricted command layer approved).
-  - Still open:
-    - D-02 STT engine (V-01 recommends sherpa-onnx streaming + GigaAM final + Vosk digits; the 450 MB download waits for the student's permission);
-    - D-04 user-browser method.
-  - Known limits:
-    - 8.3 short-name tests are skipped on this host;
-    - the UI has a minor busy/outcome ordering gap;
-    - Google Fonts load remotely.
+  - M0–M3, M5 and the M6 browser/search work are CI-green up to cfca01f.
+  - Local only, not pushed (CI pending): the UI island, tray and settings (U-01); SY-05; SY-03 (command layer); C-02 (`docs/TEST_MAP.md`, 15 of 16 proposal tests covered); and voice V-02a/b/c + V-04.
+  - About 3100 pytest pass; ruff is clean.
+  - Models (335 MB) are in `E:\css-final\models` (git-ignored).
+- **Blockers:**
+  - `uv sync --extra voice` is blocked by a stale island process from the morning that locks `deskpilot.exe`. The student must close it; the voice packages are not yet in the main venv.
+  - D-04 (user-browser method) is still open.
+  - Real-microphone accuracy is unmeasured.
 - **Next:**
-  1. The student's live check of `deskpilot ui` with a real model, including a `command.run` goal (`pip --version`, approval for `pip install`).
-  2. The SY-05 real-model run.
-  3. A C-02 test map (`docs/TEST_MAP.md`).
-  4. U-01 tray and settings.
-  5. Voice (V-02/V-04) after the download is allowed.
-  6. C-03 evaluation, the demo and the reports.
-  - Push and run CI only when asked.
+  1. The student's home test: `uv sync --extra ui --extra voice --extra browser`, `deskpilot voice status`, `deskpilot ui`, with a mic goal and a voice approval.
+  2. A live real-model run (SY-05, `command.run`).
+  3. C-03 evaluation, the demo and the reports.
+  4. Low-severity voice review notes.
+  - Push and CI only when asked.
 - **Fixed dates:** Paper selection (PACE, `reports/paper-selection.md`) by December 6. Final deadline December 22, 2026 23:59 UTC+05.
