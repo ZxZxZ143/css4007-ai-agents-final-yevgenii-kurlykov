@@ -165,3 +165,20 @@ def test_tier_and_cache_event_kinds(tmp_path: Path):
         for kind in kinds:
             rec.emit(kind, {"k": 1})
     assert [e.kind for e in read_trace(tmp_path / "t.jsonl")] == kinds
+
+
+def test_listener_gets_redacted_events_and_its_errors_are_swallowed(tmp_path: Path):
+    seen = []
+
+    def listener(event):
+        seen.append(event)
+        raise RuntimeError("boom")
+
+    with TraceRecorder(tmp_path / "run.jsonl", listener=listener) as rec:
+        rec.start_run("goal")
+        rec.emit(EventKind.TOOL_CALL, {"api_key": "zzzz-raw-key", "tool": "x"})
+        rec.finish(Outcome.COMPLETED, "done")
+    kinds = [e.kind for e in seen]
+    assert kinds == [EventKind.RUN_STARTED, EventKind.TOOL_CALL, EventKind.RUN_FINISHED]
+    assert "zzzz-raw-key" not in seen[1].model_dump_json()
+    assert len(read_trace(tmp_path / "run.jsonl")) == 3

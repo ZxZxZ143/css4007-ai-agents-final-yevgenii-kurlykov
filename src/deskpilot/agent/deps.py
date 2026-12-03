@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -33,7 +34,7 @@ from deskpilot.policy import (
 )
 from deskpilot.settings import Settings
 from deskpilot.tiers import ModelPool, TierController, initial_tier
-from deskpilot.trace import TraceRecorder
+from deskpilot.trace import TraceEvent, TraceRecorder
 
 Approver = Callable[[ApprovalRequest], bool]
 
@@ -70,6 +71,7 @@ class RunDeps:
     start_tier: str
     trace_path: Path
     history: str = ""  # untrusted prior-session context for the model; never read by the gate
+    cancel: threading.Event | None = None  # cooperative stop, checked before model calls and steps
 
     @property
     def run_id(self) -> str:
@@ -89,6 +91,8 @@ def build_deps(
     clock: Callable[[], float] = time.monotonic,
     history: str = "",
     web: WebHooks | None = None,
+    trace_listener: Callable[[TraceEvent], None] | None = None,
+    cancel: threading.Event | None = None,
 ) -> RunDeps:
     """Build everything one run needs. `extra_tools` lets tests or later adapters add tools."""
     registry = ToolRegistry()
@@ -106,7 +110,7 @@ def build_deps(
     if extra_tools is not None:
         extra_tools(registry)
     run_id = uuid.uuid4().hex
-    trace = TraceRecorder(trace_path, run_id)
+    trace = TraceRecorder(trace_path, run_id, listener=trace_listener)
     path_policy = PathPolicy.from_settings(settings)
     budgets = BudgetTracker(settings.budgets, clock=clock)
     approvals = ApprovalStore()
@@ -148,4 +152,5 @@ def build_deps(
         start_tier=start_tier,
         trace_path=trace_path,
         history=history,
+        cancel=cancel,
     )

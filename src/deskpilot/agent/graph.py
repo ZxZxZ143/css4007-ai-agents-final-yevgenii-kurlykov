@@ -68,6 +68,7 @@ from deskpilot.router import route as route_goal
 from deskpilot.tiers import ESCALATION_TOOL_NAME, Tier
 from deskpilot.trace import EventKind, Outcome
 
+STOPPED_BY_USER: Final = "stopped_by_user"
 MAX_USER_DENIALS: Final = 2
 MAX_CONSECUTIVE_DENIALS: Final = 3
 _NODES: Final = (
@@ -186,8 +187,14 @@ class AgentNodes:
         self.s.outcome = None
         self.s.attempt = 0
 
+    def _check_cancel(self) -> None:
+        cancel = self.d.cancel
+        if cancel is not None and cancel.is_set():
+            raise RunStop(STOPPED_BY_USER)
+
     def _call_model(self, messages: list[BaseMessage], base_tools: list[Any]) -> ModelResponse:
         d = self.d
+        self._check_cancel()
         strong = d.tiers.select_for_call() is Tier.STRONG
         check = d.budgets.check_model_call(strong)
         if not check.ok:
@@ -518,6 +525,7 @@ class AgentNodes:
     def gate(self, state: AgentState) -> Update:
         action = self.s.action
         assert action is not None
+        self._check_cancel()
         self._emit(
             EventKind.TOOL_CALL,
             {
@@ -565,6 +573,7 @@ class AgentNodes:
         )
         if approved:
             return {"next_node": "execute"}
+        self._check_cancel()
         return self._denied(state, "approval_denied", "", error_kind="approval_denied", user=True)
 
     @_guarded
@@ -666,9 +675,10 @@ class AgentNodes:
 
     @staticmethod
     def verify(state: AgentState) -> Update:
-        outcome = decide_outcome(
-            steps_of(state), state.get("finish_success"), state.get("hard_error", False)
-        )
+        steps = steps_of(state)
+        outcome = decide_outcome(steps, state.get("finish_success"), state.get("hard_error", False))
+        if state.get("stop_reason") == STOPPED_BY_USER:
+            outcome = Outcome.PARTIAL if any(s.ok for s in steps) else Outcome.FAILED
         return {
             "outcome": outcome.value,
             "stop_reason": state.get("stop_reason") or "finished",

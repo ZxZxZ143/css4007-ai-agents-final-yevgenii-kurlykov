@@ -1,9 +1,10 @@
 """Append-only JSONL trace recorder with correlation IDs and redaction."""
 
 import json
+import logging
 import threading
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -15,6 +16,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from deskpilot.redaction import MAX_LINE_BYTES, redact
 
 PREVIEW_CHARS = 500
+
+log = logging.getLogger(__name__)
 
 
 class EventKind(StrEnum):
@@ -80,7 +83,19 @@ def _run_exists(path: Path, run_id: str) -> bool:
 
 
 class TraceRecorder:
-    def __init__(self, path: Path, run_id: str | None = None, secrets: Iterable[str] = ()) -> None:
+    def __init__(
+        self,
+        path: Path,
+        run_id: str | None = None,
+        secrets: Iterable[str] = (),
+        *,
+        listener: Callable[[TraceEvent], None] | None = None,
+    ) -> None:
+        """`listener` gets each redacted event after it is written, outside the lock.
+
+        It runs in the emitting thread; its exceptions are logged and never break the run.
+        """
+        self._listener = listener
         self._path = Path(path)
         self._run_id = run_id or _new_id()
         if _run_exists(self._path, self._run_id):
@@ -172,7 +187,16 @@ class TraceRecorder:
             self._ids.add(event.event_id)
             self._started = self._started or kind is EventKind.RUN_STARTED
             self._finished = kind is EventKind.RUN_FINISHED
-            return event.event_id
+        self._notify(event)
+        return event.event_id
+
+    def _notify(self, event: TraceEvent) -> None:
+        if self._listener is None:
+            return
+        try:
+            self._listener(event)
+        except Exception:
+            log.warning("trace listener failed")
 
     def close(self) -> None:
         with self._lock:
