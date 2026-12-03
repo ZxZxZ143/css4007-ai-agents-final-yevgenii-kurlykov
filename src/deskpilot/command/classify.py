@@ -51,6 +51,11 @@ _DRIVE_RE = re.compile(r"^[A-Za-z]:")
 _SLASH_FLAG_RE = re.compile(r"^/[A-Za-z?][A-Za-z0-9?]*(:.*)?$")
 _PLUS_FLAG_RE = re.compile(r"^\+[A-Za-z]$")
 _DIGIT_FLAG_RE = re.compile(r"^-\d+$")
+_BOOL_WORDS = frozenset({"true", "false", "0", "1", "yes", "no", "null"})
+_PLAIN_REQ_RE = re.compile(
+    r"(@[a-z0-9._-]+/)?[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._,-]+\])?"
+    r"(@[A-Za-z0-9.^~*-]+|(===|==|>=|<=|~=|!=|<|>)[A-Za-z0-9.*+!-]+)?"
+)
 
 
 class Classification(BaseModel):
@@ -236,12 +241,15 @@ def _read_stage(cmd: AstNode, kids: dict[int | None, list[AstNode]], seen: set[i
     cmdlet = not explicit and (resolved in T.CMDLETS or "-" in resolved)
     items: list[_Item] = []
     for element in elements[1:]:
-        items.extend(_read_element(element, kids, seen))
+        items.extend(_read_element(element, kids, seen, resolved == "git" and not path_invoked))
     return _Stage(name, resolved, explicit, path_invoked, cmdlet, tuple(items))
 
 
 def _read_element(
-    node: AstNode, kids: dict[int | None, list[AstNode]], seen: set[int]
+    node: AstNode,
+    kids: dict[int | None, list[AstNode]],
+    seen: set[int],
+    allow_dd: bool = False,
 ) -> list[_Item]:
     seen.add(node.index)
     match node.type:
@@ -257,6 +265,8 @@ def _read_element(
                 for m in members
             ]
         case "CommandParameterAst":
+            if allow_dd and node.name == "-" and not kids[node.index]:
+                return [_Item("flag", "-")]  # end-of-options marker, git only
             if node.name is None or not _PARAM_RE.fullmatch(node.name):
                 raise _Deny("suspicious_parameter")
             out = [_Item("flag", node.name)]
@@ -350,7 +360,7 @@ def _check_write_target(resolved: Path, raw: str) -> None:
     parts = [p.casefold() for p in resolved.parts]
     name = parts[-1]
     if (
-        ".git" in parts
+        any(d in parts for d in T.WRITE_TARGET_DIRS)
         or name in T.WRITE_TARGET_NAMES
         or name.endswith(T.WRITE_SUFFIXES)
         or raw.casefold().endswith(T.WRITE_SUFFIXES)
@@ -535,10 +545,11 @@ def _cmdlet_risk(stage: _Stage, ctx: _Ctx, idx: int, stages: list[_Stage]) -> Ri
             if spec.risk is RiskClass.MODIFY:
                 _check_write_target(resolved, item.text)
     if idx > 0 and spec.path and not has_path:
-        # The path comes from the pipeline (file or process objects): it cannot be checked.
+        # The path comes from the pipeline (strings, file or process objects): it cannot be
+        # checked. Only Select-String may read strings as text rather than as paths.
         if spec.risk is not RiskClass.READ:
             raise _Deny(f"pipeline_path:{stage.cmd}")
-        if not _string_fed(stages, idx):
+        if not (stage.cmd == "select-string" and _string_fed(stages, idx)):
             risk = _max(risk, RiskClass.DANGEROUS)
             ctx.reasons.append(f"pipeline_path:{stage.cmd}")
     if "argumentlist" in spec.val and any(r == "arglist" for _, r in roles):
@@ -572,6 +583,7 @@ def _native_args(stage: _Stage) -> tuple[str, ...]:
 
 def _arguments(stage: _Stage, spec: T.NativeSpec) -> list[_Arg]:
     out: list[_Arg] = []
+    after_dd = False
     for item in stage.items:
         if item.in_array or item.literal:
             raise _Deny("suspicious_argument")
@@ -579,11 +591,12 @@ def _arguments(stage: _Stage, spec: T.NativeSpec) -> list[_Arg]:
             raise _Deny("suspicious_argument")
         if item.kind == "flag":
             out.append(_Arg(f"-{item.text}", True))
+            after_dd = after_dd or item.text == "-"
         elif item.attached and out and out[-1].flag:
             out[-1] = _Arg(f"{out[-1].text}:{item.text}", True, item.text)
         else:
             text = item.text
-            flag = text.startswith("-") and len(text) > 1
+            flag = text.startswith("-") and len(text) > 1 and not after_dd
             if spec.slash_flags:
                 flag = flag or bool(_SLASH_FLAG_RE.match(text) or _PLUS_FLAG_RE.match(text))
             out.append(_Arg(text, flag, text.split("=", 1)[1] if flag and "=" in text else None))
@@ -632,9 +645,11 @@ def _native_risk(stage: _Stage, ctx: _Ctx) -> RiskClass:
     )
     write = spec is not None and spec.file_args and spec.risk is RiskClass.MODIFY
     skip_next = False
+    after_dd = False
     for n, arg in enumerate(args):
         text = arg.text
         if arg.flag:
+            after_dd = after_dd or text == "--"
             skip_next = spec is not None and _flag_key(arg, spec) in spec.value_flags
             for part in _flag_value_parts(arg):
                 _check_value(_Item("value", part))
@@ -648,7 +663,7 @@ def _native_risk(stage: _Stage, ctx: _Ctx) -> RiskClass:
                 risk = _max(risk, RiskClass.DANGEROUS)
                 ctx.reasons.append("url_argument")
             continue
-        if skip_next or (n == first_value and skip_first):
+        if (skip_next and not after_dd) or (n == first_value and skip_first):
             skip_next = False
             continue
         if (spec is not None and spec.file_args) or _is_pathlike(text):
@@ -721,7 +736,7 @@ def _listed_native(spec: T.NativeSpec, args: list[_Arg]) -> tuple[RiskClass, lis
         if sub.local_install and any(_local_arg(v.text) for v in extra):
             risk = RiskClass.DANGEROUS
             reasons.append("local_install")
-        if sub.require_flag and not any(_flag_key(f, spec) == sub.require_flag for f in flags):
+        if sub.require_flag and not _flag_once(sub.require_flag, flags, extra, spec):
             risk = RiskClass.DANGEROUS
             reasons.append(f"missing_flag:{sub.require_flag}")
     elif extra and not spec.values_ok:
@@ -733,8 +748,17 @@ def _listed_native(spec: T.NativeSpec, args: list[_Arg]) -> tuple[RiskClass, lis
     return risk, reasons
 
 
+def _flag_once(flag: str, flags: list[_Arg], values: list[_Arg], spec: T.NativeSpec) -> bool:
+    """The flag appears exactly once, bare or =true, and no boolean word follows as a value."""
+    used = [f for f in flags if _flag_key(f, spec) == flag]
+    if len(used) != 1 or used[0].text not in (flag, f"{flag}=true"):
+        return False
+    return not any(v.text.casefold() in _BOOL_WORDS for v in values)
+
+
 def _local_arg(text: str) -> bool:
-    return _is_pathlike(text) or text.casefold().endswith((".whl", ".tar.gz", ".tgz", ".zip"))
+    """Anything but a plain requirement token (name[extras] with a version) is local/unknown."""
+    return _PLAIN_REQ_RE.fullmatch(text) is None or text.casefold().endswith(T.ARCHIVE_SUFFIXES)
 
 
 def _within_bounds(spec: T.NativeSpec, args: list[_Arg]) -> bool:

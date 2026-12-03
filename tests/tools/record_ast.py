@@ -271,6 +271,46 @@ TEXTS += [
     "conhost",
 ]
 
+# SY-03.2 review round 2
+TEXTS += [
+    "Get-Content list.txt | Get-Content",
+    "Write-Output server.pem | Get-Content",
+    "echo server.pem | Get-Content",
+    "Write-Output server.pem | Get-Item",
+    "Write-Output server.pem | Get-ChildItem",
+    "Write-Output server.pem | Resolve-Path",
+    "Write-Output server.pem | Get-FileHash",
+    "Get-Content list.txt | Get-FileHash",
+    "Get-ChildItem | Out-String | Get-Content",
+    "Get-ChildItem | Select-String foo",
+    "Get-Content a.txt | Select-Object -First 1 | Select-String foo",
+    "npm install --ignore-scripts=false x",
+    "npm install --ignore-scripts:false x",
+    "npm install --ignore-scripts=0 x",
+    "npm install --ignore-scripts false x",
+    "npm install --ignore-scripts x --ignore-scripts=false",
+    "npm install --ignore-scripts=true x",
+    "npm install --no-ignore-scripts x",
+    "pip install x.tar.bz2",
+    "pip install x.egg",
+    "pip install x.tar",
+    "pip install x.tbz",
+    "pip install requests==2.0",
+    'pip install "requests[security]>=2"',
+    'pip install "a b"',
+    "Set-Content a.scf x",
+    "Set-Content a.rdp x",
+    "Set-Content a.docm x",
+    "Set-Content .vscode\\tasks.json x",
+    "Set-Content .husky\\pre-commit x",
+    "Set-Content .githooks\\h x",
+    "git log -- a.txt",
+    "git checkout -- a.txt",
+    "git log -- server.pem",
+    "git checkout -- .",
+    "Get-ChildItem -- a",
+]
+
 
 def main() -> None:
     parser = PowerShellParser()

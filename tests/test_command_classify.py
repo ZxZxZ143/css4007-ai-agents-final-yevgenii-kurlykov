@@ -234,7 +234,7 @@ def test_forbidden_table(policy: PathPolicy, text: str, reason: str) -> None:
     assert got.kind is None
     assert got.argv == () and got.paths == ()
     assert got.text == text
-    assert not reason or any(r.startswith(reason) for r in got.reasons), got.reasons
+    assert any(r.startswith(reason) for r in got.reasons), got.reasons
 
 
 def test_forbidden_table_has_at_least_forty_rows() -> None:
@@ -491,7 +491,7 @@ def test_alias_table_matches_live_get_alias() -> None:
 def test_path_rows_are_forbidden(policy: PathPolicy, text: str, reason: str) -> None:
     got = run(text, policy)
     assert got.risk is FORBIDDEN
-    assert not reason or any(r.startswith(reason) for r in got.reasons), got.reasons
+    assert any(r.startswith(reason) for r in got.reasons), got.reasons
 
 
 def test_cwd_must_pass_path_policy(policy: PathPolicy) -> None:
@@ -706,7 +706,7 @@ PROBES = [
     ("git pull https://x/y", D, "url_argument"),
     ("git fetch https://x", D, "url_argument"),
     ("git checkout .", D, "dangerous_argument"),
-    ("git checkout -- a.txt", F, "suspicious_parameter"),
+    ("git checkout -- a.txt", M, ""),
     ("git checkout main", M, ""),
     ("git stash drop", D, "dangerous_argument"),
     ("git stash clear", D, "dangerous_argument"),
@@ -722,6 +722,65 @@ PROBES = [
 
 @pytest.mark.parametrize(("text", "risk", "reason"), PROBES, ids=[ascii(p[0])[:50] for p in PROBES])
 def test_review_probes(policy: PathPolicy, text: str, risk: RiskClass, reason: str) -> None:
+    assert text in GOLDEN, "record the probe with tests/tools/record_ast.py"
+    got = run(text, policy)
+    assert got.risk is risk, got.reasons
+    assert not reason or any(r.startswith(reason) for r in got.reasons), got.reasons
+
+
+# --- review round 2 ---
+
+PROBES2 = [
+    # 1 pipeline consumers: only Select-String fed with strings may read the pipeline as text
+    ("Get-Content list.txt | Get-Content", D, "pipeline_path:get-content"),
+    ("Write-Output server.pem | Get-Content", D, "pipeline_path:get-content"),
+    ("echo server.pem | Get-Content", D, "pipeline_path:get-content"),
+    ("Write-Output server.pem | Get-Item", D, "pipeline_path:get-item"),
+    ("Write-Output server.pem | Get-ChildItem", D, "pipeline_path:get-childitem"),
+    ("Write-Output server.pem | Resolve-Path", D, "pipeline_path:resolve-path"),
+    ("Write-Output server.pem | Get-FileHash", D, "pipeline_path:get-filehash"),
+    ("Get-Content list.txt | Get-FileHash", D, "pipeline_path:get-filehash"),
+    ("Get-ChildItem | Out-String | Get-Content", D, "pipeline_path:get-content"),
+    ("Get-ChildItem | Select-String foo", D, "pipeline_path:select-string"),
+    ("Get-Content a.txt | Select-String foo", R, ""),
+    ("Get-Content a.txt | Select-Object -First 1 | Select-String foo", R, ""),
+    # 2 require_flag: bare or =true, exactly once
+    ("npm install --ignore-scripts=false x", D, "missing_flag"),
+    ("npm install --ignore-scripts:false x", D, "missing_flag"),
+    ("npm install --ignore-scripts=0 x", D, "missing_flag"),
+    ("npm install --ignore-scripts false x", D, "missing_flag"),
+    ("npm install --ignore-scripts x --ignore-scripts=false", D, "missing_flag"),
+    ("npm install --no-ignore-scripts x", D, "unlisted_flag:--no-ignore-scripts"),
+    ("npm install --ignore-scripts=true x", M, ""),
+    ("npm install --ignore-scripts x", M, ""),
+    # 3 pip: only plain requirement tokens stay MODIFY
+    ("pip install x.tar.bz2", D, "local_install"),
+    ("pip install x.egg", D, "local_install"),
+    ("pip install x.tar", D, "local_install"),
+    ("pip install x.tbz", D, "local_install"),
+    ('pip install "a b"', D, "local_install"),
+    ("pip install requests==2.0", M, ""),
+    ('pip install "requests[security]>=2"', M, ""),
+    # 5 more execution-adjacent write targets
+    ("Set-Content a.scf x", F, "write_target:a.scf"),
+    ("Set-Content a.rdp x", F, "write_target:a.rdp"),
+    ("Set-Content a.docm x", F, "write_target:a.docm"),
+    ("Set-Content .vscode\\tasks.json x", F, "write_target:tasks.json"),
+    ("Set-Content .husky\\pre-commit x", F, "write_target:pre-commit"),
+    ("Set-Content .githooks\\h x", F, "write_target:h"),
+    # 6 git end-of-options marker
+    ("git log -- a.txt", R, ""),
+    ("git checkout -- a.txt", M, ""),
+    ("git checkout -- .", D, "dangerous_argument"),
+    ("git log -- server.pem", F, "path_denied:path_denied_file_pattern"),
+    ("Get-ChildItem -- a", F, "suspicious_parameter"),
+]
+
+
+@pytest.mark.parametrize(
+    ("text", "risk", "reason"), PROBES2, ids=[ascii(p[0])[:50] for p in PROBES2]
+)
+def test_review_probes_round2(policy: PathPolicy, text: str, risk: RiskClass, reason: str) -> None:
     assert text in GOLDEN, "record the probe with tests/tools/record_ast.py"
     got = run(text, policy)
     assert got.risk is risk, got.reasons

@@ -57,8 +57,22 @@ SCRIPT_SUFFIXES = (
 WRITE_SUFFIXES = (
     *SCRIPT_SUFFIXES, ".exe", ".dll", ".sys", ".ocx", ".drv", ".jar", ".msix", ".url", ".chm",
     ".settingcontent-ms", ".application", ".psc1", ".ps1xml", ".msc", ".inf", ".sct", ".wsc",
-    ".xll", ".pth",
+    ".xll", ".pth", ".scf", ".library-ms", ".website", ".theme", ".themepack", ".rdp",
+    ".gadget", ".appref-ms", ".diagcab", ".iqy", ".slk", ".docm", ".xlsm", ".pptm",
 )  # fmt: skip
+WRITE_TARGET_DIRS = frozenset({".git", ".vscode", ".husky", ".githooks"})
+ARCHIVE_SUFFIXES = (
+    ".whl",
+    ".tar.gz",
+    ".tgz",
+    ".zip",
+    ".tar.bz2",
+    ".tar.xz",
+    ".tbz",
+    ".txz",
+    ".tar",
+    ".egg",
+)
 # Files that influence what runs later (tool config, startup hooks); never written by READ/MODIFY.
 WRITE_TARGET_NAMES = frozenset(
     {".gitconfig", "pip.ini", "pip.conf", ".npmrc", ".pypirc", "sitecustomize.py",
@@ -388,7 +402,7 @@ GIT = NativeSpec(
         ("remote", SubSpec(READ, _f("-v --verbose"), DANGEROUS)),
         *_subs(MODIFY, "add", "-A --all -u"),
         *_subs(MODIFY, "commit", "-m -a --all -q --quiet"),
-        *_subs(MODIFY, "checkout", "-b -B -q", danger_values=_f(". :/")),
+        *_subs(MODIFY, "checkout", "-b -B -q --", danger_values=_f(". :/")),
         *_subs(MODIFY, "switch", "-c --create -q"),
         *_subs(MODIFY, "pull", "--ff-only --no-rebase -q"),
         *_subs(MODIFY, "fetch", "--all -p --prune -q"),
