@@ -5,44 +5,32 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DeskPilot · прототип Island</title>
 <style>
-:root, :root[data-theme="brass"] {
-  /* Графит и латунь: тёплый угольный фон, приглушённая латунь */
-  --bg: #0d0c0b; --wall1: #241d15; --wall2: #15181a; --wall3: #1a1611;
-  --island: #0a0908; --s1: #141311; --s2: #1b1a17; --s3: #25231f;
-  --tint-rgb: 236, 226, 208; --line: rgba(236, 226, 208, .08);
-  --text: #ebe5da; --text2: #d6cfc2; --muted: #9a9285; --faint: #635d54;
-  --accent: #b59a6e; --accent2: #7f6a4c; --accent3: #d4c4a3; --accent-ink: #191309; --accent-rgb: 181, 154, 110;
-  --code: #d3c29d;
-  --rec: #b8604f; --rec-hi: #d08a79; --rec-lo: #7a3a2e; --rec-rgb: 184, 96, 79;
-  --ok: #8ea681; --ok-rgb: 142, 166, 129;
-  --warn: #c99a55; --warn-rgb: 201, 154, 85;
-  --err: #b8594d; --err-rgb: 184, 89, 77;
+:root, :root[data-theme="neutral"] {
+  /* Нейтральный графит: чистые серые, белый как основной акцент (в духе Vercel, Apple) */
+  --bg: #0a0a0a; --wall1: #1c1c1c; --wall2: #141414; --wall3: #101010;
+  --island: #000000; --s1: #121212; --s2: #1a1a1a; --s3: #242424;
+  --tint-rgb: 255, 255, 255; --line: rgba(255, 255, 255, .08);
+  --text: #ededed; --text2: #d0d0d0; --muted: #a0a0a0; --faint: #666666;
+  --accent: #d8d8d8; --accent2: #7a7a7a; --accent3: #ffffff; --accent-ink: #0a0a0a; --accent-rgb: 255, 255, 255;
+  --code: #e0e0e0;
+  /* смысловые цвета: приглушённые */
+  --rec: #d9534f; --rec-hi: #e88a86; --rec-lo: #8f2f2c; --rec-rgb: 217, 83, 79;
+  --ok: #57ab5a; --ok-rgb: 87, 171, 90;
+  --warn: #c69026; --warn-rgb: 198, 144, 38;
+  --err: #d9534f; --err-rgb: 217, 83, 79;
 }
-:root[data-theme="sage"] {
-  /* Камень и шалфей: зеленовато-серый, спокойный */
-  --bg: #0c0d0c; --wall1: #17201b; --wall2: #1c1915; --wall3: #111513;
-  --island: #090a09; --s1: #131513; --s2: #1a1d1a; --s3: #242824;
-  --tint-rgb: 222, 232, 222; --line: rgba(222, 232, 222, .08);
-  --text: #e4e7e1; --text2: #cdd3ca; --muted: #8e968c; --faint: #5a615a;
-  --accent: #8fa38f; --accent2: #5f7262; --accent3: #bccab5; --accent-ink: #0e140f; --accent-rgb: 143, 163, 143;
-  --code: #b9cbb4;
-  --rec: #b86a58; --rec-hi: #d19583; --rec-lo: #794033; --rec-rgb: 184, 106, 88;
-  --ok: #8fae8b; --ok-rgb: 143, 174, 139;
-  --warn: #c4a066; --warn-rgb: 196, 160, 102;
-  --err: #b8625a; --err-rgb: 184, 98, 90;
-}
-:root[data-theme="steel"] {
-  /* Сланец и сталь: холодный серо-синий, пыльная лаванда */
-  --bg: #0b0c0e; --wall1: #151b25; --wall2: #1b1721; --wall3: #0f1419;
-  --island: #08090b; --s1: #121418; --s2: #191c21; --s3: #23272d;
-  --tint-rgb: 214, 222, 235; --line: rgba(214, 222, 235, .08);
-  --text: #e3e6eb; --text2: #cbd0d8; --muted: #8b929d; --faint: #59606a;
-  --accent: #7d93ad; --accent2: #7a7399; --accent3: #aebdd0; --accent-ink: #0c1118; --accent-rgb: 125, 147, 173;
-  --code: #b8c6d8;
-  --rec: #c06a60; --rec-hi: #d8978d; --rec-lo: #803d35; --rec-rgb: 192, 106, 96;
-  --ok: #7fa58c; --ok-rgb: 127, 165, 140;
-  --warn: #c4a066; --warn-rgb: 196, 160, 102;
-  --err: #c0675e; --err-rgb: 192, 103, 94;
+:root[data-theme="cool"] {
+  /* Холодный графит: серые с лёгкой синевой (в духе Linear, Raycast) */
+  --bg: #08090a; --wall1: #161a20; --wall2: #121418; --wall3: #0d0f12;
+  --island: #050607; --s1: #101215; --s2: #17191d; --s3: #212429;
+  --tint-rgb: 236, 240, 247; --line: rgba(236, 240, 247, .08);
+  --text: #f0f2f5; --text2: #cfd3da; --muted: #8a8f98; --faint: #5c616b;
+  --accent: #d5d9e0; --accent2: #6f7682; --accent3: #f7f8f8; --accent-ink: #08090a; --accent-rgb: 236, 240, 247;
+  --code: #dde1e8;
+  --rec: #d9534f; --rec-hi: #e88a86; --rec-lo: #8f2f2c; --rec-rgb: 217, 83, 79;
+  --ok: #4cb782; --ok-rgb: 76, 183, 130;
+  --warn: #c69026; --warn-rgb: 198, 144, 38;
+  --err: #d9534f; --err-rgb: 217, 83, 79;
 }
 :root {
   --mono: "Cascadia Code", "JetBrains Mono", ui-monospace, Consolas, monospace;
@@ -97,8 +85,8 @@ kbd {
 #island[data-state="idle"] { cursor: pointer; }
 #island[data-state="idle"]:hover { --w: 136px; --h: 38px; --r: 19px; }
 #island[data-tone="rec"] { --glow: rgba(var(--rec-rgb), .2); }
-#island[data-tone="think"] { --glow: rgba(var(--accent-rgb), .2); }
-#island[data-tone="chat"] { --glow: rgba(var(--accent-rgb), .07); }
+#island[data-tone="think"] { --glow: rgba(var(--accent-rgb), .1); }
+#island[data-tone="chat"] { --glow: rgba(var(--accent-rgb), .04); }
 #island[data-tone="warn"] { --glow: rgba(var(--warn-rgb), .18); }
 #island[data-tone="err"] { --glow: rgba(var(--err-rgb), .18); }
 
@@ -303,8 +291,8 @@ details.steps[open] summary .chev { transform: rotate(90deg); }
 .ap-btns button { flex: 1; height: 36px; border-radius: 12px; border: 1px solid var(--line); font: 600 13px var(--font); cursor: pointer; }
 .ap-btns .deny { background: var(--s2); color: var(--text); }
 .ap-btns .deny:hover { background: var(--s3); }
-.ap-btns .allow { background: linear-gradient(135deg, var(--warn), color-mix(in oklab, var(--warn) 78%, #000)); color: #17120a; border: 0; }
-.ap-btns .allow:hover { filter: brightness(1.07); }
+.ap-btns .allow { background: var(--accent3); color: var(--accent-ink); border: 0; }
+.ap-btns .allow:hover { background: var(--accent); }
 .ap-done { display: flex; align-items: center; gap: 9px; font-size: 13px; padding: 2px 0; animation: fadeUp .45s var(--spring-soft) both; }
 .ap-done .ic { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; }
 .approve.shake { animation: shake .45s ease; }
@@ -462,9 +450,8 @@ details.steps[open] summary .chev { transform: rotate(90deg); }
 <div class="state-tag" id="state-tag">state: idle</div>
 <div class="themes" aria-label="Палитра">
   <span>Палитра</span>
-  <button data-theme="brass" title="Графит и латунь"><i style="--a:#b59a6e;--b:#7f6a4c"></i>Латунь</button>
-  <button data-theme="sage" title="Камень и шалфей"><i style="--a:#8fa38f;--b:#5f7262"></i>Шалфей</button>
-  <button data-theme="steel" title="Сланец и сталь"><i style="--a:#7d93ad;--b:#7a7399"></i>Сталь</button>
+  <button data-theme="neutral" title="Нейтральный графит"><i style="--a:#ededed;--b:#5a5a5a"></i>Нейтральный</button>
+  <button data-theme="cool" title="Холодный графит"><i style="--a:#f0f2f5;--b:#4a5563"></i>Холодный</button>
 </div>
 
 <div class="controls" id="controls">
@@ -533,8 +520,8 @@ function applyTheme(name) {
 document.querySelector(".themes").addEventListener("click", e => {
   const b = e.target.closest("button[data-theme]"); if (b) applyTheme(b.dataset.theme);
 });
-let saved = "brass";
-try { saved = localStorage.getItem("dp-theme") || "brass"; } catch (e) { /* ignore */ }
+let saved = "neutral";
+try { saved = localStorage.getItem("dp-theme") || "neutral"; if (!["neutral", "cool"].includes(saved)) saved = "neutral"; } catch (e) { /* ignore */ }
 applyTheme(saved);
 
 /* ---------- waveform ---------- */
