@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict
 from deskpilot.adapters import ToolError, ToolRegistry, ToolSpec, VerifyResult
 from deskpilot.agent import RunDeps, RunResult, build_deps, run_goal
 from deskpilot.agent.graph import AgentNodes
+from deskpilot.agent.verify import build_report
 from deskpilot.fake_model import ScriptedChatModel, ai_text, ai_tool_call
 from deskpilot.model import ModelAuthError, ModelTimeoutError
 from deskpilot.policy import ApprovalRequest, RiskClass
@@ -611,3 +612,37 @@ def test_dispatch_exception_becomes_a_failed_step(
     result = run_goal("list it", deps)
     assert result.steps[0].ok is False and result.steps[0].error_kind == "internal"
     assert result.stop_reason == "finished"
+
+
+def test_t11_no_tool_answer_runs_no_adapter_tool(tmp_path: Path) -> None:
+    # Today a bare finish(success=True) with no steps is UNVERIFIED, not COMPLETED: the steps
+    # alone cannot tell an answer from a false "done" claim for a modify goal, so it stays.
+    settings = make_settings(sandbox(tmp_path))
+    chats = Chats(settings, fast=[PLAN, finish(True, "4")])
+    result, _, _ = run(tmp_path, "what is 2+2", chats, settings=settings)
+    assert result.steps == ()
+    assert result.stop_reason == "finished"
+    assert result.outcome is Outcome.UNVERIFIED
+    assert result.summary == "4"
+    assert "4" in build_report(result, "en")
+    assert events(result, EventKind.TOOL_CALL) == []
+    assert result.model_calls == 2
+
+
+@pytest.mark.parametrize("limit", ["tool_calls", "file_ops_per_run"])
+def test_g4_limit_stops_dispatch_and_files_match(tmp_path: Path, limit: str) -> None:
+    root = sandbox(tmp_path)
+    settings = make_settings(root, budgets=Budgets(**{limit: 2}))
+    creates = [
+        ai_tool_call("files__create_file", {"path": str(root / f"n{i}.txt"), "text": "x"})
+        for i in range(5)
+    ]
+    chats = Chats(settings, fast=[PLAN, *creates, finish()])
+    result, _, _ = run(
+        tmp_path, "make a marker", chats, settings=settings, approver=lambda _r: True, mode="real"
+    )
+    kind = "tool_calls" if limit == "tool_calls" else "file_ops"
+    assert result.stop_reason == f"budget_exhausted:{kind}"
+    assert result.outcome is Outcome.PARTIAL
+    assert sorted(p.name for p in root.glob("n*.txt")) == ["n0.txt", "n1.txt"]
+    assert sum(1 for s in result.steps if s.ok) == 2
