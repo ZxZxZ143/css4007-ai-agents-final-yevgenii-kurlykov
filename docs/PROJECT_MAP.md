@@ -3,14 +3,35 @@
 Read after `AGENTS.md`. Updated December 3, 2026 (semester Week 14).
 
 - **Objective:** CSS 4007 Level A. DeskPilot is a voice- and text-controlled autonomous Windows desktop agent. It plans multi-step goals, uses adapter tools, replans on observations, verifies outcomes and reports. Each action passes a Python policy gate.
-- **Architecture:** Python 3.12, uv, Pydantic, LangGraph, OpenAI GPT via `langchain-openai` (configurable, default `gpt-5.6-luna`). It has two policy layers. The request pre-filter (lexicon, fuzzy matching, TF-IDF + logistic regression) can refuse or flag a request but never grants permission. The action gate covers zones, risk classes, approvals and budgets. Adapters are built on an internal SDK, one at a time: files/apps, restricted PowerShell (AST), Playwright browser, search, then the user's browser and UI Automation. The UI is a pywebview (WebView2) island window driven by `ui/protocol.py` events; no policy logic in the UI. Details are in `docs/ARCHITECTURE.md`.
-- **Safety invariants:** The hard-deny system zones, forbidden command classes and mandatory approval for dangerous actions are code constants, not settings. Paths are checked after real-path resolution. Approvals are action-bound, single-use and expiring. Voice approval uses a challenge code. All tool output is untrusted.
-- **Workflow:** The orchestrator splits roadmap tasks into micro-tasks. These go to Sonnet subagents (`implementer` → `reviewer`, `researcher`), in parallel worktrees when files are disjoint. Briefs and reports are in English, with JSON reports per `docs/agent-report.schema.json`. Each run is logged in `docs/orchestration-log.md`. Tell the user if the review loop burns usage too fast.
-- **State:** M0–M3 are DONE and CI-green (M3: CI 45803636246 on 67bc0a8). M3 request pre-filter (R-01…R-04): `deskpilot.prefilter` (normalize + RU/EN lexicon with rapidfuzz + pure-Python TF-IDF/LR classifier + `decide`), generated train set and hand-written holdout in `data/prefilter/`, training/eval scripts and metrics in `ml/prefilter/`. The pre-filter runs before the graph: refuse → 0 model/tool calls; flag → gate forces approval for every modify. Holdout (n=357): malicious refused 83.8%, safe wrongly refused 1.4%, unsafe flagged 100%, safe wrongly flagged 11.3% (ARCHITECTURE §15). M5: SY-01 files adapter and S-02 conformance kit DONE (CI 45811484419 on 2e8f77d; ARCHITECTURE §16). SY-02 apps (`app.open/focus/close`, process layer, shell windows excluded) and SY-04 sysinfo (psutil, read-only) are DONE (CI 46370430752 on 5f760e1; ARCHITECTURE §17). Local: 1216 pytest passed; ruff clean; `npm test`/`npm run validate` green. Week 13 report written. `uv` is in `.venv-tools/bin`, not on PATH.
-- **Blockers / decisions:** D-01: instructor agreement on file-system scope and the restricted command layer. D-02 STT engine, D-03 search API and D-04 user-browser method are still open. Known limits: the real Recycle Bin call, real app focus/close (calc is a UWP stub on Windows 11) and an approved modify in a live run are not yet checked by hand (non-TTY auto-denies); a sandbox under AppData gives a traceback, not a clean error; app/file "open" verification is best-effort.
-- **Live check 2026-12-02:** packaged apps (Notepad/Calculator on Win 11) are not found by exe path; simple app actions cost 3–6 model calls; no history between runs; pre-filter misses mixed-script tokens and harm diluted by a harmless prefix. Plan: `docs/plans/2026-12-02-live-check-fixes.md`, tasks LC-01…LC-12 (ROADMAP M5b).
-- **LC waves 1–3 done:** LC-01/02/05/09/10 and LC-03/08/11/11b/12 pushed and CI-green (CI 46929799620 on 32af5eb; ARCHITECTURE §18). Wave 3 merged: LC-04 (fast path for focus/close; fast-path modify always needs approval, §4) and LC-06 (session history in `sessions/current.json`, `--new-session`) and LC-14 (learned intent fallback for near-miss app commands: holdout 67 vs 25 fast-path actions, 0 wrong); all pushed, CI green (46949982611 on a641026). LC-13 pushed, CI green (47013202884 on cfca01f) (download-execute and credential-theft intents; fresh set malicious refused 57→61/64, safe refused 1/56). 1583 pytest passed. Pre-filter: frozen holdout malicious refused 88.3%, safe refused 1.4%; compound holdout malicious refused 82.7% after LC-13, safe refused 6.9% (weak spot).
-- **M6 started (December 3):** B-03 fixture site and B-01 managed browser merged (ARCHITECTURE §19; Playwright optional extra, smoke-tested on real Chromium). B-02 `web.search` (Tavily) and B-04 web-fix scenario merged: `deskpilot run --web-fixtures`, offline G1 test, 3 live GPT runs all completed on the solution page. 1717 pytest passed locally.
-- **UI (December 3):** U-00 research chose pywebview over Electron/Tauri/PySide6. U-01.1 AgentSession (worker thread, progress from a trace listener, UI-bound approvals, cooperative Stop `stopped_by_user`), U-01.2 island window (transparent, SetWindowRgn click-through, no taskbar button, Ctrl+Shift+Space / `--hotkey`) and U-01.3 hardening merged locally, not pushed. `deskpilot ui [--mock --sandbox --web-fixtures]` (`uv sync --extra ui`). 1786 pytest passed.
-- **Next:** the student's live test of `deskpilot ui` (goal, approval, Stop, history); then tray icon/settings (U-01), voice states; push and CI only when asked. Still open: paper choice for PACE (`reports/paper-selection.md`, due December 6); live web demo on the real internet; LC-07; S-01/S-03, SY-05; SY-03 unblocked (D-01 approved December 3).
-- **Fixed dates:** Paper selection by December 6. Final deadline December 22, 2026 23:59 UTC+05.
+- **Architecture:** Python 3.12, uv, Pydantic, LangGraph, OpenAI GPT via `langchain-openai` (configurable, default `gpt-5.6-luna`).
+  - Two policy layers: a request pre-filter (lexicon, fuzzy matching, TF-IDF + LR), which may refuse or flag but never grants; and the action gate (zones, risk classes, approvals, budgets). Callable-risk tools are gated at max(min_risk, computed risk).
+  - Adapters: files, apps, sysinfo, the restricted command layer (`command.run`), Playwright browser and Tavily search.
+  - UI: a pywebview island window driven by `ui/protocol.py` events.
+  - Details are in `docs/ARCHITECTURE.md`; the command layer is in §21.
+- **Safety invariants:** Hard-deny zones and file names (keys, `.env*`, credentials), forbidden command classes and mandatory approval for dangerous actions are code constants. Paths are checked after real-path resolution. Approvals are action-bound, single-use and expiring; the approval text always shows the full command first. All tool output is untrusted.
+- **Workflow:** The orchestrator delegates micro-tasks to Sonnet subagents (implementer → reviewer, researcher) in worktrees. Briefs and reports are in English, JSON per `docs/agent-report.schema.json`. Each run is logged in `docs/orchestration-log.md`. Security code gets bypass-hunt reviews; they caught real defects in SY-03.2 and SY-03.4.
+- **State:**
+  - M0–M3, M5 (SY-01/02/04, S-02), the LC waves and the M6 browser/search work are DONE and CI-green up to cfca01f.
+  - Local only, not pushed (CI pending):
+    - the UI island (U-01.1–.3);
+    - the SY-05 file-scenario tests;
+    - SY-03 complete: the PowerShell AST parser, the default-closed classifier and the job-object runner (2 review rounds each), and the `command.run` adapter (merge 7612200).
+  - 2999 pytest passed; ruff clean. `uv` is in `.venv-tools/bin`, not on PATH.
+- **Blockers and decisions:**
+  - D-01 is resolved (restricted command layer approved).
+  - Still open:
+    - D-02 STT engine (V-01 recommends sherpa-onnx streaming + GigaAM final + Vosk digits; the 450 MB download waits for the student's permission);
+    - D-04 user-browser method.
+  - Known limits:
+    - 8.3 short-name tests are skipped on this host;
+    - the UI has a minor busy/outcome ordering gap;
+    - Google Fonts load remotely.
+- **Next:**
+  1. The student's live check of `deskpilot ui` with a real model, including a `command.run` goal (`pip --version`, approval for `pip install`).
+  2. The SY-05 real-model run.
+  3. A C-02 test map (`docs/TEST_MAP.md`).
+  4. U-01 tray and settings.
+  5. Voice (V-02/V-04) after the download is allowed.
+  6. C-03 evaluation, the demo and the reports.
+  - Push and run CI only when asked.
+- **Fixed dates:** Paper selection (PACE, `reports/paper-selection.md`) by December 6. Final deadline December 22, 2026 23:59 UTC+05.
