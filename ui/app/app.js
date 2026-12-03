@@ -286,6 +286,8 @@ $("#new-session").onclick = () => {
 };
 island.addEventListener("click", () => { if (state === "idle") openChat(true); });
 addEventListener("keydown", e => { if (e.key === "Escape") collapse(); });
+// Clicking anywhere outside the capsule deactivates the window: fold back into the capsule.
+addEventListener("blur", () => { if (state === "chat") collapse(); });
 
 setState("idle");
 const ready = () => { callApi("page_ready"); scheduleBox(); };
