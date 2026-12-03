@@ -200,7 +200,10 @@ def _guarded(fn: Callable[[Any, ToolContext], Any]) -> Callable[[Any, ToolContex
         except FileExistsError as exc:
             raise ToolError("invalid_args", "destination already exists") from exc
         except OSError as exc:
-            if isinstance(exc, PermissionError) and exc.winerror in SHARING_VIOLATIONS:
+            if (
+                isinstance(exc, PermissionError)
+                and getattr(exc, "winerror", None) in SHARING_VIOLATIONS
+            ):
                 raise ToolError("transient", "file is in use by another program") from exc
             if isinstance(exc, FileNotFoundError | NotADirectoryError | PermissionError):
                 raise
