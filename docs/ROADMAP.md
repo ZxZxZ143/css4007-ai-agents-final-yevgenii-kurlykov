@@ -120,7 +120,7 @@ Diagnosis and order: `docs/plans/2026-12-02-live-check-fixes.md`.
 
 | ID | Task | Depends on | Par | Acceptance | Status |
 |---|---|---|---|---|---|
-| U-01 | Tray application lifecycle and minimal settings window | F-02 | j | Starts, stops, edits settings safely | IN PROGRESS (December 3: pywebview island window chosen after research U-00; `deskpilot ui` starts and stops cleanly; tray icon and settings window still TODO) |
+| U-01 | Tray application lifecycle and minimal settings window | F-02 | j | Starts, stops, edits settings safely | DONE locally (December 3, 2026): pywebview island; tray icon (Shell_NotifyIcon: show/hide, new session, settings, quit) and settings window (validated by the Settings model, atomic save, applies to the next run); 3065 tests passed; not pushed. Not hand-checked: Explorer restart re-add |
 | U-02 | Island window states: listening, transcript, executing, awaiting approval, result, error; animations | U-01 | — | Visual states demonstrable with a scripted event stream | PARTIAL (December 3: idle, executing, approval, result and error states in `ui/app/`, scripted stream via `deskpilot ui --smoke`; listening/transcript wait for voice) |
 | U-03 | Session event bus wiring UI ↔ agent | U-02, A-02 | — | UI shows real run progress; no policy logic in UI | DONE (December 3: `ui/protocol.py` + `ui/session.py` AgentSession, trace listener; offline tests; live start checked, full live goal run by the student pending) |
 | U-04 | Approval UI (expand, summary, approve/deny, voice) | U-03, V-04 | — | Approval only for the displayed action; timeout denies | PARTIAL (December 3: text approve/deny bound to approval_id, trusted clicks only, timeout and Stop deny; voice pending V-04) |
