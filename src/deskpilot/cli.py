@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import sys
 from collections.abc import Callable
 from datetime import date
@@ -13,6 +14,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 
 from deskpilot import __version__
 from deskpilot.agent import RunResult, build_deps, run_goal
+from deskpilot.agent.deps import WebHooks
 from deskpilot.agent.runner import PREFILTER_REFUSED, report_for
 from deskpilot.agent.session import SessionStore
 from deskpilot.cache import RecipeCache
@@ -20,6 +22,7 @@ from deskpilot.model import ModelConfig, ModelConfigError, create_openai_chat, l
 from deskpilot.policy import ApprovalRequest
 from deskpilot.prefilter import evaluate
 from deskpilot.settings import Settings, SettingsError, default_settings_path, load_settings
+from deskpilot.testing.web_fixtures import fixture_web, serve_fixtures
 from deskpilot.trace import Outcome
 
 ChatFactory = Callable[[str], BaseChatModel]
@@ -59,6 +62,11 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("goal", help="what the agent should do")
     run.add_argument("--mock", action="store_true", help="use mock adapters (no real desktop)")
     run.add_argument("--sandbox", type=Path, help="existing directory used as the only file zone")
+    run.add_argument(
+        "--web-fixtures",
+        action="store_true",
+        help="serve the local fixture site for this run only (web demo; loopback allowed)",
+    )
     run.add_argument("--no-cache", action="store_true", help="do not use the recipe cache")
     run.add_argument("--settings", type=Path, help="settings TOML file")
     run.add_argument("--trace", type=Path, help="trace JSONL path")
@@ -145,7 +153,26 @@ def _run(
     stdout: TextIO,
     tty: bool,
 ) -> int:
-    settings = _prepare_settings(args)
+    with contextlib.ExitStack() as stack:
+        web: WebHooks | None = None
+        kept: list[str] = []
+        settings = _prepare_settings(args)
+        if args.web_fixtures:
+            web, kept = fixture_web(stack.enter_context(serve_fixtures()))
+            settings = _with(settings, browser_allow_loopback=True)
+        return _run_with(args, settings, web, kept, chat_factory, stdin, stdout, tty)
+
+
+def _run_with(
+    args: argparse.Namespace,
+    settings: Settings,
+    web: WebHooks | None,
+    kept: list[str],
+    chat_factory: ChatFactory | None,
+    stdin: TextIO,
+    stdout: TextIO,
+    tty: bool,
+) -> int:
     base = default_settings_path().parent
     cache: RecipeCache | None = None
     if not args.no_cache and settings.cache.enabled:
@@ -168,6 +195,7 @@ def _run(
         cache=cache,
         approver=console_approver(stdin, stdout, settings.language, tty=tty),
         history=session.history_text(),
+        web=web,
     )
     result = run_goal(args.goal, deps)
     if not missing_key and result.stop_reason != PREFILTER_REFUSED:
@@ -181,6 +209,8 @@ def _run(
         print(_report(result, settings.language), file=stdout)
         print(_summary_line(result), file=stdout)
         print(f"{_TEXT[settings.language]['trace']}: {result.trace_path}", file=stdout)
+        for url in kept:
+            print(f"Kept URL: {url}", file=stdout)
     return EXIT_OK if result.outcome is Outcome.COMPLETED else EXIT_NOT_COMPLETED
 
 

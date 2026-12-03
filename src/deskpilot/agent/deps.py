@@ -7,7 +7,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from langchain_core.language_models.chat_models import BaseChatModel
 
@@ -20,6 +20,8 @@ from deskpilot.adapters import (
     register_sysinfo_tools,
     register_system_tools,
 )
+from deskpilot.adapters.browser import BrowserLayer, KeepOpenPolicy
+from deskpilot.adapters.search import SearchProvider
 from deskpilot.cache import RecipeCache
 from deskpilot.model import ModelClient, ModelConfig
 from deskpilot.policy import (
@@ -38,6 +40,16 @@ Approver = Callable[[ApprovalRequest], bool]
 
 def deny_all(_request: ApprovalRequest) -> bool:
     return False
+
+
+@dataclass(frozen=True)
+class WebHooks:
+    """Per-run replacements for the web adapters (fixture demo runs and tests)."""
+
+    search_provider: SearchProvider | None = None
+    browser_layer: BrowserLayer | None = None
+    keep: KeepOpenPolicy | None = None
+    opener: Callable[[str], None] | None = None
 
 
 @dataclass
@@ -76,14 +88,21 @@ def build_deps(
     extra_tools: Callable[[ToolRegistry], None] | None = None,
     clock: Callable[[], float] = time.monotonic,
     history: str = "",
+    web: WebHooks | None = None,
 ) -> RunDeps:
     """Build everything one run needs. `extra_tools` lets tests or later adapters add tools."""
     registry = ToolRegistry()
     register_system_tools(registry)
     register_file_tools(registry)
     register_sysinfo_tools(registry)
-    register_browser_tools(registry)
-    register_search_tools(registry)
+    web = web or WebHooks()
+    browser_args: dict[str, Any] = {"mock_layer": web.browser_layer, "keep": web.keep}
+    if web.opener is not None:
+        browser_args["opener"] = web.opener
+    register_browser_tools(registry, **browser_args)
+    register_search_tools(
+        registry, mock_provider=web.search_provider, real_provider=web.search_provider
+    )
     if extra_tools is not None:
         extra_tools(registry)
     run_id = uuid.uuid4().hex
