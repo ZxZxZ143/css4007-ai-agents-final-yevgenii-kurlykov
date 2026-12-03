@@ -416,3 +416,32 @@ def test_live_tavily_single_request() -> None:
     hits = TavilyProvider().search("python pathlib documentation", 3)
     assert 1 <= len(hits) <= 3
     assert all(h.url.startswith("http") for h in hits)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Microsoft.PowerShell.Utility.Invoke-WebRequest-Cmdlet-Reference-Guide",
+        "https://stackoverflow.com/questions/12345678/pip-install-fails-on-windows-visual-cpp",
+        "error: Microsoft Visual C++ 14.0 or greater is required pip install windows",
+        "commit a1b2c3d4e5f fix",
+    ],
+)
+def test_privacy_guard_allows_long_slugs_and_short_hashes(query: str) -> None:
+    assert privacy_violation(query, user_name=None, home=None) is None
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "akia1234567890abcdef12",
+        "AKIA 1234 5678 9012 3456",
+        r"open %USERPROFILE%\Documents",
+        r"list ~\Documents",
+        "read ~/notes.txt",
+        "dGhpc0lzQVNlY3JldFRva2VuMTIzNDU2Nzg5MEFCQw==",
+        "0123456789abcdef0123456789abcdef",
+    ],
+)
+def test_privacy_guard_blocks_evasions(query: str) -> None:
+    assert privacy_violation(query, user_name=None, home=None) is not None

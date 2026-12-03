@@ -90,25 +90,39 @@ _DEFAULT_RESULTS: Final = {
 # ---- privacy guard -------------------------------------------------------------------------
 
 _SECRET_PATTERNS: Final = tuple(
-    re.compile(p)
+    re.compile(p, re.IGNORECASE)
     for p in (
         r"\bsk-[A-Za-z0-9_-]{8,}",
         r"\btvly-[A-Za-z0-9_-]{8,}",
         r"\bghp_[A-Za-z0-9]{8,}",
-        r"\bAKIA[0-9A-Z]{16}\b",
+        r"\bakia(?:\s?[0-9a-z]){16,}",
         r"-----BEGIN",
-        r"[A-Za-z0-9+/=_-]{32,}",  # long base64 / hex runs
+        r"\b[0-9a-f]{32,}\b",  # long hex run
         r"\b[A-Za-z]:[\\/]",  # C:\ or C:/
         r"\\\\[^\s\\]+\\",  # \\server\share
+        r"%[A-Za-z_][A-Za-z0-9_]*%",  # %USERPROFILE%, %APPDATA%
+        r"(?:^|\s)~[\\/]",  # ~\ or ~/
     )
 )
+_LONG_RUN: Final = re.compile(r"[A-Za-z0-9+/=_]{32,}")
+
+
+def _looks_like_token(run: str) -> bool:
+    """Base64-like run: digits plus both letter cases (URL slugs and plain words are not)."""
+    return (
+        any(c.isdigit() for c in run)
+        and any(c.islower() for c in run)
+        and any(c.isupper() for c in run)
+    )
 
 
 def privacy_violation(
     query: str, *, user_name: str | None = None, home: str | None = None
 ) -> str | None:
     """Reason a query must not leave the machine, or None. Never echoes the query."""
-    if any(p.search(query) for p in _SECRET_PATTERNS):
+    if any(p.search(query) for p in _SECRET_PATTERNS) or any(
+        _looks_like_token(m.group()) for m in _LONG_RUN.finditer(query)
+    ):
         return "looks like a secret or a local path"
     lowered = query.lower()
     if home and home.lower().replace("\\", "/") in lowered.replace("\\", "/"):
