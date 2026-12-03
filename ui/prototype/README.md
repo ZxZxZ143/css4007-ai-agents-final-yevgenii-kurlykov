@@ -17,8 +17,10 @@ Open `index.html` in a browser (no server, no network). The bar at the bottom sw
 7. **Approval** — action-bound card (tool, path, files, voice challenge code, timeout, deny/allow).
 8. **Error** — compact red pill with a retry button.
 
-`Esc` collapses the panel back to idle. Dark theme only. Two neutral palettes at the top right (all
-colours are CSS variables): **Нейтральный** (pure greys, white as the primary accent, in the spirit of
-Vercel and Apple; default) and **Холодный** (slightly blue greys, in the spirit of Linear and Raycast).
-Colour carries meaning only: muted red for recording and errors, muted green for success, muted yellow
-for warnings and approvals (tones close to GitHub's dimmed dark theme).
+`Esc` collapses the panel back to idle.
+
+Style: strict monochrome dark theme. Flat surfaces in a few greys, white as the only primary accent,
+no gradients or glows, small corner radii. Colour carries meaning only: muted red for recording and
+errors, muted green for success, Anthropic-style orange (`#d97757`) for warnings and approvals.
+Fonts: Google Sans Flex and Google Sans Code from Google Fonts (needs network); offline the stack
+falls back to Roboto / Segoe UI and Cascadia Code. All colours are CSS variables in `:root`.
