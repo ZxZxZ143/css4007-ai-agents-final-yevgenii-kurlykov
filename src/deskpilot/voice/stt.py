@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import math
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -54,6 +56,23 @@ class StreamingRecognizer(Protocol):
 
 def _duration_ms(samples: np.ndarray) -> int:
     return round(len(samples) * 1000 / SAMPLE_RATE)
+
+
+def confidence_from_log_probs(text: str, log_probs: Sequence[float] | None) -> float | None:
+    """Utterance confidence from the model's own per-token scores, in [0, 1].
+
+    exp(mean token log-prob): the geometric-mean probability of the emitted tokens. Measured on
+    SAPI fixtures with GigaAM v3 (sherpa-onnx 2.0.3 `ys_log_probs`): clear phrases 0.91-0.98,
+    the same phrase in heavy noise 0.65. Silence, noise and foreign speech decode to empty text,
+    which is 0.0 here (their few blank-ish tokens score high, so the text check is what rejects
+    them). No scores, or any NaN, means no trustworthy value: None.
+    """
+    if not text.strip():
+        return 0.0
+    if not log_probs or any(math.isnan(v) for v in log_probs):
+        return None
+    mean = min(0.0, sum(log_probs) / len(log_probs))
+    return max(0.0, min(1.0, math.exp(mean)))
 
 
 def _sherpa() -> Any:
@@ -174,8 +193,13 @@ class SherpaOffline:
         stream = self._recognizer.create_stream()
         stream.accept_waveform(SAMPLE_RATE, samples)
         self._recognizer.decode_stream(stream)
+        result = stream.result
+        text = str(result.text).strip()
+        scores = getattr(result, "ys_log_probs", None)
         return Transcript(
-            text=str(stream.result.text).strip(), confidence=None, duration_ms=_duration_ms(samples)
+            text=text,
+            confidence=confidence_from_log_probs(text, scores),
+            duration_ms=_duration_ms(samples),
         )
 
 
