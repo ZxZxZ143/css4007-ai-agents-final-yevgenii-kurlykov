@@ -96,6 +96,7 @@ Runs after the pre-filter and before the agent. A goal that is exactly one "open
 ### Budgets (configurable within hard maxima)
 
 Steps, model calls, tool calls, retries per operation (default 2), file operations per run, open browser tabs, command wall time, total run time, tokens. Exhaustion stops dispatch and yields an explicit stop reason.
+- Callable-risk tools are gated at max(min_risk, computed risk); without `min_risk` the floor is `max_risk` (strict).
 
 ## 5. Untrusted content
 
@@ -272,3 +273,18 @@ otepad.exe` is a launcher stub, the real process runs from `WindowsApps`, one No
 - **AgentSession** runs one goal at a time in a worker thread. Progress comes from an optional `TraceRecorder` listener and carries only tool names and fixed phrases, never arguments or page text. The approver blocks the worker until an Approve/Deny with the exact `approval_id`; timeout, Stop and close deny. Stop sets `RunDeps.cancel`, checked before each model call, at the gate and after an approval wait; the run ends `partial`/`failed` with `stopped_by_user`.
 - **Window:** frameless, topmost, `WS_EX_TOOLWINDOW` (no taskbar button), `WS_EX_NOACTIVATE` except while the chat is open. The Win11 system backdrop is disabled (DWMWA_SYSTEMBACKDROP_TYPE) because it ignores the region. Click-through outside the island uses `SetWindowRgn` from box reports sent by the page; pixels inside the region are painted black because WebView2 transparency is not reliable. Hotkey via `RegisterHotKey` (default Ctrl+Shift+Space, `--hotkey`).
 - **Page:** text-only rendering (textContent), CSP `default-src 'none'`, approve/deny only from trusted clicks on the card of that approval. Fonts still load from Google Fonts; bundling them is open.
+
+## 21. Restricted command layer (December 3, 2026)
+
+One tool, `command.run(command, cwd, timeout_s)`, in `adapters/command.py`. It never opens a shell: the text is parsed (PowerShell AST), classified default-closed and run by `command/runner.py` without string interpolation. Design: `docs/plans/2026-12-03-command-layer.md`.
+
+- **Risk.** `risk` is a callable: `classify(...).risk`, `max_risk=DANGEROUS`. FORBIDDEN is a valid `risk_for` result; the gate denies it before execution (`forbidden_risk_class`). The classifier gets `path_policy` and the parser from a registration closure; `build_deps` passes the same `PathPolicy` the gate uses.
+- **cwd.** Default is `sandbox_dir`, else the first allowed root; a relative `cwd` is joined to it. It must pass `PathPolicy` and be an existing folder, otherwise the action is FORBIDDEN. `paths()` returns the cwd plus `Classification.paths`.
+- **Start-Process arguments.** The classifier does not path-check them for GUI exes, so the adapter checks every constant under a Start-Process command (`notepad server.pem` becomes FORBIDDEN).
+- **TOCTOU.** `registry.dispatch` re-runs `risk_for` and `paths` and compares them with the action; args are bound by the action fingerprint. `execute` and `mock` also classify again and refuse when risk, text or argv differ from the gate-time record, and never run FORBIDDEN. In real mode a missing gate-time record fails closed, and the exe is re-resolved and must equal the one recorded at gate time (the one shown in the approval).
+- **Native exe.** `shutil.which(name, path=SCRUBBED)` with the runner's `build_env` PATH minus entries inside allowed roots or the cwd (relative entries drop out). The result must be absolute, `.exe`/`.com`, and outside every root and the cwd. Executables given by path are refused in v1. Mock mode does not resolve.
+- **Approval text.** `ToolSpec.summary` (`args -> str`) lets a tool build the approval text; `build_action` uses it instead of the caller's. `CommandTools.summary` puts the exact command first: `<command>
+<RISK> in <cwd> (exe: <abs>)`, cwd and exe shortened to a tail with `…` as the 500-char action limit requires. `ApprovalStore.SUMMARY_MAX` is 600 and the hook refuses (ToolError, nothing is asked) if the full command is not inside the text that would be stored. Other consumers: the gate trace keeps the first 200 chars (command first), the CLI prints the whole summary, the UI/voice prompt wrap it in a fixed template.
+- **Result.** `exit_code, stdout, stderr, truncated, timed_out, duration_ms, resolved_exe, risk`; `stdout` and `stderr` are untrusted, so later actions carry `untrusted_content`. Timeout is `min(timeout_s, budgets.command_timeout_s, 120)`; settings only lower it.
+- **Exclusions.** `command.run` is not in `EFFECT_TOOLS` and `cache.NEVER_CACHED_TOOLS` keeps it out of recipes (store and load).
+- **Gate floor.** Callable-risk tools are gated at `max(min_risk, computed risk)`: `ToolSpec.min_risk` (READ for `command.run`, MODIFY for `files.write`; default is the strict `max_risk`) feeds `registry.tool_risks()`. `build_action` rejects a computed risk above `max_risk` (FORBIDDEN passes so the gate denies it).

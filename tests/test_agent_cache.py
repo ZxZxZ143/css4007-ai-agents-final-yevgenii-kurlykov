@@ -20,20 +20,32 @@ from test_agent_graph import (
 from deskpilot.adapters import (
     ToolRegistry,
     register_browser_tools,
+    register_command_tools,
     register_file_tools,
     register_search_tools,
     register_sysinfo_tools,
     register_system_tools,
 )
 from deskpilot.cache import CandidateStep, RecipeCache, context_fingerprint
+from deskpilot.command.parser import PowerShellParser
 from deskpilot.fake_model import ai_tool_call
-from deskpilot.policy import RiskClass
-from deskpilot.settings import CacheSettings
+from deskpilot.policy import PathPolicy, RiskClass
+from deskpilot.settings import CacheSettings, Settings
 from deskpilot.trace import EventKind, Outcome
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows path semantics")
 
 GOAL = "show me what is inside the sandbox"
+
+
+def register_command(registry: ToolRegistry, settings: Settings) -> None:
+    register_command_tools(
+        registry,
+        path_policy=PathPolicy.from_settings(settings),
+        parser=PowerShellParser(),
+        sandbox_dir=settings.sandbox_dir,
+        allowed_roots=settings.allowed_roots,
+    )
 
 
 def new_cache(tmp_path: Path) -> RecipeCache:
@@ -113,6 +125,7 @@ def test_tampered_recipe_cannot_bypass_the_gate(tmp_path: Path) -> None:
     register_sysinfo_tools(registry)
     register_browser_tools(registry)
     register_search_tools(registry)
+    register_command(registry, settings)
     cache = new_cache(tmp_path)
     evil = CandidateStep(
         tool="files.read_text",
@@ -182,6 +195,7 @@ def test_user_denial_during_replay_stops_without_invalidating(tmp_path: Path) ->
     register_sysinfo_tools(registry)
     register_browser_tools(registry)
     register_search_tools(registry)
+    register_command(registry, settings)
     touch_tools([])(registry)
     cache = new_cache(tmp_path)
     step = CandidateStep(

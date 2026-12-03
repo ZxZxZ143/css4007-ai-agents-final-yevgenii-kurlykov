@@ -19,13 +19,14 @@ from typing import IO, Literal, Protocol
 import psutil
 from pydantic import BaseModel, ConfigDict
 
-# TODO(SY-03.4): import from ceilings
-COMMAND_HARD_TIMEOUT_S = 120
-COMMAND_OUTPUT_HEAD = 2500
-COMMAND_OUTPUT_TAIL = 1400
-COMMAND_OUTPUT_MAX_LINES = 200
-COMMAND_DRAIN_MAX_BYTES = 4 * 1024 * 1024
-POWERSHELL_EXE = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+from deskpilot.command.ceilings import (
+    COMMAND_DRAIN_MAX_BYTES,
+    COMMAND_HARD_TIMEOUT_S,
+    COMMAND_OUTPUT_HEAD,
+    COMMAND_OUTPUT_MAX_LINES,
+    COMMAND_OUTPUT_TAIL,
+    POWERSHELL_EXE,
+)
 
 _log = logging.getLogger(__name__)
 _JOB_KILL_ON_CLOSE = 0x2000

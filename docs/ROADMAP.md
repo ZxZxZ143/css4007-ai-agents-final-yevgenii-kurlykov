@@ -71,7 +71,7 @@ Statuses: TODO, IN_PROGRESS, BLOCKED, REVIEW, DONE. DONE requires verified accep
 |---|---|---|---|---|---|
 | SY-01 | Files: list, search, read text (bounded), create folder/file, write, rename, move, copy, delete to Recycle Bin | P-05, S-02 | f | All tools zone-checked for source and destination; sandbox tests | DONE (2026-11-26; CI 45811484419 on 2e8f77d) |
 | SY-02 | Apps: open/focus/close from allowlist | S-02 | f | Non-allowlisted app denied; tests with mock process layer | DONE (2026-11-30; CI 46370430752 on 5f760e1); live check 2026-12-02 failed on packaged apps → LC-01 |
-| SY-03 | Command layer: PowerShell AST parse, classification, timeout, output bound | P-05, S-02, D-01 | f | Forbidden-command test table denied before execution; unknown → approval | TODO |
+| SY-03 | Command layer: PowerShell AST parse, classification, timeout, output bound | P-05, S-02, D-01 | f | Forbidden-command test table denied before execution; unknown → approval | IN PROGRESS: SY-03.1-.3 merged; SY-03.4 (adapter, wiring) done pending review |
 | SY-04 | System info: processes, disk space, network, battery (read-only) | SY-03 or psutil | — | Read-only, bounded output | DONE (2026-11-30; CI 46370430752 on 5f760e1) |
 | SY-05 | Multi-step file scenario end to end (e.g. collect this week's PDFs into a folder and write a list) | SY-01, A-06 | — | Real-model run in sandbox: plan, approval, retry on locked file, verified outcome | PARTIAL (December 3: offline scenario tests/test_scenario_files.py: happy path, locked-file retry, stays-locked stop, outside-zone deny, denied approval; files.search date filter; real-model run pending) |
 

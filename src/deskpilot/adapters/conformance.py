@@ -272,6 +272,8 @@ def check_adapter(
                 except ValidationError:
                     continue
                 _check_risk(spec, args, rep)
+                if "risk" in rep.checks(spec.name):
+                    continue  # build_action refuses a risk above the ceiling
                 _check_mock(spec, args, ctx, reset, rep)
                 if reset is not None:
                     reset()

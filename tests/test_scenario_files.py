@@ -156,7 +156,7 @@ def test_happy_path_copies_recent_pdfs_and_writes_list(tmp_path: Path) -> None:
         "files.search": {("allow", "read_allowed")},
         "files.create_folder": {("needs_approval", "modify_approval_required")},
         "files.copy": {("needs_approval", "modify_approval_required")},
-        "files.write": {("needs_approval", "dangerous_approval_required")},  # gate assumes max risk
+        "files.write": {("needs_approval", "modify_approval_required")},
     }
     assert [r.tool for r in sc.approver.asked] == [s.tool for s in result.steps[1:]]
 
