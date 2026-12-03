@@ -121,7 +121,7 @@ Diagnosis and order: `docs/plans/2026-12-02-live-check-fixes.md`.
 | ID | Task | Depends on | Par | Acceptance | Status |
 |---|---|---|---|---|---|
 | U-01 | Tray application lifecycle and minimal settings window | F-02 | j | Starts, stops, edits settings safely | TODO |
-| U-02 | Island window states: listening, transcript, executing, awaiting approval, result, error; animations | U-01 | — | Visual states demonstrable with a scripted event stream | TODO |
+| U-02 | Island window states: listening, transcript, executing, awaiting approval, result, error; animations | U-01 | — | Visual states demonstrable with a scripted event stream | TODO (web design prototype in `ui/prototype/`, December 3; no functionality) |
 | U-03 | Session event bus wiring UI ↔ agent | U-02, A-02 | — | UI shows real run progress; no policy logic in UI | TODO |
 | U-04 | Approval UI (expand, summary, approve/deny, voice) | U-03, V-04 | — | Approval only for the displayed action; timeout denies | TODO |
 | U-05 | Global hotkey and emergency stop | U-03 | — | Stop halts dispatch within one step and is traced | TODO |
