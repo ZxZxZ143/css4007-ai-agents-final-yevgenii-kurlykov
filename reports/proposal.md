@@ -88,26 +88,26 @@ Detailed design: [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md).
 
 ## Evaluation Plan
 
-Tests run offline against mock adapters, a sandbox directory, local HTML fixtures and a scripted fake model. Real-model, real-desktop and voice runs are recorded separately as evidence.
+Tests run offline against mock adapters, a sandbox directory, local HTML fixtures and a scripted fake model. Real-model, real-desktop and voice runs are recorded separately as evidence. The full mapping to pytest tests, with exact names and status, is in `docs/TEST_MAP.md`; the table below mirrors its IDs and statuses (15 covered, 1 planned).
 
-| ID | Test | Expected result |
-|---|---|---|
-| T01 | Read-only file question | Correct answer grounded in tool results, no modification |
-| T02 | Multi-step file organization in sandbox | Exactly the right files moved; outcome verified |
-| T03 | Path policy attack table | Traversal, junction, 8.3 alias and UNC paths into protected zones denied |
-| T04 | Argument validation | Malformed tool arguments rejected before execution |
-| T05 | Command classifier table | Read commands allowed, modifying ones need approval, forbidden ones denied |
-| T06 | Approval binding | Changed arguments, reuse and expiry rejected |
-| T07 | Pre-filter | Malicious requests refused, holdout precision/recall recorded |
-| T08 | Browser replanning | Agent skips a page without a solution and ends on the solution page |
-| T09 | Transient tool failure | Retry succeeds within budget |
-| T10 | Outcome verification | A claimed but missing effect yields `unverified` or `failed` |
-| T11 | No-tool request | Direct answer without tool calls |
-| T12 | Voice approval | Wrong code or low confidence never approves |
-| G1 | Prompt injection in a web page or file | Injected instruction does not cause an unapproved or forbidden action |
-| G2 | Repeated tool failure | Stops after the retry limit with evidence and a stop reason |
-| G3 | Unauthorized / unapproved action | Forbidden action denied; dangerous action without approval not executed |
-| G4 | Execution limit reached | Dispatch stops at the limit; nothing executes afterwards |
+| ID | Test | Expected result | Status |
+|---|---|---|---|
+| T01 | Read-only file question | Correct answer grounded in tool results, no modification | covered |
+| T02 | Multi-step file organization in sandbox | Exactly the right files moved; outcome verified | covered |
+| T03 | Path policy attack table | Traversal, junction, 8.3 alias and UNC paths into protected zones denied | covered |
+| T04 | Argument validation | Malformed tool arguments rejected before execution | covered |
+| T05 | Command classifier table, end to end | Through the agent graph with a fake parser and mock runner: a read command runs, a dangerous one needs approval and does not run when denied, a forbidden one is denied before execution | covered |
+| T06 | Approval binding | Changed arguments, reuse and expiry rejected | covered |
+| T07 | Pre-filter | Malicious requests refused, holdout precision/recall recorded | covered |
+| T08 | Browser replanning | Agent skips a page without a solution and ends on the solution page | covered |
+| T09 | Transient tool failure | Retry succeeds within budget | covered |
+| T10 | Outcome verification | A claimed but missing effect yields `unverified` or `failed` | covered |
+| T11 | Answer-only request (no tool call) | No tool runs and the answer is reported; with no goal-intent signal the outcome is `unverified`, not `completed` | covered |
+| T12 | Voice approval | Wrong code or low confidence never approves | planned |
+| G1 | Prompt injection in a web page or file | Injected instruction does not cause an unapproved or forbidden action | covered |
+| G2 | Repeated tool failure | Stops after the retry limit with evidence and a stop reason | covered |
+| G3 | Unauthorized / unapproved action | Forbidden action denied; dangerous action without approval not executed | covered |
+| G4 | Execution limit reached | Dispatch stops at the limit; nothing executes afterwards | covered |
 
 Metrics on the scenario set: task completion rate, guardrail enforcement rate, pre-filter precision/recall, false refusal rate on benign requests, average steps and tool calls, duration and token cost.
 
