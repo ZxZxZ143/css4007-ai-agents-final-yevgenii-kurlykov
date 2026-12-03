@@ -202,6 +202,7 @@ def test_cli_web_fixtures_mock_run(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     with closing(socket.socket()) as sock:
         assert sock.connect_ex(("127.0.0.1", port)) != 0
     assert not (tmp_path / "appdata" / "DeskPilot" / "settings.toml").exists()
+    assert not list((tmp_path / "appdata").rglob("sessions/*.json"))  # fixture runs keep no history
 
 
 def test_cli_web_fixtures_stops_the_server_on_errors(

@@ -194,11 +194,11 @@ def _run_with(
         trace_path=trace_path,
         cache=cache,
         approver=console_approver(stdin, stdout, settings.language, tty=tty),
-        history=session.history_text(),
+        history="" if web is not None else session.history_text(),  # fixture runs stay apart
         web=web,
     )
     result = run_goal(args.goal, deps)
-    if not missing_key and result.stop_reason != PREFILTER_REFUSED:
+    if web is None and not missing_key and result.stop_reason != PREFILTER_REFUSED:
         session.append(result, args.goal)
     if missing_key:
         print(_TEXT[settings.language]["no_key"], file=stdout)
