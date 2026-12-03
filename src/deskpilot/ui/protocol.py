@@ -1,0 +1,124 @@
+"""Messages between the desktop UI and the agent session (transport-agnostic JSON).
+
+Events go from Python to the UI, commands go from the UI to Python. The UI holds no policy
+logic: it only shows events and sends commands. Text fields that may carry model or web
+output (`text`, `report`, `summary`) are untrusted and must be rendered as plain text.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+
+GOAL_MAX = 2000
+TEXT_MAX = 4000
+
+
+class _Msg(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+# ---- events: Python -> UI ----
+
+
+class Ready(_Msg):
+    type: Literal["ready"] = "ready"
+    version: str
+    mode: Literal["mock", "real"]
+    language: Literal["ru", "en"]
+
+
+class RunStarted(_Msg):
+    type: Literal["run_started"] = "run_started"
+    run_id: str
+    goal: str = Field(max_length=GOAL_MAX)
+
+
+class Progress(_Msg):
+    type: Literal["progress"] = "progress"
+    run_id: str
+    step: int = Field(ge=0)
+    tool: str
+    status: Literal["started", "ok", "error", "denied", "thinking"]
+    text: str = Field(default="", max_length=300)
+
+
+class ApprovalAsk(_Msg):
+    type: Literal["approval_request"] = "approval_request"
+    approval_id: str
+    run_id: str
+    tool: str
+    summary: str = Field(max_length=TEXT_MAX)
+    expires_at: str  # ISO 8601, timezone-aware
+
+
+class ApprovalDone(_Msg):
+    type: Literal["approval_resolved"] = "approval_resolved"
+    approval_id: str
+    approved: bool
+    reason: Literal["user", "timeout", "stopped", "closed"]
+
+
+class RunOutcome(_Msg):
+    type: Literal["outcome"] = "outcome"
+    run_id: str
+    outcome: Literal["completed", "partial", "failed", "unverified"]
+    stop_reason: str
+    report: str = Field(max_length=TEXT_MAX)
+    steps: int = Field(ge=0)
+    kept_urls: tuple[str, ...] = ()
+
+
+class UiError(_Msg):
+    type: Literal["error"] = "error"
+    message: str = Field(max_length=500)
+
+
+UiEvent = Annotated[
+    Ready | RunStarted | Progress | ApprovalAsk | ApprovalDone | RunOutcome | UiError,
+    Field(discriminator="type"),
+]
+
+# ---- commands: UI -> Python ----
+
+
+class SubmitGoal(_Msg):
+    type: Literal["submit_goal"] = "submit_goal"
+    text: str = Field(min_length=1, max_length=GOAL_MAX)
+
+
+class Approve(_Msg):
+    type: Literal["approve"] = "approve"
+    approval_id: str = Field(min_length=1)
+
+
+class Deny(_Msg):
+    type: Literal["deny"] = "deny"
+    approval_id: str = Field(min_length=1)
+
+
+class Stop(_Msg):
+    type: Literal["stop"] = "stop"
+
+
+class NewSession(_Msg):
+    type: Literal["new_session"] = "new_session"
+
+
+UiCommand = Annotated[
+    SubmitGoal | Approve | Deny | Stop | NewSession,
+    Field(discriminator="type"),
+]
+
+EVENTS: TypeAdapter[UiEvent] = TypeAdapter(UiEvent)
+COMMANDS: TypeAdapter[UiCommand] = TypeAdapter(UiCommand)
+
+
+def parse_command(data: object) -> UiCommand:
+    """Validate a command coming from the UI. Raises pydantic.ValidationError on bad input."""
+    return COMMANDS.validate_python(data)
+
+
+def event_json(event: UiEvent) -> str:
+    return EVENTS.dump_json(event).decode("utf-8")
