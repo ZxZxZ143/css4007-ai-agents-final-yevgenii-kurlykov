@@ -30,7 +30,7 @@ from deskpilot.policy.types import ActionRequest, ApprovalChannel
 TEXT_TTL_S: Final = 120
 VOICE_TTL_S: Final = 30
 VOICE_MIN_CONFIDENCE: Final = 0.8
-SUMMARY_MAX: Final = 200
+SUMMARY_MAX: Final = 600
 
 
 class ApprovalStatus(StrEnum):

@@ -13,7 +13,7 @@ import os
 import shutil
 from collections import OrderedDict, defaultdict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
@@ -27,6 +27,7 @@ from deskpilot.command.ceilings import COMMAND_HARD_TIMEOUT_S, COMMAND_MAX_CHARS
 from deskpilot.command.classify import Classification, classify
 from deskpilot.command.parser import Parser
 from deskpilot.command.runner import ExecPlan, MockRunner, RealRunner, Runner, build_env
+from deskpilot.policy.approvals import SUMMARY_MAX
 from deskpilot.policy.paths import PathPolicy
 from deskpilot.policy.types import RiskClass
 
@@ -36,6 +37,7 @@ _CWD_CHARS: Final = 260
 _NATIVE_SUFFIXES: Final = (".exe", ".com")
 _VALUE_TYPES: Final = frozenset({"StringConstantExpressionAst", "ConstantExpressionAst"})
 _SEEN_MAX: Final = 64
+_CONTEXT_CHARS: Final = 60
 
 Which = Callable[..., str | None]
 _SeenKey = tuple[str, str | None, int]
@@ -66,6 +68,12 @@ class _Assessment:
     cwd: Path | None
     cls: Classification | None
     reason: str = ""
+    exe: str | None = None  # resolved native exe (real mode), shown in the approval text
+
+
+def _short(text: str, limit: int) -> str:
+    """The text itself when short, else an ellipsis plus its last `limit - 1` characters."""
+    return text if len(text) <= limit else "…" + text[len(text) - limit + 1 :]
 
 
 def _norm(path: str | Path) -> str:
@@ -155,8 +163,20 @@ class CommandTools:
                 return _Assessment(RiskClass.FORBIDDEN, cwd, cls, reason)
         return _Assessment(cls.risk, cwd, cls, reason)
 
+    def _exe_for(self, found: _Assessment) -> str | None:
+        """The exe a native command would run (real mode only); None when unresolvable."""
+        if not self._real_mode or found.cls is None or found.cls.kind != "native":
+            return None
+        if found.cwd is None or found.risk is RiskClass.FORBIDDEN:
+            return None
+        try:
+            return self.resolve_exe(found.cls.argv[0], found.cwd)
+        except ToolError:
+            return None
+
     def risk(self, args: CommandRunArgs) -> RiskClass:
-        found = self.assess(args)
+        found = replace(self.assess(args), exe=None)
+        found = replace(found, exe=self._exe_for(found))
         self._seen[args.command, args.cwd, args.timeout_s] = found
         while len(self._seen) > _SEEN_MAX:
             self._seen.popitem(last=False)
@@ -189,22 +209,32 @@ class CommandTools:
     # -- execution -------------------------------------------------------------------
 
     def summary(self, args: CommandRunArgs) -> str:
-        """Approval text built by code: risk, cwd, exact command, resolved exe for natives."""
+        """Approval text built by code: the exact command first, then risk, cwd and exe.
+
+        Refuses (ToolError) when the stored approval text could hide any of the command.
+        """
         found = self.assess(args)
-        text = f"{found.risk.value.upper()} in {found.cwd}: {args.command}"
-        native = found.cls is not None and found.cls.kind == "native"
-        if native and found.cls is not None and found.cwd is not None and self._real_mode:
-            try:
-                text += f" (exe: {self.resolve_exe(found.cls.argv[0], found.cwd)})"
-            except ToolError:
-                text += " (exe: unresolved)"
-        return text[:MAX_SUMMARY_CHARS]
+        command = args.command.strip()
+        budget = MAX_SUMMARY_CHARS - len(command) - 1
+        exe = self._exe_for(found)
+        for limit in range(_CONTEXT_CHARS, 7, -4):
+            context = f"{found.risk.value.upper()} in {_short(str(found.cwd), limit)}"
+            if self._real_mode and found.cls is not None and found.cls.kind == "native":
+                context += f" (exe: {_short(exe, limit) if exe else 'unresolved'})"
+            if len(context) <= budget:
+                break
+        text = f"{command}\n{context}"[:MAX_SUMMARY_CHARS]
+        if command not in text or len(text) > SUMMARY_MAX:
+            raise ToolError("permission", "approval text would hide the command")
+        return text
 
     def _run(self, args: CommandRunArgs, ctx: ToolContext, runner: Runner) -> CommandRunResult:
         found = self.assess(args)
         if found.risk is RiskClass.FORBIDDEN or found.cwd is None or found.cls is None:
             raise ToolError("permission", f"command refused: {found.reason}"[:200])
         before = self._seen.get((args.command, args.cwd, args.timeout_s))
+        if before is None and ctx.mode == "real":
+            raise ToolError("permission", "no policy-time classification for this command")
         if before is not None and (
             found.risk is not before.risk
             or found.cls.text != (before.cls.text if before.cls else None)
@@ -214,7 +244,10 @@ class CommandTools:
         cls = found.cls
         argv = cls.argv
         if cls.kind == "native" and ctx.mode == "real":
-            argv = (self.resolve_exe(cls.argv[0], found.cwd), *cls.argv[1:])
+            exe = self.resolve_exe(cls.argv[0], found.cwd)
+            if before is None or before.exe != exe:
+                raise ToolError("permission", "executable changed after the policy check")
+            argv = (exe, *cls.argv[1:])
         budget = ctx.settings.budgets.command_timeout_s
         timeout = min(args.timeout_s, budget, COMMAND_HARD_TIMEOUT_S)
         assert cls.kind is not None

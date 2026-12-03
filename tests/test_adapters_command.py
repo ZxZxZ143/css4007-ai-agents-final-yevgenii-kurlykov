@@ -14,7 +14,7 @@ import pytest
 from deskpilot.adapters import ToolContext, ToolRegistry, register_command_tools
 from deskpilot.adapters import command as command_module
 from deskpilot.adapters.base import ToolError, ToolOutcome
-from deskpilot.adapters.command import CommandRunArgs, CommandTools
+from deskpilot.adapters.command import CommandRunArgs, CommandTools, _short
 from deskpilot.adapters.conformance import assert_conformant
 from deskpilot.agent import build_deps, run_goal
 from deskpilot.agent.session import EFFECT_TOOLS
@@ -194,7 +194,7 @@ def test_read_and_modify_commands_run_once_approved(env: Env) -> None:
 
 def test_dangerous_needs_approval_and_summary_has_exact_text(env: Env) -> None:
     summary = env.tools.summary(CommandRunArgs(command=DANGEROUS_CMD))
-    assert summary == f"DANGEROUS in {env.root.resolve()}: {DANGEROUS_CMD}"
+    assert summary == f"{DANGEROUS_CMD}\nDANGEROUS in {_short(str(env.root.resolve()), 60)}"
     action = env.registry.build_action(
         "run1", "command.run", {"command": DANGEROUS_CMD}, summary=summary
     )
@@ -212,7 +212,7 @@ def test_approval_request_carries_the_code_built_summary(env: Env) -> None:
     action = env.action(DANGEROUS_CMD)  # no caller summary: the spec hook builds it
     decision = env.gate.evaluate(action)
     request = env.gate.request_approval(action, decision)
-    assert request.summary == f"DANGEROUS in {env.root.resolve()}: {DANGEROUS_CMD}"
+    assert request.summary == f"{DANGEROUS_CMD}\nDANGEROUS in {_short(str(env.root.resolve()), 60)}"
     assert action.summary == request.summary
 
 
@@ -398,7 +398,9 @@ def real_env(tmp: Path, path_entries: list[str] | None = None, **kw: Any) -> tup
 def test_native_resolves_to_an_absolute_exe_on_the_scrubbed_path(tmp_path: Path) -> None:
     good = make_exe(tmp_path / "bin")
     env, _ = real_env(tmp_path, [str(good.parent)])
-    result = env.tools.execute(CommandRunArgs(command="git status"), env.ctx)
+    args = CommandRunArgs(command="git status")
+    env.tools.risk(args)  # the gate-time record, with the resolved exe
+    result = env.tools.execute(args, env.ctx)
     plan: ExecPlan = env.runner.calls[0]
     assert plan.kind == "native" and plan.argv[1:] == ("status",)
     assert Path(plan.argv[0]).samefile(good) and os.path.isabs(plan.argv[0])
@@ -408,8 +410,10 @@ def test_native_resolves_to_an_absolute_exe_on_the_scrubbed_path(tmp_path: Path)
 def test_exe_in_cwd_is_never_chosen(tmp_path: Path) -> None:
     env, _ = real_env(tmp_path)
     make_exe(env.root, "git.exe")
+    args = CommandRunArgs(command="git status")
+    env.tools.risk(args)
     with pytest.raises(ToolError) as caught:
-        env.tools.execute(CommandRunArgs(command="git status"), env.ctx)
+        env.tools.execute(args, env.ctx)
     assert caught.value.kind == "not_found"
     assert env.runner.calls == []
 
@@ -466,12 +470,67 @@ def test_executables_given_by_path_are_refused(env: Env, name: str) -> None:
 
 def test_summary_names_the_resolved_exe_for_natives(tmp_path: Path) -> None:
     good = make_exe(tmp_path / "bin")
-    env = Env(tmp_path, mode="real", env={"PATH": str(good.parent), "SystemRoot": "C:\\Windows"})
+    env, _ = real_env(tmp_path, [str(good.parent)])
     summary = env.tools.summary(CommandRunArgs(command="pip install ."))
-    assert summary.startswith("DANGEROUS in ") and "pip install ." in summary
+    assert summary.startswith("pip install .\nDANGEROUS in ")
     only_git = env.tools.summary(CommandRunArgs(command="git status"))
-    assert only_git.lower().endswith(f"(exe: {good})".lower())
+    assert only_git.startswith("git status\nREAD in ")
+    assert only_git.lower().endswith(f"(exe: {_short(str(good), 60)})".lower())
     assert len(only_git) <= 500
+
+
+def test_real_mode_execute_needs_a_gate_time_record(tmp_path: Path) -> None:
+    good = make_exe(tmp_path / "bin")
+    env, _ = real_env(tmp_path, [str(good.parent)])
+    with pytest.raises(ToolError) as caught:
+        env.tools.execute(CommandRunArgs(command="git status"), env.ctx)
+    assert caught.value.kind == "permission"
+    assert env.runner.calls == []
+
+
+def test_exe_that_changes_after_the_policy_check_is_refused(tmp_path: Path) -> None:
+    first = make_exe(tmp_path / "bin1")
+    second = make_exe(tmp_path / "bin2")
+    env, source = real_env(tmp_path, [str(first.parent)])
+    args = CommandRunArgs(command="git status")
+    env.tools.risk(args)
+    source["PATH"] = str(second.parent)
+    with pytest.raises(ToolError) as caught:
+        env.tools.execute(args, env.ctx)
+    assert caught.value.kind == "permission"
+    assert env.runner.calls == []
+
+
+def test_long_command_and_long_cwd_are_stored_verbatim_in_the_approval(tmp_path: Path) -> None:
+    command = "unknown.exe " + "x" * 387  # 399 chars; the tail is what an attacker would hide
+    base = GOLDEN["unknown.exe"]
+    cmd = next(n for n in base.nodes if n.type == "CommandAst")
+    head = next(n for n in base.nodes if n.type == "StringConstantExpressionAst")
+    tail = head.model_copy(
+        update={"index": len(base.nodes), "value": "x" * 387, "parent": cmd.index}
+    )
+    parsed = ParseResult(text=command, nodes=(*base.nodes, tail), errors=())
+    env = Env(tmp_path, parser=FakeParser({command: parsed}))
+    deep = env.root / ("d" * 80) / ("e" * 80)
+    deep.mkdir(parents=True)
+    cwd = str(deep.relative_to(env.root))
+    action = env.action(command, cwd=cwd)
+    assert action.risk_class is RiskClass.DANGEROUS
+    decision = env.gate.evaluate(action)
+    request = env.gate.request_approval(action, decision)
+    assert command in request.summary
+    assert request.summary.startswith(command + "\nDANGEROUS in ")
+
+
+def test_summary_refuses_when_the_approval_text_could_hide_the_command(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(command_module, "SUMMARY_MAX", 10)
+    with pytest.raises(ToolError):
+        env.tools.summary(CommandRunArgs(command=DANGEROUS_CMD))
+    with pytest.raises(ToolError):
+        env.action(DANGEROUS_CMD)
+    assert env.runner.calls == []
 
 
 # -- timeout, result, untrusted -------------------------------------------------

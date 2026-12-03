@@ -158,11 +158,11 @@ def test_summary_fallback_and_bounds(store):
     req = store.request(act(summary=""), TEXT)
     assert req.summary.startswith("files.delete {")
     long = store.request(act(summary=""), TEXT, summary="x" * 900)
-    assert len(long.summary) == 200
+    assert len(long.summary) == 600
     explicit = store.request(act(), TEXT, summary="Своя сводка")
     assert explicit.summary == "Своя сводка"
     big = store.request(act(summary="", args={"k": "v" * 900}), TEXT)
-    assert 0 < len(big.summary) <= 200
+    assert 0 < len(big.summary) <= 600
 
 
 def test_voice_code_range_and_determinism(clock):
