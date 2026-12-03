@@ -18,6 +18,8 @@ let state = "idle";
 let running = false;
 let approval = null; // { id, card } while the user is asked
 let epoch = 0;       // bumped on "new dialog" to cancel running text streams
+const voice = { on: false, state: "idle", purpose: "goal" }; // mirrors the Python controller
+const VOICE_PLACEHOLDER = { loading: "Загружаю голосовую модель…", listening: "Слушаю…", transcribing: "Распознаю…" };
 
 const api = () => (window.pywebview && window.pywebview.api) || null;
 const callApi = (name, ...args) => { const a = api(); return a ? a[name](...args).catch(() => "") : Promise.resolve(""); };
@@ -61,16 +63,23 @@ function setSub(text, color) {
   dot.style.background = color || "var(--ok)";
   sub.append(dot, text);
 }
+function refreshInput() {
+  const busy = voice.state !== "idle";
+  input.readOnly = busy;
+  input.placeholder = VOICE_PLACEHOLDER[voice.state] || (running ? "Агент работает…" : "Напишите, что сделать");
+  document.querySelectorAll(".mic-btn, .ap-mic").forEach(b => { b.dataset.voice = voice.state; });
+}
 function setRunning(on) {
   running = on;
   $("#ch-stop").hidden = !on;
-  input.placeholder = on ? "Агент работает…" : "Напишите, что сделать";
+  refreshInput();
 }
 function openChat(userInitiated) {
   setState("chat", approval ? "warn" : undefined);
   if (userInitiated) callApi("activate").then(() => setTimeout(() => input.focus(), 60));
 }
 function collapse() {
+  if (voice.state !== "idle") send({ type: "voice_cancel" }); // Esc / collapse stop listening
   if (approval) return; // the question stays visible until answered
   setState(running ? "thinking" : "idle");
 }
@@ -149,10 +158,17 @@ function showApproval(a) {
   timer.appendChild(bar);
   const btns = el("div", "ap-btns");
   const deny = el("button", "deny", "Отклонить"), allow = el("button", "allow", "Подтвердить");
-  btns.append(deny, allow);
-  card.append(head, rows, timer, btns);
+  const isVoice = a.channel === "voice";
+  if (isVoice) {
+    const mic = el("button", "ap-mic", "🎤"); mic.title = "Ответить голосом"; mic.dataset.voice = voice.state;
+    mic.disabled = !voice.on; mic.onclick = toggleMic;
+    btns.append(deny, mic, allow);
+  } else btns.append(deny, allow);
+  card.append(head, rows);
+  if (isVoice) card.append(el("div", "ap-code", a.prompt));
+  card.append(timer, btns);
   history.appendChild(card); scrollDown();
-  approval = { id: a.approval_id, card };
+  approval = { id: a.approval_id, card, voice: isVoice, anchor: timer };
   // Approvals leave only through an explicit click on this card's own buttons.
   allow.onclick = e => { if (e.isTrusted && approval && approval.id === a.approval_id) send({ type: "approve", approval_id: a.approval_id }); };
   deny.onclick = e => { if (e.isTrusted && approval && approval.id === a.approval_id) send({ type: "deny", approval_id: a.approval_id }); };
@@ -160,6 +176,7 @@ function showApproval(a) {
 function resolveApproval(d) {
   if (!approval || approval.id !== d.approval_id) return;
   const { card } = approval; approval = null;
+  if (voice.state !== "idle" && voice.purpose === "approval") send({ type: "voice_cancel" });
   const ok = d.approved;
   card.className = "approve";
   card.style.borderColor = ok ? "rgba(var(--ok-rgb),.35)" : "var(--line)";
@@ -173,6 +190,27 @@ function resolveApproval(d) {
   if (running) setState("thinking");
 }
 
+/* ---------- voice (push-to-talk; the transcript is plain untrusted text) ---------- */
+function toggleMic(e) {
+  if (!e.isTrusted || !voice.on) return;
+  if (voice.state === "listening") send({ type: "voice_stop" });
+  else if (voice.state !== "idle") send({ type: "voice_cancel" });
+  else if (approval && approval.voice) send({ type: "voice_start", purpose: "approval", approval_id: approval.id });
+  else if (!running) send({ type: "voice_start", purpose: "goal" });
+}
+function approvalNote(text) {
+  if (!approval) return;
+  const old = approval.card.querySelector(".ap-note");
+  if (old) old.remove();
+  approval.card.insertBefore(el("div", "ap-note", text), approval.anchor);
+}
+function submitInput() {
+  const text = input.value.trim();
+  if (!text || running || voice.state !== "idle") return;
+  send({ type: "submit_goal", text }).then(err => { if (err) setSub("ошибка команды", "var(--err)"); });
+  input.value = ""; input.classList.remove("partial");
+}
+
 /* ---------- events from Python ---------- */
 const handlers = {
   ready(e) { setSub(e.mode === "mock" ? "готов · mock" : "готов"); if (!running) setState("idle"); },
@@ -183,6 +221,33 @@ const handlers = {
   progress(e) { setThinking(progressLabel(e), e.tool); },
   approval_request: showApproval,
   approval_resolved: resolveApproval,
+  approval_fallback(e) { // one spoken try per approval: the text buttons stay
+    if (!approval || approval.id !== e.approval_id) return;
+    approval.voice = false;
+    const mic = approval.card.querySelector(".ap-mic"); if (mic) mic.disabled = true;
+    approvalNote(e.message);
+  },
+  voice_ready(e) {
+    voice.on = true;
+    const mic = $("#mic-btn"); mic.disabled = false; mic.title = "Голос: нажмите и говорите";
+    document.querySelectorAll(".ap-mic").forEach(b => { b.disabled = false; });
+  },
+  voice_state(e) {
+    voice.state = e.state; voice.purpose = e.purpose;
+    if (e.state === "listening" && e.purpose === "goal") { input.value = ""; input.classList.add("partial"); }
+    if (e.state === "idle") input.classList.remove("partial");
+    refreshInput();
+    if (e.state === "idle" && e.message) setSub(e.message, "var(--muted)");
+    else if (e.state !== "idle") setSub(VOICE_PLACEHOLDER[e.state].replace("…", ""), "var(--accent)");
+    else if (!running && !approval) setSub("готов");
+  },
+  voice_partial(e) { input.value = e.text; },
+  voice_final(e) {
+    if (e.purpose === "approval") { approvalNote("Услышано: «" + e.text + "»"); return; }
+    input.classList.remove("partial");
+    input.value = e.submitted ? "" : e.text;
+    if (!e.submitted) setTimeout(() => input.focus(), 60); // Enter or the send button submits
+  },
   outcome(e) {
     setRunning(false); approval = null;
     openChat(false); setSub("готов");
@@ -207,12 +272,10 @@ window.deskpilot = {
 
 /* ---------- user input ---------- */
 input.addEventListener("keydown", e => {
-  if (e.key !== "Enter" || e.isComposing) return;
-  const text = input.value.trim();
-  if (!text || running) return;
-  send({ type: "submit_goal", text }).then(err => { if (err) setSub("ошибка команды", "var(--err)"); });
-  input.value = "";
+  if (e.key === "Enter" && !e.isComposing) submitInput();
 });
+$("#send-btn").onclick = e => { if (e.isTrusted) submitInput(); };
+$("#mic-btn").onclick = toggleMic;
 $("#collapse").onclick = collapse;
 $("#open-settings").onclick = e => { if (e.isTrusted) send({ type: "open_settings" }); };
 $("#err-close").onclick = () => setState("idle");

@@ -12,8 +12,11 @@ command output is ever copied into an event field except the final report.
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import math
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -29,13 +32,15 @@ from deskpilot.agent.runner import PREFILTER_REFUSED, report_for
 from deskpilot.agent.session import SessionStore
 from deskpilot.cache import RecipeCache
 from deskpilot.model import ModelConfigError
-from deskpilot.policy import ApprovalRequest
+from deskpilot.policy import ApprovalChannel, ApprovalRequest, ApprovalStore
+from deskpilot.policy.approvals import VoiceResult
 from deskpilot.settings import Settings
 from deskpilot.trace import EventKind, TraceEvent
 from deskpilot.ui.protocol import (
     TEXT_MAX,
     ApprovalAsk,
     ApprovalDone,
+    ApprovalFallback,
     Approve,
     Deny,
     NewSession,
@@ -66,6 +71,7 @@ _PHRASES = {
         "stale": "Это подтверждение не ожидается или уже устарело.",
         "busy_new": "Нельзя начать новую сессию во время выполнения задачи.",
         "internal": "Внутренняя ошибка сессии.",
+        "voice_fallback": "Голосом подтвердить не удалось. Используйте кнопки.",
     },
     "en": {
         "thinking": "Thinking",
@@ -78,6 +84,7 @@ _PHRASES = {
         "stale": "No such approval is pending, or it is stale.",
         "busy_new": "Cannot start a new session while a task is running.",
         "internal": "Internal session error.",
+        "voice_fallback": "The spoken answer did not approve. Use the buttons.",
     },
 }
 
@@ -123,6 +130,7 @@ class AgentSession:
         self._thread: threading.Thread | None = None
         self._cancel = threading.Event()
         self._pending: _Pending | None = None
+        self._approvals: ApprovalStore | None = None  # the running goal's store
         self._step = 0
 
     # -- public ---------------------------------------------------------------
@@ -151,6 +159,39 @@ class AgentSession:
         except Exception:
             log.warning("command failed")
             self._error("internal")
+
+    def answer_voice(self, approval_id: str, transcript: str, confidence: float | None) -> None:
+        """Relay a spoken answer to the approval store, which alone decides.
+
+        Called by the voice controller (never by the page). Only an APPROVED result approves and
+        only a refusal denies; anything else keeps the request open for the text buttons. A
+        missing or invalid confidence counts as 0.0, which the store always sends to text.
+        """
+        with self._lock:
+            pending, store = self._pending, self._approvals
+            known = pending is not None and pending.approval_id == approval_id
+        if not known or store is None:
+            self._error("stale")
+            return
+        shown = confidence if isinstance(confidence, float) and math.isfinite(confidence) else 0.0
+        try:
+            result = store.resolve_voice(approval_id, transcript, shown)
+        except KeyError:
+            self._error("stale")
+            return
+        if result is VoiceResult.APPROVED:
+            self._resolve(approval_id, True, "user")
+        elif result is VoiceResult.DENIED:
+            self._resolve(approval_id, False, "user")
+        else:
+            expires = store.get(approval_id).expires_at
+            self._emit(
+                ApprovalFallback(
+                    approval_id=approval_id,
+                    expires_at=expires.isoformat(),
+                    message=self._text["voice_fallback"],
+                )
+            )
 
     def close(self, timeout_s: float = 5.0) -> None:
         """Deny a pending approval ("closed"), stop the run and join the worker. Idempotent."""
@@ -261,6 +302,7 @@ class AgentSession:
             trace_listener=self._on_trace,
             cancel=cancel,
         )
+        self._approvals = deps.approvals
         self._emit(RunStarted(run_id=deps.run_id, goal=goal))
         result = run_goal(goal, deps)
         if self._web is None and not missing_key and result.stop_reason != PREFILTER_REFUSED:
@@ -325,17 +367,19 @@ class AgentSession:
                 ApprovalDone(approval_id=request.approval_id, approved=False, reason=refused)
             )
             return False
+        voice = request.channel is ApprovalChannel.VOICE
         self._emit(
             ApprovalAsk(
                 approval_id=request.approval_id,
                 run_id=request.run_id,
                 tool=request.tool[:100],
-                summary=request.display_text[:TEXT_MAX],
+                summary=(request.summary if voice else request.display_text)[:TEXT_MAX],
                 expires_at=request.expires_at.isoformat(),
+                channel="voice" if voice else "text",
+                prompt=request.display_text[:200] if voice else "",
             )
         )
-        left = (request.expires_at - datetime.now(UTC)).total_seconds()
-        pending.event.wait(max(0.0, min(self._approval_timeout_s, left)))
+        self._wait(pending, request)
         with self._lock:
             if not pending.event.is_set():
                 pending.approved, pending.reason = False, "timeout"
@@ -346,6 +390,20 @@ class AgentSession:
             ApprovalDone(approval_id=pending.approval_id, approved=approved, reason=pending.reason)
         )
         return approved
+
+    def _wait(self, pending: _Pending, request: ApprovalRequest) -> None:
+        """Block until answered or expired. A voice fallback moves the expiry: re-read it."""
+        store = self._approvals
+        give_up = time.monotonic() + self._approval_timeout_s
+        while not pending.event.is_set():
+            expires = request.expires_at
+            if store is not None:
+                with contextlib.suppress(KeyError):
+                    expires = store.get(request.approval_id).expires_at
+            left = min(give_up - time.monotonic(), (expires - datetime.now(UTC)).total_seconds())
+            if left <= 0:
+                return
+            pending.event.wait(min(left, 0.25))
 
     # -- output -----------------------------------------------------------------
 

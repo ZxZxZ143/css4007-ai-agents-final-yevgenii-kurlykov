@@ -9,10 +9,11 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter, model_validator
 
 GOAL_MAX = 2000
 TEXT_MAX = 4000
+PARTIAL_MAX = 300
 
 
 class _Msg(BaseModel):
@@ -51,6 +52,8 @@ class ApprovalAsk(_Msg):
     tool: str
     summary: str = Field(max_length=TEXT_MAX)
     expires_at: str  # ISO 8601, timezone-aware
+    channel: Literal["text", "voice"] = "text"
+    prompt: str = Field(default="", max_length=200)  # voice only: the on-screen challenge text
 
 
 class ApprovalDone(_Msg):
@@ -58,6 +61,15 @@ class ApprovalDone(_Msg):
     approval_id: str
     approved: bool
     reason: Literal["user", "timeout", "stopped", "closed"]
+
+
+class ApprovalFallback(_Msg):
+    """A spoken answer did not approve: the request now waits for the text buttons."""
+
+    type: Literal["approval_fallback"] = "approval_fallback"
+    approval_id: str
+    expires_at: str
+    message: str = Field(max_length=300)
 
 
 class RunOutcome(_Msg):
@@ -73,6 +85,34 @@ class RunOutcome(_Msg):
 class UiError(_Msg):
     type: Literal["error"] = "error"
     message: str = Field(max_length=500)
+
+
+class VoiceReady(_Msg):
+    type: Literal["voice_ready"] = "voice_ready"
+    auto_submit: bool
+
+
+class VoiceState(_Msg):
+    type: Literal["voice_state"] = "voice_state"
+    state: Literal["loading", "listening", "transcribing", "idle"]
+    purpose: Literal["goal", "approval"] = "goal"
+    message: str = Field(default="", max_length=200)
+
+
+class VoicePartial(_Msg):
+    """Live text while listening: untrusted, bounded and throttled by the controller."""
+
+    type: Literal["voice_partial"] = "voice_partial"
+    text: str = Field(max_length=PARTIAL_MAX)
+
+
+class VoiceFinal(_Msg):
+    """The final transcript (untrusted text). `submitted`: it was sent as a goal already."""
+
+    type: Literal["voice_final"] = "voice_final"
+    purpose: Literal["goal", "approval"]
+    text: str = Field(max_length=GOAL_MAX)
+    submitted: bool = False
 
 
 MODEL_ID_PATTERN = r"^[A-Za-z0-9._:/\-]{1,100}$"
@@ -114,6 +154,11 @@ UiEvent = Annotated[
     | Progress
     | ApprovalAsk
     | ApprovalDone
+    | ApprovalFallback
+    | VoiceReady
+    | VoiceState
+    | VoicePartial
+    | VoiceFinal
     | RunOutcome
     | UiError
     | SettingsState
@@ -156,8 +201,45 @@ class SaveSettings(_Msg):
     values: SettingsValues
 
 
+class VoiceStart(_Msg):
+    """Open the microphone. Carries no transcript: the answer to an approval is built in Python."""
+
+    type: Literal["voice_start"] = "voice_start"
+    purpose: Literal["goal", "approval"] = "goal"
+    approval_id: str | None = Field(default=None, min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def _approval_needs_id(self) -> VoiceStart:
+        if (self.purpose == "approval") != (self.approval_id is not None):
+            raise ValueError("approval_id is required for, and only for, the approval purpose")
+        return self
+
+
+class VoiceStop(_Msg):
+    """Stop listening and transcribe what was heard."""
+
+    type: Literal["voice_stop"] = "voice_stop"
+
+
+class VoiceCancel(_Msg):
+    """Stop listening and discard the audio."""
+
+    type: Literal["voice_cancel"] = "voice_cancel"
+
+
+VoiceCommand = VoiceStart | VoiceStop | VoiceCancel
+
 UiCommand = Annotated[
-    SubmitGoal | Approve | Deny | Stop | NewSession | OpenSettings | SaveSettings,
+    SubmitGoal
+    | Approve
+    | Deny
+    | Stop
+    | NewSession
+    | OpenSettings
+    | SaveSettings
+    | VoiceStart
+    | VoiceStop
+    | VoiceCancel,
     Field(discriminator="type"),
 ]
 

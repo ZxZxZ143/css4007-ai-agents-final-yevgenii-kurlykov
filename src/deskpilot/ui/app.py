@@ -23,6 +23,7 @@ from deskpilot.ui.protocol import UiEvent
 
 if TYPE_CHECKING:
     from deskpilot.ui.settings_window import SettingsService
+    from deskpilot.voice.controller import VoiceOptions
 
 WINDOW_TITLE = "DeskPilot Island"
 WINDOW_CSS_W, WINDOW_CSS_H = 500, 660  # fits the largest state (chat panel 468 x 600)
@@ -42,6 +43,20 @@ class SessionLike(Protocol):
     def start(self) -> None: ...
 
     def handle(self, command: protocol.UiCommand) -> None: ...
+
+    def close(self, timeout_s: float = 5.0) -> None: ...
+
+    def answer_voice(self, approval_id: str, transcript: str, confidence: float | None) -> None: ...
+
+
+class VoiceLike(Protocol):
+    """The part of `deskpilot.voice.controller.VoiceController` this window relies on."""
+
+    def handle(self, command: protocol.VoiceCommand) -> None: ...
+
+    def cancel(self) -> None: ...
+
+    def announce(self) -> None: ...
 
     def close(self, timeout_s: float = 5.0) -> None: ...
 
@@ -116,7 +131,9 @@ class Bridge:
         pump: EventPump,
         shell: Shell,
         open_settings: Callable[[], None] | None = None,
+        voice: VoiceLike | None = None,
     ) -> None:
+        self._voice = voice
         self._session = session
         self._pump = pump
         self._shell = shell
@@ -132,6 +149,13 @@ class Bridge:
             return self._settings_window()
         if isinstance(parsed, protocol.SaveSettings):
             return "invalid command"  # only the settings window saves
+        if isinstance(parsed, protocol.VoiceStart | protocol.VoiceStop | protocol.VoiceCancel):
+            if self._voice is None:
+                return "voice unavailable"
+            self._voice.handle(parsed)
+            return ""
+        if isinstance(parsed, protocol.Stop) and self._voice is not None:
+            self._voice.cancel()  # Stop always closes the microphone too
         try:
             self._session.handle(parsed)
         except Exception:
@@ -284,6 +308,11 @@ class SessionHolder:
     def settings_saved(self) -> None:
         self._stale = True
 
+    def answer_voice(self, approval_id: str, transcript: str, confidence: float | None) -> None:
+        with self._lock:
+            session = self._current
+        session.answer_voice(approval_id, transcript, confidence)
+
     def handle(self, command: protocol.UiCommand) -> None:
         with self._lock:
             if self._stale and isinstance(command, protocol.SubmitGoal):
@@ -309,11 +338,16 @@ class Stoppable(Protocol):
     def stop(self) -> None: ...
 
 
+class Closable(Protocol):
+    def close(self, timeout_s: float = 5.0) -> None: ...
+
+
 class Lifecycle:
     """Orderly shutdown, shared by window close and the tray Quit item.
 
-    Order: stop the run and deny any pending approval (`session.close`, the same path as a
-    window close), remove the tray icon, stop the hotkey thread, then close the windows.
+    Order: close the microphone, stop the run and deny any pending approval (`session.close`,
+    the same path as a window close), remove the tray icon, stop the hotkey thread, then close
+    the windows.
     """
 
     def __init__(
@@ -322,7 +356,9 @@ class Lifecycle:
         tray: Stoppable | None,
         hotkey: Stoppable,
         close_windows: Callable[[], None],
+        voice: Closable | None = None,
     ) -> None:
+        self._voice = voice
         self._session = session
         self._tray = tray
         self._hotkey = hotkey
@@ -336,6 +372,8 @@ class Lifecycle:
             if self._cleaned:
                 return
             self._cleaned = True
+        if self._voice is not None:
+            self._voice.close()  # the microphone first, then no spoken answer can arrive late
         self._session.close()
         if self._tray is not None:
             self._tray.stop()
@@ -367,6 +405,8 @@ class ScriptedSession:
 
     def close(self, timeout_s: float = 5.0) -> None:
         self._answered.set()
+
+    def answer_voice(self, approval_id: str, transcript: str, confidence: float | None) -> None: ...
 
     def play(self, pause: Callable[[float], None]) -> None:
         sink = self._sink
@@ -416,6 +456,7 @@ def run_ui(
     smoke: float | None = None,
     hotkey_spec: str = DEFAULT_HOTKEY,
     settings_service: SettingsService | None = None,
+    voice: VoiceOptions | None = None,
 ) -> int:
     """Open the island and block until it closes. `smoke` seconds: scripted session, then exit."""
     import webview  # lazy: the `ui` extra is optional
@@ -431,6 +472,11 @@ def run_ui(
     else:
         session = holder = SessionHolder(session_factory, pump.push)
     shell = WindowShell()
+    controller: VoiceLike | None = None
+    if voice is not None and not smoke:
+        from deskpilot.voice.controller import VoiceController
+
+        controller = VoiceController(session, pump.push, voice)
     settings_window = (
         SettingsWindow(settings_service, holder.settings_saved if holder else lambda: None)
         if settings_service is not None
@@ -448,7 +494,11 @@ def run_ui(
         easy_drag=False,
         background_color="#000000",
         js_api=Bridge(
-            session, pump, shell, settings_window.open if settings_window is not None else None
+            session,
+            pump,
+            shell,
+            settings_window.open if settings_window is not None else None,
+            controller,
         ),
     )
     shell.bind(window)
@@ -473,7 +523,7 @@ def run_ui(
         ),
         Win32Tray(),
     )
-    lifecycle = Lifecycle(session, tray, hotkey, close_windows)
+    lifecycle = Lifecycle(session, tray, hotkey, close_windows, controller)
 
     def boot() -> None:
         try:
@@ -491,6 +541,8 @@ def run_ui(
             if smoke:
                 print(f"[smoke] tray icon added: {tray_ok}", flush=True)
             session.start()
+            if controller is not None:
+                controller.announce()
             if isinstance(session, ScriptedSession):
                 _smoke(shell, session, smoke or 0.0, window)
         except Exception:
