@@ -454,3 +454,36 @@ def test_adapter_conformance_kit(env: Env) -> None:
     }
     report = check_adapter(register_file_tools, ctx=env.ctx, samples=samples, reset=reset)
     assert report.ok, "\n".join(map(str, report.findings))
+
+
+def test_search_filters_by_age_and_reports_size_and_date(env: Env) -> None:
+    import time
+
+    now = time.time()
+    for name, days in (("new.pdf", 1), ("old.pdf", 10)):
+        (env.root / name).write_bytes(b"%PDF-1.4")
+        os.utime(env.root / name, (now - days * 86400, now - days * 86400))
+    every = env.run("files.search", root=str(env.root), pattern="*.pdf")
+    assert len(every.data["matches"]) == len(every.data["info"]) == 2
+    week = env.run("files.search", root=str(env.root), pattern="*.pdf", modified_within_days=7)
+    assert [Path(m).name for m in week.data["matches"]] == ["new.pdf"]
+    assert week.data["info"][0].startswith("8 bytes, modified 20")
+
+
+@pytest.mark.parametrize(
+    ("winerror", "expected"), [(32, "transient"), (33, "transient"), (5, "permission")]
+)
+def test_copy_of_a_file_in_use_is_transient(
+    env: Env, monkeypatch: pytest.MonkeyPatch, winerror: int, expected: str
+) -> None:
+    (env.root / "a.pdf").write_bytes(b"x")
+    (env.root / "dst").mkdir()
+
+    def locked(*_a: object, **_k: object) -> None:
+        raise PermissionError(13, "denied", None, winerror)
+
+    monkeypatch.setattr(shutil, "copy2", locked)
+    out = env.run("files.copy", src=str(env.root / "a.pdf"), dst_dir=str(env.root / "dst"))
+    assert kind(out) == expected
+    assert out.error is not None and out.error.retryable is (expected == "transient")
+    assert not (env.root / "dst" / "a.pdf").exists()
