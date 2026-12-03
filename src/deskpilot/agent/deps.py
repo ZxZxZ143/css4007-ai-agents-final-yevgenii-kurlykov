@@ -16,6 +16,7 @@ from deskpilot.adapters import (
     ToolRegistry,
     register_browser_tools,
     register_file_tools,
+    register_search_tools,
     register_sysinfo_tools,
     register_system_tools,
 )
@@ -82,6 +83,7 @@ def build_deps(
     register_file_tools(registry)
     register_sysinfo_tools(registry)
     register_browser_tools(registry)
+    register_search_tools(registry)
     if extra_tools is not None:
         extra_tools(registry)
     run_id = uuid.uuid4().hex

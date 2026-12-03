@@ -10,6 +10,7 @@ from deskpilot.adapters.base import (
 from deskpilot.adapters.browser import register_browser_tools
 from deskpilot.adapters.files import register_file_tools
 from deskpilot.adapters.registry import ConformanceError, ToolRegistry
+from deskpilot.adapters.search import register_search_tools
 from deskpilot.adapters.sysinfo import register_sysinfo_tools
 from deskpilot.adapters.system import register_system_tools
 
@@ -23,6 +24,7 @@ __all__ = [
     "VerifyResult",
     "register_browser_tools",
     "register_file_tools",
+    "register_search_tools",
     "register_sysinfo_tools",
     "register_system_tools",
 ]
