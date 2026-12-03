@@ -185,7 +185,9 @@ class WindowShell:
         if self.hwnd is None:
             return
         size = win32.window_rect(self.hwnd)
-        region = win32.region_rect(box, win32.dpi_scale(self.hwnd), size.width, size.height)
+        region = win32.region_rect(
+            box, win32.dpi_scale(self.hwnd), size.width, size.height, pad_css=0
+        )
         if region is None:
             return
         if win32.set_round_region(self.hwnd, *region):

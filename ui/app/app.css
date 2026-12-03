@@ -24,6 +24,8 @@
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; background: transparent; }
+/* The window region clips to the island; anything inside it that is not island stays black. */
+html { background: var(--island); }
 body {
   font-family: var(--font);
   color: var(--text);
