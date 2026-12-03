@@ -571,9 +571,9 @@ class AgentNodes:
             {"approval_id": approval_id, "stage": "user_decision", "approved": approved},
             self.s.op_id,
         )
+        self._check_cancel()  # a Stop that arrived while waiting wins over the approval
         if approved:
             return {"next_node": "execute"}
-        self._check_cancel()
         return self._denied(state, "approval_denied", "", error_kind="approval_denied", user=True)
 
     @_guarded
