@@ -322,6 +322,13 @@ def _voice(args: argparse.Namespace, stdout: TextIO) -> int:
             engine = engines.get(args.engine, stt.VoskDigits)()
             transcript = engine.transcribe(bench.read_wav(args.wav))
             print(transcript.model_dump_json(), file=stdout)
+    except ImportError as exc:  # the optional `voice` extra is not installed
+        print(
+            f"Ошибка: нет пакета {exc.name}. Установите: uv sync --extra voice, "
+            "затем deskpilot voice download",
+            file=stdout,
+        )
+        return EXIT_NOT_COMPLETED
     except (models.ModelError, stt.VoiceError, OSError, ValueError) as exc:
         print(f"Ошибка: {exc}", file=stdout)
         return EXIT_NOT_COMPLETED

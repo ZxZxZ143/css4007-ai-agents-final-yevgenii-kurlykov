@@ -60,7 +60,9 @@ def _sherpa() -> Any:
     try:
         import sherpa_onnx
     except ImportError as exc:
-        raise VoiceError("sherpa-onnx is missing: run `uv sync --extra voice`") from exc
+        raise VoiceError(
+            "sherpa-onnx is missing: run `uv sync --extra voice`, then `deskpilot voice download`"
+        ) from exc
     return sherpa_onnx
 
 
@@ -189,7 +191,9 @@ class VoskDigits:
         try:
             import vosk
         except ImportError as exc:
-            raise VoiceError("vosk is missing: run `uv sync --extra voice`") from exc
+            raise VoiceError(
+                "vosk is missing: run `uv sync --extra voice`, then `deskpilot voice download`"
+            ) from exc
         import numpy
 
         root = directory or model_path("digits")
