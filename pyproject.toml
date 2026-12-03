@@ -13,6 +13,9 @@ dependencies = [
     "psutil>=7.2.2",
 ]
 
+[project.optional-dependencies]
+browser = ["playwright>=1.48"]
+
 [project.scripts]
 deskpilot = "deskpilot.cli:main"
 

@@ -14,6 +14,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from deskpilot.adapters import (
     ToolContext,
     ToolRegistry,
+    register_browser_tools,
     register_file_tools,
     register_sysinfo_tools,
     register_system_tools,
@@ -80,6 +81,7 @@ def build_deps(
     register_system_tools(registry)
     register_file_tools(registry)
     register_sysinfo_tools(registry)
+    register_browser_tools(registry)
     if extra_tools is not None:
         extra_tools(registry)
     run_id = uuid.uuid4().hex

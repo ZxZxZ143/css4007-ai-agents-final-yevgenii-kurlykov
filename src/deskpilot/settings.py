@@ -101,6 +101,8 @@ class Settings(_Model):
     stt_engine: str | None = None
     wake_phrase: str = Field("deskpilot", min_length=1)
     browser: Literal["managed"] = "managed"
+    browser_headless: bool = True
+    browser_allow_loopback: bool = False  # tests and local demos; LAN ranges stay denied
 
     @field_validator("allowed_roots")
     @classmethod

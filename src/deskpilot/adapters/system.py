@@ -6,11 +6,13 @@ is the real implementation (tests point it at a sandbox directory).
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import webbrowser
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final, Literal
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -103,23 +105,57 @@ def _files_open(args: PathArgs, ctx: ToolContext) -> FilesOpenResult:
     return FilesOpenResult(path=str(path), kind=kind)
 
 
-def _checked_url(args: UrlArgs) -> str:
-    if not args.url.lower().startswith(("http://", "https://")):
+def _loopback_url(url: str) -> str | None:
+    """The normalised URL when its host is localhost or a loopback address, else None."""
+    if any(c.isspace() or c == "\\" or ord(c) < 32 for c in url):
+        return None
+    try:
+        parsed = urlparse(url)
+        _ = parsed.port
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").lower()
+    if "@" in parsed.netloc or not host:
+        return None
+    try:
+        loopback = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        loopback = host == "localhost"
+    if not loopback:
+        return None
+    return parsed._replace(scheme=parsed.scheme.lower(), netloc=parsed.netloc.lower()).geturl()
+
+
+def checked_http_url(url: str, *, allow_loopback: bool = False) -> str:
+    """Validate an http(s) URL. Private and LAN addresses are always denied.
+
+    Loopback hosts pass only when `allow_loopback` is set (tests and local demos).
+    """
+    if not url.lower().startswith(("http://", "https://")):
         raise ToolError("unsupported", "only http and https URLs are allowed")
-    target = _resolve_url(args.url)
+    if allow_loopback:
+        local = _loopback_url(url)
+        if local is not None:
+            return local
+    target = _resolve_url(url)
     if target is None:
         raise ToolError("unsupported", "URL is not allowed")
     return target.args["url"]
 
 
+def open_in_default_browser(url: str) -> None:
+    """Open an already validated URL in the user's default browser."""
+    if not webbrowser.open(url, new=2):
+        raise ToolError("transient", "no browser could be started")
+
+
 def _url_open_mock(args: UrlArgs, _ctx: ToolContext) -> UrlResult:
-    return UrlResult(url=_checked_url(args))
+    return UrlResult(url=checked_http_url(args.url))
 
 
 def _url_open(args: UrlArgs, _ctx: ToolContext) -> UrlResult:
-    url = _checked_url(args)
-    if not webbrowser.open(url, new=2):
-        raise ToolError("transient", "no browser could be started")
+    url = checked_http_url(args.url)
+    open_in_default_browser(url)
     return UrlResult(url=url)
 
 
