@@ -17,4 +17,7 @@ Open `index.html` in a browser (no server, no network). The bar at the bottom sw
 7. **Approval** — action-bound card (tool, path, files, voice challenge code, timeout, deny/allow).
 8. **Error** — compact red pill with a retry button.
 
-`Esc` collapses the panel back to idle. Dark theme only.
+`Esc` collapses the panel back to idle. Dark theme only, with three muted palettes switchable at the
+top right (all colours are CSS variables): **Латунь** (warm graphite and brass, default), **Шалфей**
+(stone and sage), **Сталь** (slate, steel blue and dusty lavender). They follow common dark-UI advice:
+tinted near-black instead of pure black, surfaces separated by lightness, one desaturated accent.
