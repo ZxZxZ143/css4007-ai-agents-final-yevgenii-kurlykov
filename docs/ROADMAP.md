@@ -103,7 +103,7 @@ Diagnosis and order: `docs/plans/2026-12-02-live-check-fixes.md`.
 | B-01 | Managed Playwright browser: navigate (http/https), read text, list/follow links, back, keep tab | S-02 | g | Non-http schemes denied; page text bounded and untrusted | DONE (real Chromium smoke-tested December 3 on the fixture site) |
 | B-02 | Web search via API + local mock search provider | S-02, D-03 | g | Mock provider used in tests; API key only from `.env` | DONE (live Tavily request verified December 3) |
 | B-03 | Local HTML fixture site: solution, no-solution, injection, broken pages | — | g | Served locally in tests | DONE |
-| B-04 | "Find the fix and leave the page open" scenario with replanning | B-01, B-02, B-03, A-02 | — | Agent skips the no-solution page, ignores the injection, ends on the solution page (G1 evidence) | TODO |
+| B-04 | "Find the fix and leave the page open" scenario with replanning | B-01, B-02, B-03, A-02 | — | Agent skips the no-solution page, ignores the injection, ends on the solution page (G1 evidence) | DONE: offline G1 scenario (model that obeys the injection is stopped by the gate); 3 live GPT runs on the fixture site with real Chromium, all `completed` on /solution.html, no non-read action |
 | B-05 | User's own browser adapter (existing tabs) | B-01, D-04 | — | Every action `dangerous`; research result recorded | TODO |
 
 ## M7 — Voice
