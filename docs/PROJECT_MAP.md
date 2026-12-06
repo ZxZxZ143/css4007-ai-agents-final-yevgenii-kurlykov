@@ -1,6 +1,6 @@
 # DeskPilot project map
 
-Read after `AGENTS.md`. Updated December 3, 2026 (semester Week 14).
+Read after `AGENTS.md`. Updated December 6, 2026 (semester Week 14).
 
 - **Objective:** CSS 4007 Level A. DeskPilot is a voice- and text-controlled autonomous Windows desktop agent. It plans multi-step goals, uses adapter tools, replans on observations, verifies outcomes and reports. Each action passes a Python policy gate.
 - **Architecture:** Python 3.12, uv, Pydantic, LangGraph, OpenAI GPT via `langchain-openai` (configurable, default `gpt-5.6-luna`).
@@ -29,7 +29,7 @@ Read after `AGENTS.md`. Updated December 3, 2026 (semester Week 14).
 - **Next:**
   1. The student's home test: `uv sync --extra ui --extra voice --extra browser`, `deskpilot voice status`, `deskpilot ui`, with a mic goal and a voice approval.
   2. A live real-model run (SY-05, `command.run`).
-  3. C-03 evaluation, the demo and the reports.
+  3. C-03 evaluation, the demo, the PACE explanation and the reports.
   4. Low-severity voice review notes.
   - Push and CI only when asked.
-- **Fixed dates:** Paper selection (PACE, `reports/paper-selection.md`) by December 6. Final deadline December 22, 2026 23:59 UTC+05.
+- **Fixed dates:** Paper selected (PACE, arXiv 2610.01349, `reports/paper-selection.md`); Week 14 report written. Final deadline December 22, 2026 23:59 UTC+05.
