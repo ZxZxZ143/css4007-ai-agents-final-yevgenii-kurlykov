@@ -137,6 +137,44 @@ def test_back_reference_detection() -> None:
         assert not has_back_reference(goal)
 
 
+def test_continuation_goals_are_back_references() -> None:
+    for goal in (
+        "допиши еще стих про лето",
+        "дополни список",
+        "добавь туда пункт",
+        "продолжи",
+        "исправь ошибку",
+        "перепиши покороче",
+        "переведи этот текст",
+        "теперь напиши в нем стих про зиму",
+        "append a line",
+        "add to it",
+        "continue the poem",
+        "edit this file",
+    ):
+        assert has_back_reference(goal), goal
+
+
+def test_working_file_and_app_facts(tmp_path: Path) -> None:
+    s = store(tmp_path)
+    s.append(result(steps=(step("app.open", {"app": "notepad"}),)), "открой блокнот")
+    create = step("files.create_file", {"path": "C:/sb/stih_o_zime.txt", "text": "SECRET-BODY"})
+    s.append(result(steps=(create,)), "стих про зиму")
+    text = s.history_text()
+    assert "Working file: C:/sb/stih_o_zime.txt" in text
+    assert "Working app: notepad" in text
+    assert "SECRET-BODY" not in text
+    rename = step("files.rename", {"path": "C:/sb/a.txt", "new_name": "b.txt"})
+    s.append(result(steps=(rename,)), "r")
+    assert "Working file: C:\\sb\\b.txt" in s.history_text()
+
+
+def test_failed_step_sets_no_working_target(tmp_path: Path) -> None:
+    s = store(tmp_path)
+    s.append(result(steps=(step("files.write", {"path": "C:/sb/x.txt"}, ok=False),)), "g")
+    assert "Working file" not in s.history_text()
+
+
 def run_with(
     tmp_path: Path,
     goal: str,
