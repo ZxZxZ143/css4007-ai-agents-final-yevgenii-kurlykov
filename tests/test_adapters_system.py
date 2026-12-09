@@ -70,6 +70,8 @@ def test_all_system_tools_registered_with_expected_risks() -> None:
     register_system_tools(registry)
     assert set(registry.names()) == {
         "app.close",
+        "app.read_text",
+        "app.type_text",
         "app.focus",
         "app.open",
         "browser.open_url",
@@ -79,8 +81,9 @@ def test_all_system_tools_registered_with_expected_risks() -> None:
     }
     risks = registry.tool_risks()
     assert risks.pop("app.close") == "modify"
+    assert risks.pop("app.type_text") == "modify"
     assert set(risks.values()) == {"read"}
-    assert len(registry.model_tools()) == 7
+    assert len(registry.model_tools()) == 9
 
 
 # -- files.read_text / files.list --------------------------------------------
