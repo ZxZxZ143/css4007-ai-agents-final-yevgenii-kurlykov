@@ -22,7 +22,7 @@ import os
 import re
 import time
 from collections.abc import Callable, Iterable
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any
 
 from deskpilot.redaction import redact
@@ -56,6 +56,19 @@ EFFECT_TOOLS = frozenset(
         "files.delete",
         "system.battery",
         "system.disk",
+        "app.type_text",
+        "device.volume",
+        "device.brightness",
+        "device.media",
+        "device.power_plan",
+        "device.radio_on",
+        "device.radio_off",
+        "device.lock",
+        "device.sleep",
+        "device.shutdown",
+        "device.cancel_shutdown",
+        "window.action",
+        "window.desktop",
     }
 )
 
@@ -66,6 +79,9 @@ HISTORY_HEADER = (
 
 _BACKREF = re.compile(
     r"(?<!\w)(?:его|ее|её|их|него|нем|нём|ней|это|этот|эту|там|туда"
+    r"|допиш\w*|дополн\w*|продолж\w*|исправ\w*|перепиш\w*|переведи"
+    r"|добавь(?:\s+(?:туда|в\s+него|ещё|еще))?"
+    r"|append|continue|add\s+to\s+it"
     r"|it|them|that|there|this)(?!\w)",
     re.IGNORECASE,
 )
@@ -74,6 +90,31 @@ _BACKREF = re.compile(
 def has_back_reference(goal: str) -> bool:
     """True when the goal points back at earlier context ("close it", "закрой его")."""
     return _BACKREF.search(goal) is not None
+
+
+_FILE_TOOLS = frozenset({"files.create_file", "files.write"})
+_APP_TOOLS = frozenset({"app.open", "app.type_text"})
+
+
+def _target(steps: Iterable[Any]) -> dict[str, str]:
+    """Latest successful file/app a run worked on, from allowlisted effect tools only."""
+    target: dict[str, str] = {}
+    for s in steps:
+        if not s.ok or s.tainted or not isinstance(s.args, dict):
+            continue
+        a = s.args
+        path: object = None
+        if s.tool in _FILE_TOOLS:
+            path = a.get("path")
+        elif s.tool == "files.rename" and isinstance(a.get("path"), str):
+            path = str(PureWindowsPath(a["path"]).with_name(str(a.get("new_name", ""))))
+        elif s.tool in ("files.move", "files.copy") and isinstance(a.get("src"), str):
+            path = str(PureWindowsPath(str(a.get("dst_dir", ""))) / PureWindowsPath(a["src"]).name)
+        if isinstance(path, str) and path:
+            target["file"] = _text(path, MAX_ARG_VALUE)
+        if s.tool in _APP_TOOLS and isinstance(a.get("app"), str):
+            target["app"] = _text(a["app"], 64)
+    return target
 
 
 def _text(value: object, limit: int) -> str:
@@ -112,8 +153,13 @@ def _clean_entry(raw: Any) -> dict[str, Any] | None:
             "stop_reason": _text(raw["stop_reason"], 80),
             "actions": actions,
             "summary": _text(raw["summary"], MAX_SUMMARY),
+            "target": {
+                k: _text(v, MAX_ARG_VALUE)
+                for k, v in raw.get("target", {}).items()
+                if k in ("file", "app") and isinstance(v, str)
+            },
         }
-    except (KeyError, TypeError, IndexError):
+    except (KeyError, TypeError, IndexError, AttributeError):
         return None
 
 
@@ -159,6 +205,7 @@ class SessionStore:
             "summary": TAINTED_SUMMARY
             if any(s.tainted or s.tool not in EFFECT_TOOLS for s in result.steps)
             else _text(result.summary, MAX_SUMMARY),
+            "target": _target(result.steps[:MAX_ACTIONS]),
         }
         entries = [*self.load(), entry][-MAX_ENTRIES:]
         self._write(entries)
@@ -175,7 +222,8 @@ class SessionStore:
     def history_text(self) -> str:
         """The history message body, newest entries kept first when it must be cut; '' if none."""
         lines: list[str] = []
-        for e in self.load():
+        entries = self.load()
+        for e in entries:
             try:
                 acts = "; ".join(
                     f"{a['tool']}({', '.join(f'{k}={v}' for k, v in a['args'].items())})"
@@ -190,6 +238,11 @@ class SessionStore:
                 continue
         if not lines:
             return ""
+        for kind, label in (("file", "Working file"), ("app", "Working app")):
+            for e in reversed(entries):
+                if e["target"].get(kind):
+                    lines.append(f"{label}: {e['target'][kind]}")
+                    break
         room = MAX_HISTORY_CHARS - len(HISTORY_HEADER)
         kept: list[str] = []
         for line in reversed(lines):  # newest first, so the oldest are dropped when full

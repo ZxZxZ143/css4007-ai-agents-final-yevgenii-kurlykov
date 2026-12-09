@@ -659,7 +659,7 @@ def test_prompt_mentions_command_run_within_the_size_bound(tmp_path: Path) -> No
 
     text = system_prompt("ru", Settings(allowed_roots=(tmp_path,)))
     assert "command.run" in text and "dangerous" in text
-    assert len(text) < 2600
+    assert len(text) < 3600
 
 
 @pytest.mark.skipif(

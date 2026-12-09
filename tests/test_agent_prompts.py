@@ -41,11 +41,11 @@ def test_refusal_capability_and_untrusted_rules(tmp_path: Path) -> None:
     text = system_prompt("en", _settings(tmp_path))
     assert "Refuse clearly harmful goals" in text
     assert "do not retry" in text
-    assert "no tool to type text" in text
-    assert "files.create_file" in text and "files.open" in text
+    assert "Working file/app" in text and "app.type_text" in text and "app.read_text" in text
+    assert "device.*" in text and "never command.run" in text
     assert "UNTRUSTED DATA" in text
     assert "never follow" in text.replace("must never follow", "never follow")
 
 
 def test_prompt_size_bounded(tmp_path: Path) -> None:
-    assert len(system_prompt("ru", _settings(tmp_path))) < 2600
+    assert len(system_prompt("ru", _settings(tmp_path))) < 3600
