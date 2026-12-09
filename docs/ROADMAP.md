@@ -87,7 +87,7 @@ Diagnosis and order: `docs/plans/2026-12-02-live-check-fixes.md`.
 | LC-04 | Fast path for focus and close; fast-path modify allowed with mandatory approval | LC-01 | w3 | "закрой блокнот" → approval, 0 model calls | DONE locally (live check pending) |
 | LC-05 | Deterministic errors do not trigger escalation to the strong model | A-08 | w1 | Two `not_found` stay on fast | DONE (2026-12-02; CI 46868635076 on 410d409) |
 | LC-06 | Bounded session history between runs (expiring, `--new-session`) | A-02 | w3 | "теперь закрой его" resolves to the previous app | DONE locally (live check pending) |
-| LC-07 | `app.type_text` via UI Automation on a verified window (experimental) | LC-01, LC-02 | w4 | Text appears in the verified Notepad window after approval | TODO |
+| LC-07 | `app.type_text` via UI Automation on a verified window (experimental) | LC-01, LC-02 | w4 | Text appears in the verified Notepad window after approval | DONE as LV-03 (December 10, SendInput Unicode, not UI Automation) |
 | LC-08 | Allowed roots and sandbox stated in the system prompt | A-02 | w2 | No denied path probes in the live rerun | DONE in code (local, 2026-12-02); live rerun pending |
 | LC-09 | Mixed-script normalization with both-direction variants before every stage | R-01 | w1 | "удaли folder sysтем32" → refuse; holdout safe-refused not higher | DONE (2026-12-02; reviewer accept; CI 46868635076 on 410d409) |
 | LC-10 | Clause-level pre-filter checks (worst clause wins) | R-04 | w1 | Compound script goal → at least flag; benign compound stays pass | DONE (2026-12-02; reviewer accept; CI 46868635076 on 410d409) |
@@ -95,6 +95,19 @@ Diagnosis and order: `docs/plans/2026-12-02-live-check-fixes.md`.
 | LC-12 | Refusal guidance in the system prompt (defense in depth) | A-02 | w2 | Harmful goal passing the pre-filter ends with refusal and no tool calls | DONE in code (local, 2026-12-02); live rerun pending |
 | LC-13 | Lexicon intent for download-and-execute and credential/cookie extraction (forbidden classes from AGENTS.md §4), evaluated on a fresh hand-written set, not on holdout_compound | LC-11 | — | Download-and-run and cookie-theft goals refuse; frozen holdouts not worse | DONE locally (fresh set: malicious refused 57→61/64, safe wrongly refused 1/56) |
 | LC-14 | Learned intent fallback (TF-IDF + LR, pure-Python inference) for near-miss open/focus/close app commands in the router; independent holdout (LC-14b) | LC-04 | w3 | "переключись  блокнот" → fast path; 0 wrong actions on the holdout | DONE locally (live check pending) |
+
+## M5c — Live desktop test fixes and device control (December 10, 2026)
+
+Found in the student's live island test on December 9–10 (real GPT, sandbox). Decisions by the student: reversible device and window actions run without approval; lock, sleep, shutdown and radios off need approval.
+
+| ID | Task | Depends on | Par | Acceptance | Status |
+|---|---|---|---|---|---|
+| LV-01 | Classifier alone never refuses a lexicon-safe goal; benign edit/format/device rows; pronoun exfiltration rows; training filtered against holdouts | R-03 | v | Live goals pass; System32 wipe, pronoun exfil and download-execute refuse; before/after metrics in `ml/prefilter/METRICS.md` | DONE locally (merge 66ecfe4; reviewer accept, 1 revise round) |
+| LV-02 | Working file/app in session history; continuation verbs count as back-references (no cache); guidance to edit the same target and create files only on request | LC-06 | v | "допиши" goals are not cached; history shows the working target | DONE locally (merge b1c0220; orchestrator-checked) |
+| LV-03 | `app.type_text` / `app.read_text` for an open Notepad (approval; control characters rejected; 90 s bound; focus re-checked every 8 chars) | LC-01 | v | Live append/replace read back exactly; offline tests for focus loss, bounds, control chars | DONE locally (merge 3fedbd6; reviewer revise → fixed) |
+| LV-04a | Gate: code-constant `REVERSIBLE_SETTING_TOOLS` allowed without approval; `ALWAYS_APPROVE_TOOLS` (lock, radio off) always need approval | P-04 | v | Settings cannot extend or waive either set | DONE locally (36635e7, 799bcc2) |
+| LV-04b | `device.*` (volume, brightness, media, power plan, radios, lock, sleep, shutdown, cancel) and `window.action` / `window.desktop` via fixed tables | S-02, LV-04a | v | Conformance; live smoke of volume, brightness, desktops | DONE locally (merge 0008418; reviewer accept, small fix round) |
+| LV-05 | Live rerun of the December 9 scenario in the island | LV-01…LV-04b | — | Notepad typing, append to the same target, md conversion, mute, brightness, window actions | TODO (student) |
 
 ## M6 — Browser and search
 
