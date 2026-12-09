@@ -20,7 +20,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final, Protocol
+from typing import TYPE_CHECKING, Any, Final, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -28,6 +28,9 @@ from deskpilot.adapters.base import ToolContext, ToolError, ToolSpec, VerifyResu
 from deskpilot.adapters.registry import ToolRegistry
 from deskpilot.policy.types import RiskClass
 from deskpilot.router import _DENIED_APPS, TOOL_APP_OPEN
+
+if TYPE_CHECKING:
+    from deskpilot.adapters.apptext import TextLayer
 
 TOOL_APP_FOCUS: Final = "app.focus"
 TOOL_APP_CLOSE: Final = "app.close"
@@ -643,9 +646,21 @@ def register_app_tools(
     *,
     mock_layer: ProcessLayer | None = None,
     real_layer: ProcessLayer | None = None,
+    text_mock: TextLayer | None = None,
+    text_real: TextLayer | None = None,
 ) -> None:
-    """Register app.open, app.focus and app.close. Layers can be injected for tests."""
-    tools = AppTools(mock_layer or MockProcessLayer(), real_layer)
+    """Register the app tools (open, focus, close, type_text, read_text); layers are injectable."""
+    from deskpilot.adapters.apptext import register_text_tools
+
+    process_mock = mock_layer or MockProcessLayer()
+    tools = AppTools(process_mock, real_layer)
+    register_text_tools(
+        registry,
+        process_mock=process_mock,
+        process_real=real_layer,
+        text_mock=text_mock,
+        text_real=text_real,
+    )
     names = f"Allowed app ids: {_CATALOG}. Russian and English names are accepted"
     for name, description, risk, run, check, result_model in (
         (

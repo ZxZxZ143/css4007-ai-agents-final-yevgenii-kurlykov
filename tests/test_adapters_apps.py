@@ -99,6 +99,8 @@ def test_tools_registered_with_expected_risks(env: Env) -> None:
         "app.open": "read",
         "app.focus": "read",
         "app.close": "modify",
+        "app.type_text": "modify",
+        "app.read_text": "read",
     }
 
 
@@ -504,6 +506,8 @@ def test_adapter_conformance_kit(env: Env) -> None:
         "app.open": [{"app": "notepad"}],
         "app.focus": [{"app": "notepad"}],
         "app.close": [{"app": "notepad"}],
+        "app.type_text": [{"app": "notepad", "text": "hi", "mode": "append"}],
+        "app.read_text": [{"app": "notepad"}],
     }
 
     def register(registry: ToolRegistry) -> None:
