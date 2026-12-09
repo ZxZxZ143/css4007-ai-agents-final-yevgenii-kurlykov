@@ -316,3 +316,13 @@ def test_run_uses_no_shell_and_maps_timeout(monkeypatch: pytest.MonkeyPatch) -> 
         dv._run(["x.exe"])
     assert exc.value.kind == "timeout"
     assert seen["shell"] is False and seen["timeout"] > 0
+
+
+@pytest.mark.parametrize("bad", ["55; calc", "a b", "", "x\n", "$(calc)", "-1"])
+def test_powershell_rejects_unsafe_arguments(monkeypatch: pytest.MonkeyPatch, bad: str) -> None:
+    fake = FakeRun()
+    monkeypatch.setattr(dv, "_run", fake)
+    with pytest.raises(ToolError) as exc:
+        dv._powershell("param($a)", bad)
+    assert exc.value.kind == "internal"
+    assert fake.calls == []

@@ -88,6 +88,7 @@ foreach ($r in $radios) {
   if ($State -ne 'Read') { $status = (Await ($r.SetStateAsync([Windows.Devices.Radios.RadioState]$State)) ([Windows.Devices.Radios.RadioAccessStatus])).ToString() }
   Write-Output ($r.Kind.ToString() + ':' + $r.State.ToString() + ':' + $status)
 }"""  # noqa: E501 (one constant script, kept verbatim)
+_SAFE_ARG: Final = re.compile(r"[A-Za-z0-9_]+")
 _RADIO_LINE: Final = re.compile(r"^([A-Za-z]{2,20}):([A-Za-z]{2,20}):([A-Za-z]{2,20})$")
 _RADIO_KIND: Final = {"wifi": "WiFi", "bluetooth": "Bluetooth", "all": "all"}
 
@@ -223,6 +224,8 @@ def _run(argv: list[str], timeout: float = _TIMEOUT_S) -> tuple[int, str]:
 
 def _powershell(script: str, *args: str) -> tuple[int, str]:
     """Run a constant script block; `args` are validated ints or enum words only."""
+    if not all(_SAFE_ARG.fullmatch(a) for a in args):
+        raise ToolError("internal", "unsafe argument for a system command")
     exe = _system32("WindowsPowerShell", "v1.0", "powershell.exe")
     base = [exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"]
     return _run([*base, "& {" + script + "}", *args])
@@ -240,7 +243,7 @@ def _vcall(ptr: int, index: int, argtypes: tuple[Any, ...], *args: Any) -> None:
 def _endpoint_volume() -> Iterator[int]:
     """The default render endpoint's IAudioEndpointVolume; every interface is released."""
     ole32 = ctypes.WinDLL("ole32")
-    ole32.CoInitializeEx(None, 0)
+    initialised = ole32.CoInitializeEx(None, 0) in (0, 1)  # S_OK or S_FALSE
     held: list[int] = []
     ptr_t = ctypes.POINTER(ctypes.c_void_p)
     guid_t = ctypes.POINTER(_GUID)
@@ -269,13 +272,13 @@ def _endpoint_volume() -> Iterator[int]:
         )
         held.append(vol.value or 0)
         endpoint = vol.value or 0
-    except OSError as exc:
-        _release(held)
-        raise ToolError("unsupported", "no audio output device is available") from exc
-    try:
         yield endpoint
+    except OSError as exc:
+        raise ToolError("unsupported", "no audio output device is available") from exc
     finally:
         _release(held)
+        if initialised:
+            ole32.CoUninitialize()
 
 
 def _release(held: list[int]) -> None:

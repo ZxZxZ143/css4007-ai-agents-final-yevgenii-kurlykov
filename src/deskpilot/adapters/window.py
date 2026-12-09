@@ -35,6 +35,7 @@ from deskpilot.adapters.base import ToolContext, ToolError, ToolSpec, VerifyResu
 from deskpilot.adapters.registry import ToolRegistry
 from deskpilot.policy.types import RiskClass
 
+MAX_NEW_DESKTOPS: Final = 3
 _VERIFY_ATTEMPTS: Final = 8
 _VERIFY_PAUSE_S: Final = 0.25
 
@@ -316,6 +317,7 @@ class WindowTools:
     ) -> None:
         self._mock, self._mock_keys = mock, mock_keys
         self._real, self._real_keys = real, real_keys
+        self._new_desktops: dict[str, int] = {}  # per run id
 
     def _layer(self, ctx: ToolContext) -> WindowLayer:
         if ctx.mode == "mock":
@@ -415,12 +417,21 @@ class WindowTools:
             }
         check = checks.get(args.action)
         if check is None:
-            return VerifyResult(ok=True, detail="keys sent; no way to read the result back")
+            return VerifyResult(
+                ok=False, detail="not readable: keys sent, result cannot be confirmed"
+            )
         ok = self._wait(layer, check)
         return VerifyResult(ok=ok, detail="window state changed" if ok else "window did not change")
 
     def desktop(self, args: DesktopArgs, ctx: ToolContext) -> DesktopResult:
         layer, keys = self._layer(ctx), self._keys(ctx)
+        if args.action == "new":
+            made = self._new_desktops.get(ctx.run_id, 0)
+            if made >= MAX_NEW_DESKTOPS:
+                raise ToolError(
+                    "unsupported", "the limit of new virtual desktops per run is reached"
+                )
+            self._new_desktops[ctx.run_id] = made + 1
         before = self._visible(layer)
         keys.send(DESKTOP_CHORDS[args.action])
         return DesktopResult(action=args.action, visible_before=before)

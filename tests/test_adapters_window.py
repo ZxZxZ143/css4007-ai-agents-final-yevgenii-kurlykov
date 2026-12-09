@@ -123,7 +123,8 @@ def test_each_keyed_action_sends_its_chord(env: Env, action: str) -> None:
     out = env.run("window.action", action=action)
     assert out.ok, out.error
     assert env.keys.sent == [WINDOW_CHORDS[action]]
-    assert out.verify is not None and out.verify.ok
+    assert out.verify is not None
+    assert out.verify.ok == (action != "restore_all")  # restore_all cannot be read back
 
 
 @pytest.mark.parametrize("action", sorted(DESKTOP_CHORDS))
@@ -227,3 +228,18 @@ def test_inputs_are_press_then_reverse_release() -> None:
     got = [(a.ki.wVk, a.ki.dwFlags) for a in arr]
     assert got == [(CTRL, 0), (WIN, 1), (0x27, 1), (0x27, 3), (WIN, 3), (CTRL, 2)]
     assert all(a.type == 1 for a in arr)
+
+
+def test_new_desktop_is_capped_per_run(env: Env) -> None:
+    for _ in range(3):
+        assert env.run("window.desktop", action="new").ok
+    capped = env.run("window.desktop", action="new")
+    assert capped.error is not None and capped.error.kind == "unsupported"
+    assert len(env.keys.sent) == 3
+    assert env.run("window.desktop", action="next").ok  # other actions are not capped
+
+
+def test_unreadable_results_are_not_reported_verified(env: Env) -> None:
+    out = env.run("window.action", action="restore_all")
+    assert out.ok and out.verify is not None and not out.verify.ok
+    assert "not readable" in out.verify.detail
