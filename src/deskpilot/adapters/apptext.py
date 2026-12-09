@@ -12,10 +12,11 @@ from __future__ import annotations
 import ctypes
 import sys
 import time
+import unicodedata
 from collections.abc import Callable
 from typing import Any, Final, Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from deskpilot.adapters.apps import (
     APPS,
@@ -33,14 +34,14 @@ from deskpilot.policy.types import RiskClass
 TOOL_APP_TYPE_TEXT: Final = "app.type_text"
 TOOL_APP_READ_TEXT: Final = "app.read_text"
 TEXT_APPS: Final = frozenset({"notepad"})  # code constant, not a setting
-MAX_TYPE_CHARS: Final = 5000
+MAX_TYPE_CHARS: Final = 2500
+MAX_TYPE_SECONDS: Final = 90
 MAX_READ_CHARS: Final = 20000
-_CHUNK_CHARS: Final = 40
+_CHUNK_CHARS: Final = 8
 _SUMMARY_CHARS: Final = 200
 _VERIFY_ATTEMPTS: Final = 8
 _VERIFY_PAUSE_S: Final = 0.25
 _EDITOR_CLASSES: Final = frozenset({"richeditd2dpt", "edit", "richedit50w", "richedit20w"})
-_FOCUS_LOST: Final = "focus changed; typing aborted, the text may be partially typed"
 
 Mode = Literal["append", "replace"]
 
@@ -52,6 +53,7 @@ class TextLayer(Protocol):
     def ctrl_a(self, win: Window) -> None: ...
     def enter(self, win: Window) -> None: ...
     def text(self, win: Window, chunk: str) -> None: ...
+    def title(self, win: Window) -> str: ...
     def read(self, win: Window) -> tuple[str, str]:
         """(window title, document text); the text may exceed the limit, the caller cuts."""
         ...
@@ -195,13 +197,16 @@ class Win32TextLayer:
         self._user32.EnumChildWindows(self._wt.HWND(top), proc(visit), self._wt.LPARAM(0))
         return found[0] if found else None
 
+    def title(self, win: Window) -> str:
+        buf = ctypes.create_unicode_buffer(512)
+        self._user32.GetWindowTextW(win.hwnd, buf, len(buf))
+        return buf.value
+
     def read(self, win: Window) -> tuple[str, str]:
-        title = ctypes.create_unicode_buffer(512)
-        self._user32.GetWindowTextW(win.hwnd, title, len(title))
         editor = self._editor(win.hwnd)
         if editor is None:
             raise ToolError("unsupported", "the editor control was not found")
-        return title.value, self._text_of(editor)
+        return self.title(win), self._text_of(editor)
 
 
 # -- mock layer ----------------------------------------------------------------
@@ -248,8 +253,11 @@ class MockTextLayer:
         self._insert(win, chunk)
         self._done(f"text:{chunk}")
 
+    def title(self, win: Window) -> str:
+        return "Untitled - Notepad"
+
     def read(self, win: Window) -> tuple[str, str]:
-        return "Untitled - Notepad", self.docs.get(win.hwnd, "")
+        return self.title(win), self.docs.get(win.hwnd, "")
 
 
 # -- models --------------------------------------------------------------------
@@ -262,11 +270,23 @@ class TypeTextArgs(BaseModel):
     text: str = Field(min_length=1, max_length=MAX_TYPE_CHARS)
     mode: Mode
 
+    @field_validator("text")
+    @classmethod
+    def _typeable(cls, text: str) -> str:
+        """Newlines are normalised; only LF and TAB are allowed. Control, format and surrogate
+        characters (Ctrl+C/V/X/Z codes, bidi overrides, zero-width) are never typed."""
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        for ch in text:
+            if ch not in "\n\t" and unicodedata.category(ch) in ("Cc", "Cf", "Cs"):
+                raise ValueError(f"character U+{ord(ch):04X} cannot be typed")
+        return text
+
 
 class TypeTextResult(BaseModel):
     app: str
     mode: Mode
     chars: int
+    title: str = Field(max_length=512)
 
 
 class ReadTextResult(BaseModel):
@@ -300,8 +320,10 @@ class TextTools:
         process_real: ProcessLayer | None,
         text_mock: TextLayer,
         text_real: TextLayer | None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._pm, self._pr, self._tm, self._tr = process_mock, process_real, text_mock, text_real
+        self._clock = clock
 
     def _layers(self, ctx: ToolContext) -> tuple[ProcessLayer, TextLayer]:
         if ctx.mode == "mock":
@@ -331,11 +353,19 @@ class TextTools:
         top = layer.foreground()
         return top is not None and top.hwnd == target.hwnd
 
-    def _still_front(self, layer: ProcessLayer, target: Window) -> None:
+    def _still_front(self, layer: ProcessLayer, target: Window, title: str, typed: int) -> None:
         if not any(w.hwnd == target.hwnd for w in layer.windows()):
-            raise ToolError("not_found", "the window is gone; typing aborted", retryable=False)
+            raise ToolError(
+                "not_found",
+                f"window '{title[:80]}' is gone; typing aborted after {typed} chars",
+                retryable=False,
+            )
         if not self._is_front(layer, target):
-            raise ToolError("transient", _FOCUS_LOST, retryable=False)
+            raise ToolError(
+                "transient",
+                f"focus left window '{title[:80]}' after {typed} chars; typing aborted",
+                retryable=False,
+            )
 
     @staticmethod
     def _wait(layer: ProcessLayer, done: Callable[[], bool]) -> bool:
@@ -353,17 +383,25 @@ class TextTools:
             raise ToolError("transient", "the window could not be brought to the front")
         if not self._wait(process, lambda: self._is_front(process, target)):
             raise ToolError("transient", "the window did not reach the foreground")
-        self._still_front(process, target)
+        title = keys.title(target)
+        deadline = self._clock() + MAX_TYPE_SECONDS
+        self._still_front(process, target, title, 0)
         (keys.ctrl_end if args.mode == "append" else keys.ctrl_a)(target)
         typed = 0
         for piece in _chunks(args.text):
-            self._still_front(process, target)
+            if self._clock() > deadline:
+                raise ToolError(
+                    "timeout",
+                    f"typing took over {MAX_TYPE_SECONDS}s; {typed} chars typed",
+                    retryable=False,
+                )
+            self._still_front(process, target, title, typed)
             if piece is None:
                 keys.enter(target)
             else:
                 keys.text(target, piece)
                 typed += len(piece)
-        return TypeTextResult(app=key, mode=args.mode, chars=typed)
+        return TypeTextResult(app=key, mode=args.mode, chars=typed, title=title[:512])
 
     def read_text(self, args: AppArgs, ctx: ToolContext) -> ReadTextResult:
         key = self._key(args.app, ctx)
@@ -416,9 +454,10 @@ def register_text_tools(
     process_real: ProcessLayer | None = None,
     text_mock: TextLayer | None = None,
     text_real: TextLayer | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> None:
     """Register app.type_text (modify) and app.read_text (read)."""
-    tools = TextTools(process_mock, process_real, text_mock or MockTextLayer(), text_real)
+    tools = TextTools(process_mock, process_real, text_mock or MockTextLayer(), text_real, clock)
     ids = ", ".join(sorted(TEXT_APPS))
     note = f"Works on an already open window of: {ids}; call app.open first if it is not open."
     registry.register(

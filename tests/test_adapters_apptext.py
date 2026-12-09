@@ -8,9 +8,12 @@ from deskpilot.adapters.apps import MockProcessLayer, _exe_path, register_app_to
 from deskpilot.adapters.apptext import (
     MAX_READ_CHARS,
     MAX_TYPE_CHARS,
+    MAX_TYPE_SECONDS,
     MockTextLayer,
     Win32TextLayer,
+    register_text_tools,
 )
+from deskpilot.adapters.base import ToolError
 from deskpilot.adapters.conformance import check_adapter
 from deskpilot.policy import ActionGate, ApprovalStore, BudgetTracker, PathPolicy, Verdict
 from deskpilot.settings import Settings
@@ -127,8 +130,56 @@ def test_long_text_is_chunked(env: Env) -> None:
     text = "a" * 100
     assert env.run("app.type_text", app="notepad", text=text, mode="append").ok
     chunks = [op for op in env.keys.ops if op.startswith("text:")]
-    assert len(chunks) == 3
+    assert len(chunks) == 13
     assert env.keys.docs[hwnd] == text
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["\x03", "\x16", "\x18", "\x1a", "\x1b", "\x08", "\x7f", "\x00", "\u202e", "\u200b", "\ud800"],
+)
+def test_unsafe_characters_are_rejected(env: Env, bad: str) -> None:
+    env.open_notepad()
+    with pytest.raises(Exception, match=r"."):
+        env.run("app.type_text", app="notepad", text=f"ab{bad}cd", mode="append")
+    assert env.keys.ops == []
+
+
+def test_lone_cr_and_tab_are_accepted(env: Env) -> None:
+    hwnd = env.open_notepad()
+    assert env.run("app.type_text", app="notepad", text="a\rb\tc", mode="append").ok
+    assert env.keys.docs[hwnd] == "a\nb\tc"
+    assert env.keys.ops.count("enter") == 1
+
+
+def test_wall_time_bound_aborts_with_typed_error(env: Env) -> None:
+    env.open_notepad()
+    ticks = iter(range(0, 10_000, 40))  # 40 s per clock reading
+    registry = ToolRegistry()
+    register_text_tools(
+        registry,
+        process_mock=env.proc,
+        text_mock=env.keys,
+        clock=lambda: float(next(ticks)),
+    )
+    spec = registry.get("app.type_text")
+    assert spec is not None and MAX_TYPE_SECONDS == 90
+    args = spec.args_model(app="notepad", text="x" * 100, mode="append")
+    with pytest.raises(ToolError) as info:
+        spec.execute(args, env.ctx)
+    assert info.value.kind == "timeout" and not info.value.retryable
+    assert "chars typed" in info.value.message
+    assert len(env.keys.ops) < 15
+
+
+def test_result_and_errors_carry_the_window_title(env: Env) -> None:
+    env.open_notepad()
+    out = env.run("app.type_text", app="notepad", text="x", mode="append")
+    assert out.data["title"] == "Untitled - Notepad"
+    other = env.proc.add_window(r"C:\Program Files\Other\other.exe")
+    env.keys.after_op = lambda layer: env.proc.focus(other)
+    out = env.run("app.type_text", app="notepad", text="one\ntwo", mode="append")
+    assert out.error is not None and "Untitled - Notepad" in out.error.message
 
 
 def test_not_running_tells_to_open_first(env: Env) -> None:
@@ -243,4 +294,4 @@ def test_conformance_kit(env: Env) -> None:
 
 def test_real_layer_exposes_only_fixed_vocabulary() -> None:
     public = {n for n in dir(Win32TextLayer) if not n.startswith("_")}
-    assert public == {"ctrl_end", "ctrl_a", "enter", "text", "read"}
+    assert public == {"ctrl_end", "ctrl_a", "enter", "text", "read", "title"}
