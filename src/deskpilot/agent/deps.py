@@ -17,10 +17,12 @@ from deskpilot.adapters import (
     ToolRegistry,
     register_browser_tools,
     register_command_tools,
+    register_device_tools,
     register_file_tools,
     register_search_tools,
     register_sysinfo_tools,
     register_system_tools,
+    register_window_tools,
 )
 from deskpilot.adapters.browser import BrowserLayer, KeepOpenPolicy
 from deskpilot.adapters.search import SearchProvider
@@ -101,6 +103,8 @@ def build_deps(
     register_system_tools(registry)
     register_file_tools(registry)
     register_sysinfo_tools(registry)
+    register_device_tools(registry)
+    register_window_tools(registry)
     web = web or WebHooks()
     browser_args: dict[str, Any] = {"mock_layer": web.browser_layer, "keep": web.keep}
     if web.opener is not None:
