@@ -105,3 +105,7 @@ REVERSIBLE_SETTING_TOOLS: Final[frozenset[str]] = frozenset(
         "window.desktop",
     }
 )
+
+# MODIFY tools that always need approval, even when settings.approvals.modify is "none".
+# Not configurable.
+ALWAYS_APPROVE_TOOLS: Final[frozenset[str]] = frozenset({"device.lock", "device.radio_off"})

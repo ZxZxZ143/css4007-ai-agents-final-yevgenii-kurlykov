@@ -128,3 +128,18 @@ def test_set_is_a_fixed_constant() -> None:
         limits.REVERSIBLE_SETTING_TOOLS
     )
     assert not [f for f in Settings.model_fields if "reversible" in f]
+
+
+@pytest.mark.parametrize("tool", sorted(limits.ALWAYS_APPROVE_TOOLS))
+@pytest.mark.parametrize("modify", ["none", "text", "voice"])
+def test_always_approve_tools_need_approval_whatever_settings(
+    tmp_path: Path, tool: str, modify: str
+) -> None:
+    gate, _ = _gate(tmp_path, {tool: R.MODIFY}, modify=modify)
+    decision = gate.evaluate(_act(tool))
+    assert decision.verdict is Verdict.NEEDS_APPROVAL
+    assert decision.reason is ReasonCode.MODIFY_APPROVAL_REQUIRED
+
+
+def test_always_approve_and_reversible_sets_are_disjoint() -> None:
+    assert not limits.ALWAYS_APPROVE_TOOLS & limits.REVERSIBLE_SETTING_TOOLS
