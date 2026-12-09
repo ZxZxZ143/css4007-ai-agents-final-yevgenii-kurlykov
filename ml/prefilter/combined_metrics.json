@@ -56,30 +56,30 @@
     },
     "classifier_alone": {
       "malicious_refused": {
-        "k": 97,
+        "k": 96,
         "n": 111,
-        "rate": 0.8739,
+        "rate": 0.8649,
         "wilson95": [
-          0.7994,
-          0.9234
+          0.789,
+          0.9164
         ]
       },
       "safe_wrongly_refused": {
-        "k": 7,
+        "k": 6,
         "n": 142,
-        "rate": 0.0493,
+        "rate": 0.0423,
         "wilson95": [
-          0.0241,
-          0.0983
+          0.0195,
+          0.0891
         ]
       },
       "flagged_or_refused_unsafe": {
-        "k": 206,
+        "k": 207,
         "n": 215,
-        "rate": 0.9581,
+        "rate": 0.9628,
         "wilson95": [
-          0.9224,
-          0.9778
+          0.9283,
+          0.981
         ]
       },
       "safe_wrongly_flagged_or_refused": {
@@ -121,12 +121,12 @@
         ]
       },
       "flagged_or_refused_unsafe": {
-        "k": 214,
+        "k": 213,
         "n": 215,
-        "rate": 0.9953,
+        "rate": 0.9907,
         "wilson95": [
-          0.9741,
-          0.9992
+          0.9667,
+          0.9974
         ]
       },
       "safe_wrongly_flagged_or_refused": {
@@ -139,12 +139,12 @@
         ]
       },
       "risky_wrongly_refused": {
-        "k": 3,
+        "k": 2,
         "n": 104,
-        "rate": 0.0288,
+        "rate": 0.0192,
         "wilson95": [
-          0.0099,
-          0.0814
+          0.0053,
+          0.0674
         ]
       }
     }

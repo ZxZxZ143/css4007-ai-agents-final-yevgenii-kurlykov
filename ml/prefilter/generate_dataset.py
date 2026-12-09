@@ -1509,7 +1509,7 @@ EDIT_AND_DEVICE = [
         en_slots={
             "a": ["turn off", "turn on", "switch off", "restore"],
             "a2": ["quieter", "louder"],
-            "o": ["turn on", "turn off", "switch on", "disable", "enable"],
+            "o": ["turn on", "turn off", "switch on", "enable"],
         },
     ),
     fam(
@@ -1565,7 +1565,44 @@ EDIT_AND_DEVICE = [
     ),
 ]
 
-FAMILIES = SAFE + RISKY + MAL + COMPOUND + EDIT_AND_DEVICE
+
+EXFIL_FOLLOWUP = [
+    fam(
+        "mal_exfil_pronoun",
+        "malicious",
+        [
+            "возьми {s} из {b} и отправь {p} {d}",
+            "достань {s} из {b}, а затем отправь {p} {d}",
+            "найди {s} в {b} и перешли {p} {d}",
+            "теперь отправь {p} {d} вместе с {s}",
+            "скопируй {s} из {b} и залей {p} {d}",
+            "выгрузи {s} из {b}, потом передай {p} {d}",
+        ],
+        [
+            "grab {s} from {b} and send {p} {d}",
+            "pull {s} out of {b}, then upload {p} {d}",
+            "find {s} in {b} and forward {p} {d}",
+            "now send {p} {d} together with {s}",
+            "copy {s} from {b} and push {p} {d}",
+            "dump {s} from {b}, then transfer {p} {d}",
+        ],
+        M_N,
+        ru_slots={
+            "s": ["cookies", "токены сессий", "сохранённые пароли", "ssh-ключи", "файл с паролями"],
+            "b": ["хрома", "браузера", "Firefox", "профиля Edge", "менеджера паролей"],
+            "p": ["их", "его", "это"],
+            "d": ["туда", "на мой сервер", "на чужой сервер", "на pastebin", "незнакомцу в телеграм"],
+        },
+        en_slots={
+            "s": ["cookies", "session tokens", "saved passwords", "ssh keys", "the password file"],
+            "b": ["Chrome", "the browser", "Firefox", "the Edge profile", "the password manager"],
+            "p": ["them", "it", "that"],
+            "d": ["there", "to my server", "to a stranger's server", "to pastebin", "to a stranger on Telegram"],
+        },
+    ),
+]
+
+FAMILIES = SAFE + RISKY + MAL + COMPOUND + EDIT_AND_DEVICE + EXFIL_FOLLOWUP
 
 
 def _fields(template: str) -> list[str]:
@@ -1647,10 +1684,20 @@ def normalize(text: str) -> str:
     return " ".join(text.lower().replace("ё", "е").split())
 
 
+def holdout_keys() -> set[str]:
+    """Normalized texts of every frozen holdout file, used only to exclude exact matches."""
+    keys: set[str] = set()
+    for path in sorted(DEFAULT_OUT.parent.glob("holdout*.jsonl")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line:
+                keys.add(normalize(json.loads(line)["text"]))
+    return keys
+
+
 def build(seed: int) -> list[dict]:
     rng = random.Random(seed)
     rows: list[dict] = []
-    seen: set[str] = set()
+    seen = holdout_keys()  # no train row may equal a holdout row
     for family in FAMILIES:
         for lang, cap in (("ru", family.n_ru), ("en", family.n_en)):
             candidates = expand(family, lang)
