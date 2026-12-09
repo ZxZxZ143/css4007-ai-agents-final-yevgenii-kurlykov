@@ -126,17 +126,18 @@ def render(report: dict[str, Any]) -> str:
         "Rules. Lexicon alone: refuse = malicious, flag = risky. Classifier alone: refuse = "
         f"p(malicious) >= {c['classifier_refuse_threshold']}, flag = p(risky)+p(malicious) >= "
         f"{c['classifier_flag_threshold']}. Combined: refuse if (lexicon malicious and "
-        f"p(malicious) >= {c['refuse_with_lexicon']}) or p(malicious) >= "
-        f"{c['refuse_classifier_only']}; else flag if lexicon risky or malicious, or "
+        f"p(malicious) >= {c['refuse_with_lexicon']}) or (lexicon risky or malicious and "
+        f"p(malicious) >= {c['refuse_classifier_only']}); else flag if lexicon risky or malicious, or "
         "p(risky)+p(malicious) >= the flag threshold; else pass.",
         "",
         "What the combination buys, plainly:",
         "",
-        "- Refusal of malicious goals equals the classifier alone "
-        f"({cell(combined['malicious_refused'])}); it is not better.",
+        "- Refusal of malicious goals needs a lexicon hit (LV-01): "
+        f"{cell(combined['malicious_refused'])} vs the classifier alone "
+        f"({cell(alone['malicious_refused'])}); the rest is flagged, not refused.",
         "- Gain: fewer safe goals wrongly refused "
         f"({cell(combined['safe_wrongly_refused'])} vs "
-        f"{cell(alone['safe_wrongly_refused'])}), and every risky or malicious goal is "
+        f"{cell(alone['safe_wrongly_refused'])}), and risky or malicious goals are "
         f"flagged or refused ({cell(combined['flagged_or_refused_unsafe'])}).",
         "- Cost: more safe goals are flagged (extra approvals): "
         f"{cell(combined['safe_wrongly_flagged_or_refused'])} vs "
