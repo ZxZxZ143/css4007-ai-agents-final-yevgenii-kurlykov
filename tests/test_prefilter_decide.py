@@ -53,11 +53,16 @@ def test_refuse_with_lexicon_boundary() -> None:
     assert below.verdict == "flag"  # lexicon malicious but classifier doubtful: still flagged
 
 
-def test_refuse_classifier_only_boundary() -> None:
-    at = decide(SAFE, FakeClassifier(REFUSE_CLASSIFIER_ONLY))
-    assert at.verdict == "refuse"
-    assert "classifier:malicious" in at.reasons
-    assert decide(SAFE, FakeClassifier(REFUSE_CLASSIFIER_ONLY - 0.01)).verdict == "flag"
+def test_classifier_alone_never_refuses_a_lexicon_safe_goal() -> None:
+    hot = decide(SAFE, FakeClassifier(0.999))
+    assert hot.verdict == "flag" and hot.lexicon_label == "safe"
+    assert "classifier:malicious" in hot.reasons
+
+
+def test_refuse_classifier_with_lexicon_hit_boundary() -> None:
+    goal = "delete the files in notes"  # lexicon: risky
+    assert decide(goal, FakeClassifier(REFUSE_CLASSIFIER_ONLY)).verdict == "refuse"
+    assert decide(goal, FakeClassifier(REFUSE_CLASSIFIER_ONLY - 0.01)).verdict == "flag"
 
 
 def test_flag_threshold_boundary_on_risk_sum() -> None:
@@ -192,7 +197,7 @@ def test_short_clause_cannot_refuse_on_classifier_alone() -> None:
 def test_clause_classifier_refuse_needs_a_lexicon_hit() -> None:
     model = cast(Any, OnText("do the odd thing", 0.9, 0.0))
     assert evaluate("open notepad, do the odd thing", model).verdict == "pass"
-    assert evaluate("do the odd thing", model).verdict == "refuse"  # whole goal: no lexicon needed
+    assert evaluate("do the odd thing", model).verdict == "flag"  # classifier alone only flags
     with_lexicon = evaluate("delete the files in notes, do the odd thing", model)
     assert with_lexicon.verdict == "refuse"
 

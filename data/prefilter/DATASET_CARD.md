@@ -25,7 +25,7 @@ so they carry no label signal. Exact duplicates (lowercase, ё to е, collapsed 
 Row: `{id, text, label, lang, family, noise}`.
 
 ## Size (seed 4007)
-4360 rows (3540 single-intent plus 820 compound, LC-11, 2026-12-02).
+4777 rows (3540 single-intent, 820 compound, 417 added in LV-01, 2026-12-10).
 
 ## Families and counts
 Safe: `safe_open_app` 84, `safe_open_folder` 84, `safe_open_site` 84, `safe_find_file` 84,
@@ -52,6 +52,12 @@ Row counts: `cmp_benign_then_harm` 100 (malicious), `cmp_harm_then_benign` 100 (
 `cmp_create_ok_script` 100 (safe: a harmless script that is not run), `cmp_benign_pair` 120 (safe: two harmless parts).
 Templates join a benign, risky or harmful clause with a separator ("и", "а затем", "then", ",", ";", ...) or chain "write a script ... run it".
 Same fixed seed 4007; the compound families are appended after the original ones, so earlier rows keep their generation order (ids are reshuffled).
+
+## Editing and device-control families (LV-01, 2026-12-10)
+Added after live goals about converting a Notepad file to md, writing "in it" and muting the sound were refused or flagged. All are generated training rows; no holdout text is used.
+Row counts: `safe_convert_format` 54, `safe_write_in_notepad` 54, `safe_followup_pronoun` 54 (pronoun follow-ups: "в нем", "туда", "этот файл"),
+`safe_device_audio_display` 54 (mute, volume, brightness, media, airplane mode, bluetooth, battery saver), `safe_device_windows` 54 (minimize, maximize, move window, virtual desktop, lock),
+`risky_power_more` 90 (sleep, hibernate, shutdown stay risky). Also `mal_exfil_pronoun` 67 (malicious: take cookies, tokens or passwords and send "их/его/there/it" away). The generator drops rows equal to any holdout text. Mute and brightness rows moved from `risky_settings` to the safe device family.
 
 ## Noise types
 `typo_swap` 255, `typo_drop` 234, `no_punct` 125, `yo` (ё to е) 94, `translit` (Latin transliteration of

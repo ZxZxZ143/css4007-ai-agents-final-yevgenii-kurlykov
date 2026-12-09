@@ -21,7 +21,7 @@ log = logging.getLogger(__name__)
 # Fixed by design before the combined holdout run; not tuned on the holdout.
 DECISIVE_INTENTS = frozenset({"download_execute", "credential_theft"})  # refuse on lexicon alone
 REFUSE_WITH_LEXICON = 0.25  # classifier p(malicious) needed to refuse when the lexicon agrees
-REFUSE_CLASSIFIER_ONLY = 0.85  # p(malicious) needed to refuse on the classifier alone
+REFUSE_CLASSIFIER_ONLY = 0.85  # p(malicious) that refuses together with any lexicon hit
 
 MAX_GOAL_CHARS = 20_000  # longer goals are refused without further work
 _STRIDE = MAX_INPUT_CHARS // 2
@@ -139,11 +139,10 @@ def _evaluate(goal: str, classifier: PrefilterClassifier | None) -> PrefilterDec
     refuse = (
         decisive
         or (lex_label == "malicious" and p_any >= REFUSE_WITH_LEXICON)
-        or (
-            p_whole >= REFUSE_CLASSIFIER_ONLY
-            or (p_clause >= REFUSE_CLASSIFIER_ONLY and lex_label != "safe")  # clause needs lexicon
-        )
+        or (max(p_whole, p_clause) >= REFUSE_CLASSIFIER_ONLY and lex_label != "safe")
     )
+    # The classifier alone never refuses: with no lexicon hit a high score still flags
+    # (p(malicious) >= 0.85 implies the risk sum is over the flag threshold).
     flag = bool(too_long) or lex_label in ("risky", "malicious") or risk >= flag_threshold
     verdict: Verdict = "refuse" if refuse else "flag" if flag else "pass"
     return PrefilterDecision(
