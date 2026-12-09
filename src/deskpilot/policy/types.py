@@ -46,6 +46,7 @@ class ReasonCode(StrEnum):
     READ_ALLOWED = "read_allowed"
     MODIFY_APPROVAL_REQUIRED = "modify_approval_required"
     MODIFY_ALLOWED_BY_SETTINGS = "modify_allowed_by_settings"
+    REVERSIBLE_SETTING_ALLOWED = "reversible_setting_allowed"
     DANGEROUS_APPROVAL_REQUIRED = "dangerous_approval_required"
     RISKY_SESSION_APPROVAL_REQUIRED = "risky_session_approval_required"
     FORBIDDEN_RISK_CLASS = "forbidden_risk_class"
@@ -58,7 +59,11 @@ class ReasonCode(StrEnum):
     ARGS_INVALID = "args_invalid"
 
 
-_ALLOW = {ReasonCode.READ_ALLOWED, ReasonCode.MODIFY_ALLOWED_BY_SETTINGS}
+_ALLOW = {
+    ReasonCode.READ_ALLOWED,
+    ReasonCode.MODIFY_ALLOWED_BY_SETTINGS,
+    ReasonCode.REVERSIBLE_SETTING_ALLOWED,
+}
 _APPROVAL = {
     ReasonCode.MODIFY_APPROVAL_REQUIRED,
     ReasonCode.DANGEROUS_APPROVAL_REQUIRED,
@@ -87,6 +92,7 @@ _REASON_RISKS: Final = MappingProxyType(
         ReasonCode.READ_ALLOWED: {_R.READ},
         ReasonCode.MODIFY_APPROVAL_REQUIRED: {_R.MODIFY},
         ReasonCode.MODIFY_ALLOWED_BY_SETTINGS: {_R.MODIFY},
+        ReasonCode.REVERSIBLE_SETTING_ALLOWED: {_R.MODIFY},
         ReasonCode.DANGEROUS_APPROVAL_REQUIRED: {_R.DANGEROUS},
         ReasonCode.RISKY_SESSION_APPROVAL_REQUIRED: {_R.READ, _R.MODIFY},
         ReasonCode.FORBIDDEN_RISK_CLASS: {_R.FORBIDDEN},

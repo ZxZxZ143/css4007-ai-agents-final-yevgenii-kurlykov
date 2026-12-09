@@ -90,3 +90,18 @@ SEARCH_QUERY_MAX_CHARS: Final = 300
 SEARCH_MAX_RESULTS: Final = 8
 SEARCH_SNIPPET_CHARS: Final = 300
 SEARCH_MAX_CALLS_PER_RUN: Final = 10
+
+# Reversible device/window tools that run without approval when declared and computed MODIFY.
+# Lock, sleep, shutdown/restart and radios OFF are deliberately absent. Not configurable.
+REVERSIBLE_SETTING_TOOLS: Final[frozenset[str]] = frozenset(
+    {
+        "device.volume",
+        "device.brightness",
+        "device.media",
+        "device.power_plan",
+        "device.radio_on",
+        "device.cancel_shutdown",
+        "window.action",
+        "window.desktop",
+    }
+)

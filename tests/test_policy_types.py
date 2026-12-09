@@ -38,7 +38,11 @@ def test_reason_verdict_exhaustive_and_immutable() -> None:
 
 
 def test_reason_verdict_values() -> None:
-    allow = {ReasonCode.READ_ALLOWED, ReasonCode.MODIFY_ALLOWED_BY_SETTINGS}
+    allow = {
+        ReasonCode.READ_ALLOWED,
+        ReasonCode.MODIFY_ALLOWED_BY_SETTINGS,
+        ReasonCode.REVERSIBLE_SETTING_ALLOWED,
+    }
     approval = {
         ReasonCode.MODIFY_APPROVAL_REQUIRED,
         ReasonCode.DANGEROUS_APPROVAL_REQUIRED,

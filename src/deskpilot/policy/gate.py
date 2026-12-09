@@ -18,6 +18,7 @@ from types import MappingProxyType
 
 from pydantic import BaseModel, ConfigDict
 
+from deskpilot.limits import REVERSIBLE_SETTING_TOOLS
 from deskpilot.policy.approvals import ApprovalRequest, ApprovalStore
 from deskpilot.policy.budgets import BudgetExhausted, BudgetTracker
 from deskpilot.policy.paths import PathPolicy
@@ -218,6 +219,13 @@ class ActionGate:
             return _deny(action, risk, ReasonCode.BUDGET_EXHAUSTED, detail)
         if risk is RiskClass.READ:
             return _make(action, risk, ReasonCode.READ_ALLOWED)
+        if (
+            risk is RiskClass.MODIFY
+            and declared is RiskClass.MODIFY
+            and not fast
+            and action.tool in REVERSIBLE_SETTING_TOOLS
+        ):
+            return _make(action, risk, ReasonCode.REVERSIBLE_SETTING_ALLOWED)
         if risk is RiskClass.MODIFY:
             channel = self._settings.approvals.modify
             if channel == "none" and fast:  # fast-path MODIFY always needs approval
