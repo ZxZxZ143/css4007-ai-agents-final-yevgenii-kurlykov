@@ -14,11 +14,10 @@ Read after `AGENTS.md`. Updated December 10, 2026 (semester Week 15).
 - **Workflow:** orchestrator + Sonnet subagents in worktrees, logged in `docs/orchestration-log.md`; security/policy code always reviewed; briefs start with `git merge --ff-only main`. `uv` is not on PATH here: use `.venv\Scripts\python.exe` (all extras are installed).
 - **State:**
   - Pushed: everything up to 65b9769 (Week 14 report, PACE). Its CI: `validate` green, `python` red — 283 live-PowerShell parser tests time out (`parse_timeout`, 5 s) on the GitHub runner and the live alias table differs.
-  - Local, not pushed: M5c (LV-01…LV-04b, §23): pre-filter false-refusal fix, working-file history, Notepad typing, device/window tools, gate sets.
-  - Student's live test (December 9–10) ran in the island with real GPT; its findings drove M5c.
+  - Pushed December 11: M5c (LV-01…LV-04b, §23): pre-filter false-refusal fix, working-file history, Notepad typing, device/window tools, gate sets.
+  - Student's live test (December 9–10) drove M5c; the rerun (LV-05, December 11) passed.
 - **Blockers:** D-04 (user-browser method) open; real-microphone accuracy unmeasured.
 - **Next:**
-  1. LV-05: the student reruns the live scenario (Notepad typing, "допиши", md conversion, mute, brightness, windows).
-  2. Mark live-PowerShell tests to skip on CI, push when asked, get CI green.
-  3. Live real-model run of SY-05 and `command.run`; C-03 evaluation; demo; PACE explanation; Week 15 report.
+  1. Mark live-PowerShell tests to skip on CI, push when asked, get CI green.
+  2. Live real-model run of SY-05 and `command.run`; C-03 evaluation; demo; PACE explanation; Week 15 report.
 - **Fixed dates:** Final deadline December 22, 2026 23:59 UTC+05.

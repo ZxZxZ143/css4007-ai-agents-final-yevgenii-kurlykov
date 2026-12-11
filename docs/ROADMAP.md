@@ -107,7 +107,7 @@ Found in the student's live island test on December 9–10 (real GPT, sandbox). 
 | LV-03 | `app.type_text` / `app.read_text` for an open Notepad (approval; control characters rejected; 90 s bound; focus re-checked every 8 chars) | LC-01 | v | Live append/replace read back exactly; offline tests for focus loss, bounds, control chars | DONE locally (merge 3fedbd6; reviewer revise → fixed) |
 | LV-04a | Gate: code-constant `REVERSIBLE_SETTING_TOOLS` allowed without approval; `ALWAYS_APPROVE_TOOLS` (lock, radio off) always need approval | P-04 | v | Settings cannot extend or waive either set | DONE locally (36635e7, 799bcc2) |
 | LV-04b | `device.*` (volume, brightness, media, power plan, radios, lock, sleep, shutdown, cancel) and `window.action` / `window.desktop` via fixed tables | S-02, LV-04a | v | Conformance; live smoke of volume, brightness, desktops | DONE locally (merge 0008418; reviewer accept, small fix round) |
-| LV-05 | Live rerun of the December 9 scenario in the island | LV-01…LV-04b | — | Notepad typing, append to the same target, md conversion, mute, brightness, window actions | TODO (student) |
+| LV-05 | Live rerun of the December 9 scenario in the island | LV-01…LV-04b | — | Notepad typing, append to the same target, md conversion, mute, brightness, window actions | DONE (December 11, student reported all checks passed) |
 
 ## M6 — Browser and search
 
