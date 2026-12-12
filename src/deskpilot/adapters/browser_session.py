@@ -52,6 +52,7 @@ Launcher = Callable[[Path, Channel, bool], tuple[Any, Any]]  # -> (playwright, c
 
 _LOCAL_APPDATA: Final = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
 PROFILE_DIR: Final = _LOCAL_APPDATA / "DeskPilot" / "browser-profile"
+_PUMP_S: Final = 0.05  # idle slice: Playwright handlers only run inside Playwright calls
 _LOCKED: Final = "the DeskPilot browser profile is in use by another window; close that window"
 _EXECUTABLES: Final = {
     "chrome": r"Google\Chrome\Application\chrome.exe",
@@ -80,6 +81,7 @@ def launch_playwright(profile_dir: Path, channel: Channel, headless: bool) -> tu
             channel=None if channel == "chromium" else channel,
             headless=headless,
             no_viewport=not headless,
+            chromium_sandbox=True,
             accept_downloads=False,
             permissions=[],
             service_workers="block",
@@ -137,7 +139,6 @@ class ProfileSession:
         self._ctx_closed = False
         self._creating = False
         self._auto: list[Any] = []  # tabs opened by the agent or by pages (not by hand)
-        self._owners: dict[Any, object] = {}
 
     # --- threading -------------------------------------------------------------------------
 
@@ -165,7 +166,14 @@ class ProfileSession:
             raise ToolError("timeout", "the browser did not answer in time") from None
 
     def _loop(self, jobs: queue.Queue[Any]) -> None:
-        while (job := jobs.get()) is not None:
+        while True:
+            try:
+                job = jobs.get(timeout=_PUMP_S) if self._context is not None else jobs.get()
+            except queue.Empty:
+                self._pump()
+                continue
+            if job is None:
+                break
             run, future = job
             if not future.set_running_or_notify_cancel():
                 continue
@@ -174,6 +182,18 @@ class ProfileSession:
             except BaseException as exc:  # handed to the caller thread
                 future.set_exception(exc)
         self._drop()
+
+    def _pump(self) -> None:
+        """Let Playwright run its handlers while idle, so the guard also covers hand browsing."""
+        try:
+            pages = self._live_pages()
+            if pages:
+                pages[-1].wait_for_timeout(_PUMP_S * 1000)
+            else:
+                self._context.cookies([])
+        except Exception:  # a closed page or window must not kill the owner thread
+            if not self._alive():
+                self._drop()
 
     def close(self) -> None:
         """Close the window and stop the owner thread. Idempotent; a later call restarts."""
@@ -248,7 +268,6 @@ class ProfileSession:
         context, pw = self._context, self._pw
         self._context = self._pw = self._active = None
         self._auto.clear()
-        self._owners.clear()
         for closer in (context and context.close, pw and pw.stop):
             if closer:
                 with contextlib.suppress(Exception):  # best-effort teardown
@@ -282,8 +301,8 @@ class ProfileSession:
     def list_tabs(self) -> list[TabInfo]:
         return self.submit(lambda _page: [tab_info(i, p) for i, p in enumerate(self._live_pages())])
 
-    def open_tab(self, owner: object) -> int:
-        """Open a blank tab for `owner`, make it active and return its index."""
+    def open_tab(self) -> int:
+        """Open a blank tab, make it active and return its index."""
 
         def run(_page: Any) -> int:
             if len(self._auto_live()) >= self._max_tabs:
@@ -291,7 +310,6 @@ class ProfileSession:
             page = self._new_page()
             if page not in self._auto:
                 self._auto.append(page)
-            self._owners[page] = owner
             self._active = page
             return self._live_pages().index(page)
 
@@ -304,17 +322,16 @@ class ProfileSession:
 
         self.submit(run)
 
-    def close_tab(self, index: int, owner: object) -> None:
-        """Close a tab that `owner` opened. The last tab is never closed."""
+    def close_tab(self, index: int) -> None:
+        """Close a tab opened by the agent or by a page. Hand-opened and the last tab stay."""
 
         def run(_page: Any) -> None:
             page = self._page_at(index)
             if len(self._live_pages()) <= 1:
                 raise ToolError("permission", "the last tab cannot be closed")
-            if self._owners.get(page) is not owner:
-                raise ToolError("permission", "only tabs opened by the agent in this run can close")
+            if page not in self._auto_live():
+                raise ToolError("permission", "only tabs opened by the agent or a page can close")
             page.close()
-            self._owners.pop(page, None)
 
         self.submit(run)
 
@@ -326,7 +343,7 @@ class ProfileSession:
 
 
 class ProfileLayer:
-    """`BrowserLayer` on a shared `ProfileSession`. One instance per run owns its new tabs."""
+    """`BrowserLayer` on a shared `ProfileSession`."""
 
     def __init__(self, session: ProfileSession, check: UrlCheck) -> None:
         self._session = session
@@ -369,27 +386,31 @@ class ProfileLayer:
 
         try:
             return self._run(run)
+        except ToolError as exc:
+            if exc.kind in ("unsupported", "timeout"):
+                raise
+            return None
         except Exception:  # a page that cannot be read is no current page
             return None
 
     def tabs(self) -> list[TabInfo]:
         return self._run(lambda _page: self._session.list_tabs())
 
-    def new_tab(self, url: str, check: UrlCheck) -> Page:
+    def new_tab(self, url: str, check: UrlCheck) -> tuple[int, Page]:
         target = check(url)
-        index = self._session.open_tab(self)
+        index = self._session.open_tab()
         try:
-            return self._load(target, check)
+            return index, self._load(target, check)
         except Exception:
             with contextlib.suppress(ToolError):
-                self._session.close_tab(index, self)
+                self._session.close_tab(index)
             raise
 
     def select_tab(self, index: int) -> None:
         self._session.select_tab(index)
 
     def close_tab(self, index: int) -> None:
-        self._session.close_tab(index, self)
+        self._session.close_tab(index)
 
     def bring_to_front(self) -> None:
         self._run(lambda page: page.bring_to_front())

@@ -275,20 +275,16 @@ def test_popups_become_tabs_up_to_the_limit_and_hand_opened_tabs_are_free(sessio
 
 def test_tab_listing_open_select_close(session: Any) -> None:
     s, launcher = session
-    owner, other = object(), object()
     assert [t.index for t in s.list_tabs()] == [0]
-    index = s.open_tab(owner)
+    index = s.open_tab()
     assert index == 1 and isinstance(s.list_tabs()[1], TabInfo)
     assert s.submit(lambda page: page) is launcher.contexts[0].pages[1]  # new tab is active
     s.select_tab(0)
     assert s.submit(lambda page: page) is launcher.contexts[0].pages[0]
-    with pytest.raises(ToolError) as exc:
-        s.close_tab(1, other)
-    assert exc.value.kind == "permission"
-    s.close_tab(1, owner)
+    s.close_tab(1)
     assert len(s.list_tabs()) == 1
     with pytest.raises(ToolError) as last:
-        s.close_tab(0, owner)
+        s.close_tab(0)
     assert last.value.kind == "permission"
     with pytest.raises(ToolError) as bad:
         s.select_tab(7)
@@ -297,19 +293,21 @@ def test_tab_listing_open_select_close(session: Any) -> None:
 
 def test_agent_cannot_close_a_tab_it_did_not_open(session: Any) -> None:
     s, launcher = session
-    s.open_tab(object())
+    s.open_tab()
     launcher.contexts[0].new_page()  # opened by the user
     with pytest.raises(ToolError) as exc:
-        s.close_tab(2, object())
+        s.close_tab(2)
     assert exc.value.kind == "permission"
+    popup = launcher.contexts[0].new_page(opener=launcher.contexts[0].pages[0])
+    s.close_tab(launcher.contexts[0].pages.index(popup))  # page-opened tabs can be closed
 
 
 def test_open_tab_respects_the_budget(session: Any) -> None:
     s, _ = session
     for _ in range(3):
-        s.open_tab(object())
+        s.open_tab()
     with pytest.raises(ToolError) as exc:
-        s.open_tab(object())
+        s.open_tab()
     assert exc.value.kind == "permission"
 
 
@@ -317,16 +315,14 @@ def _layer(s: ProfileSession) -> ProfileLayer:
     return ProfileLayer(s, checked_http_url)
 
 
-def test_layer_navigates_and_keeps_tabs_per_run(session: Any) -> None:
+def test_layer_navigates_and_shares_tabs_between_runs(session: Any) -> None:
     s, launcher = session
     first, second = _layer(s), _layer(s)
-    page = first.new_tab(PUBLIC + "a", checked_http_url)
+    index, page = first.new_tab(PUBLIC + "a", checked_http_url)
+    assert index == 1
     assert page.title.startswith("title of") and page.text == "body text"
     assert [t.url for t in second.tabs()][-1] == PUBLIC + "a"
-    with pytest.raises(ToolError) as exc:
-        second.close_tab(1)  # another run's tab
-    assert exc.value.kind == "permission"
-    first.close_tab(1)
+    second.close_tab(1)  # tabs of earlier runs can be freed again
     assert len(first.tabs()) == 1
     assert second.current() is None  # blank first tab is no current page
     first.bring_to_front()
@@ -631,5 +627,115 @@ def test_real_guard_blocks_private_subresource_between_runs(tmp_path: Path, site
         session.submit(lambda page: page.wait_for_timeout(700), 30)
         current = layer.current()
         assert current is not None and current.title == "blocked"
+    finally:
+        session.close()
+
+
+# --- review fixes --------------------------------------------------------------------------
+
+
+def test_new_tab_index_is_the_opened_tab_even_if_a_popup_appears(
+    session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s, launcher = session
+    layer = _layer(s)
+    s.submit(lambda page: None)
+
+    def goto_with_popup(self: FakePage, url: str, **_k: Any) -> Any:
+        self.url = url
+        self.ctx.new_page(opener=self)
+        return type("Response", (), {"status": 200})()
+
+    monkeypatch.setattr(FakePage, "goto", goto_with_popup)
+    index, _ = layer.new_tab(PUBLIC, checked_http_url)
+    assert index == 1 and len(launcher.contexts[0].pages) == 3
+
+
+@pytest.mark.parametrize("error", ["unsupported", "timeout"])
+def test_current_reraises_unsupported_and_timeout(tmp_path: Path, error: str) -> None:
+    layer = ProfileLayer(ProfileSession(profile_dir=tmp_path), checked_http_url)
+
+    def fail(_fn: Any, *_a: Any) -> None:
+        raise ToolError(error, "x")  # type: ignore[arg-type]
+
+    layer._session.submit = fail  # type: ignore[method-assign]
+    with pytest.raises(ToolError):
+        layer.current()
+
+
+def test_persistent_launch_and_managed_launch_keep_the_chromium_sandbox(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import MagicMock
+
+    import playwright.sync_api as sync_api
+
+    from deskpilot.adapters.browser import PlaywrightLayer
+    from deskpilot.adapters.browser_session import launch_playwright
+
+    pw = MagicMock()
+    monkeypatch.setattr(sync_api, "sync_playwright", lambda: MagicMock(start=lambda: pw))
+    launch_playwright(tmp_path, "chromium", True)
+    assert pw.chromium.launch_persistent_context.call_args.kwargs["chromium_sandbox"] is True
+    PlaywrightLayer()._start()
+    assert pw.chromium.launch.call_args.kwargs["chromium_sandbox"] is True
+
+
+@pytest.fixture
+def watched_site(tmp_path: Path) -> Iterator[tuple[str, list[str]]]:
+    """Fixture server that records every requested path."""
+    root = tmp_path / "watched"
+    root.mkdir()
+    (root / "index.html").write_text("<title>Home</title>", encoding="utf-8")
+    (root / "later.html").write_text("<title>Later</title>", encoding="utf-8")
+    seen: list[str] = []
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *a: Any, **k: Any) -> None:
+            super().__init__(*a, directory=str(root), **k)
+
+        def do_GET(self) -> None:
+            seen.append(self.path)
+            super().do_GET()
+
+        def log_message(self, *_a: Any) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}", seen
+    server.shutdown()
+    server.server_close()
+
+
+def _wait_for(seen: list[str], path: str, seconds: float = 8.0) -> bool:
+    import time
+
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if path in seen:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+@needs_chromium
+def test_real_guard_works_while_the_session_is_idle(
+    tmp_path: Path, watched_site: tuple[str, list[str]]
+) -> None:
+    site, seen = watched_site
+    session = _real(tmp_path)
+    try:
+        layer = ProfileLayer(session, _loopback)
+        layer.goto(f"{site}/index.html", _loopback)
+        script = (
+            "setTimeout(() => { location.href = '/later.html'; }, 500);"
+            "setTimeout(() => { const i = new Image(); i.onerror = () => fetch('/blocked');"
+            " i.src = 'http://10.0.0.1/x'; }, 500);"
+        )
+        session.submit(lambda page: page.evaluate(script), 30)
+        # no session call from here on: only the idle pump can service the page
+        assert _wait_for(seen, "/later.html")
+        assert _wait_for(seen, "/blocked")
     finally:
         session.close()

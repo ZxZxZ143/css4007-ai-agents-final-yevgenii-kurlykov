@@ -105,7 +105,7 @@ class BrowserLayer(Protocol):
 
     def tabs(self) -> list[TabInfo]: ...
 
-    def new_tab(self, url: str, check: UrlCheck) -> Page: ...
+    def new_tab(self, url: str, check: UrlCheck) -> tuple[int, Page]: ...
 
     def select_tab(self, index: int) -> None: ...
 
@@ -251,7 +251,7 @@ class MockBrowserLayer:
             for i, h in enumerate(self._tabs)
         ]
 
-    def new_tab(self, url: str, check: UrlCheck) -> Page:
+    def new_tab(self, url: str, check: UrlCheck) -> tuple[int, Page]:
         if len(self._agent_tabs) >= self._max_tabs:
             raise ToolError("permission", "tab limit reached")
         page = self._load(url, check)
@@ -259,7 +259,7 @@ class MockBrowserLayer:
         self._tabs.append(tab)
         self._agent_tabs.append(tab)
         self._active = len(self._tabs) - 1
-        return page
+        return self._active, page
 
     def _tab(self, index: int) -> list[Page]:
         if not 0 <= index < len(self._tabs):
@@ -275,7 +275,7 @@ class MockBrowserLayer:
         if len(self._tabs) == 1:
             raise ToolError("permission", "the last tab cannot be closed")
         if not any(tab is t for t in self._agent_tabs):
-            raise ToolError("permission", "only tabs opened by the agent in this run can be closed")
+            raise ToolError("permission", "only tabs opened by the agent or a page can be closed")
         self._tabs.pop(index)
         self._agent_tabs = [t for t in self._agent_tabs if t is not tab]
         self._active = min(self._active - (index < self._active), len(self._tabs) - 1)
@@ -452,7 +452,7 @@ class PlaywrightLayer:
             ) from exc
         try:
             self._pw = sync_playwright().start()
-            self._browser = self._pw.chromium.launch(headless=self._headless)
+            self._browser = self._pw.chromium.launch(headless=self._headless, chromium_sandbox=True)
             self._context = self._browser.new_context(
                 accept_downloads=False,
                 permissions=[],
@@ -515,7 +515,7 @@ class PlaywrightLayer:
     def tabs(self) -> list[TabInfo]:
         raise ToolError("unsupported", _NO_TABS)
 
-    def new_tab(self, url: str, check: UrlCheck) -> Page:
+    def new_tab(self, url: str, check: UrlCheck) -> tuple[int, Page]:
         raise ToolError("unsupported", _NO_TABS)
 
     def select_tab(self, index: int) -> None:
@@ -724,8 +724,8 @@ class BrowserTools:
     def new_tab(self, args: NavigateArgs, ctx: ToolContext) -> NewTabResult:
         self._count_navigation()
         layer = self._layer(ctx)
-        summary = self._summary(layer.new_tab(args.url, self._check(ctx)))
-        return NewTabResult(**summary.model_dump(), index=len(layer.tabs()) - 1)  # new tabs go last
+        index, page = layer.new_tab(args.url, self._check(ctx))
+        return NewTabResult(**self._summary(page).model_dump(), index=index)
 
     def select_tab(self, args: TabIndexArgs, ctx: ToolContext) -> TabsResult:
         layer = self._layer(ctx)
@@ -879,7 +879,8 @@ def register_browser_tools(
         ),
         (
             TOOL_CLOSE_TAB,
-            "Close a tab opened by browser.new_tab in this run. The last tab stays open.",
+            "Close a tab opened by browser.new_tab or by a page. Tabs the user opened and the last "
+            "tab stay open.",
             TabIndexArgs,
             TabsResult,
             tools.close_tab,
