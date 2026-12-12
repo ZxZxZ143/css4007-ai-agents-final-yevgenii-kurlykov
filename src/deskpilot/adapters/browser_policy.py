@@ -6,27 +6,47 @@ anything not positively recognised as harmless is DANGEROUS, and secrets or cred
 FORBIDDEN. Nothing here is configurable.
 
 Documented rules
-- Wording: text is folded (NFKD, combining marks, zero-width and control characters removed,
-  casefold, Cyrillic/Greek/Latin homoglyphs mapped in both directions), punctuation and spaces
-  are dropped and risky stems are searched as substrings ("Log  Out", "l-o-g-o-u-t", "Отп­равить").
-- Links: an ordinary http(s) link is READ. Link text counts only when it is short (at most four
-  words, runs of single letters count as one word, at most 200 characters): "Log out" or
-  "Delete account" are risky, the article title "How to delete a branch" is not. In the href,
-  path segments, query keys and values and fragment segments count only when they hold at most
-  three words: /account/delete, ?action=unsubscribe and /logout are risky, the slug
-  /blog/how-to-delete-a-branch is not. The nouns post, order and share are ambiguous in URLs
-  (/post/12, /orders) and count only in link text and in values of action-like query keys.
-  Known gap: a risky slug of four or more words reads as an article. Non-http(s) schemes are
-  FORBIDDEN, userinfo is FORBIDDEN.
-- URLs: scheme and host are lowercased, IDN hosts become punycode, one trailing host dot and
-  default ports go, unreserved percent escapes are decoded and the rest upper-cased, non-ASCII
-  becomes UTF-8 percent escapes, dot segments are removed, "%2F" stays distinct from "/",
-  query and fragment are kept verbatim (an empty "?" or "#" is kept). Odd IPv4 spellings,
-  percent-encoded hosts, backslashes, whitespace and control characters are rejected rather than
-  guessed, so two different destinations never compare equal.
-- Egress: see `WebTaint`, `classify_url` and `classify_type`.
+- Wording of controls (click exemptions, select, field labels): text is folded (NFKD, combining
+  marks, zero-width and control characters removed, casefold, Cyrillic/Greek/Latin homoglyphs
+  mapped in both directions), punctuation and spaces are dropped and risky stems are searched as
+  substrings ("Log  Out", "l-o-g-o-u-t"). Short ambiguous words (add, like, save, block, report,
+  follow, clear, change, update, join, book, leave) match as whole words only.
+- Links: an ordinary http(s) link is READ. Words match at word starts (not inside words), runs of
+  single letters count as one word, and a small benign list (cartoon, paypal, payload, sender,
+  reserved, confirmation, transfer learning, выходные, согласно, переводчик, купе, удалённая
+  работа ...) is skipped per word, so a second risky word in the same text still counts. These
+  exemptions apply to links only, never to controls or fields.
+  * Link text counts only when it is short (at most four words, 200 characters): "Log out" or
+    "Delete account" are risky, the title "How to delete a branch" is not.
+  * Href path, fragment segments and query keys/values with at most three words are risky when
+    they hold a strong word (/account/delete, ?action=unsubscribe, /logout). Ambiguous short words
+    count only as a whole segment or an action-like query value. post, order and share
+    (/post/12, /orders) count only in link text and in values of action-like keys (action, do, cmd,
+    op ...). Values of action-like keys ignore the word limit.
+  * Longer segments read as a slug: flagged when a strong word is among the first or last two
+    words and the slug does not read as an article (no function words like how, to, a, in), or it
+    carries an action signal (my, now, please, confirm ...). "delete-my-account-now" and
+    "logout-now-please-thanks" are flagged; "how-to-delete-a-branch", "delete-a-branch-in-git"
+    are not. Known gap: a slug with article words ("delete-the-account-now") reads as an article.
+  * Non-http(s) schemes are FORBIDDEN, userinfo is FORBIDDEN. Hrefs with invisible (Cf) characters,
+    three or more leading slashes, backslashes, or "http:"/"https:" not followed by exactly two
+    slashes and a host are rejected (browsers parse them differently).
+- URLs: scheme and host are lowercased, IDN hosts become punycode, default ports go, unreserved
+  percent escapes are decoded and the rest upper-cased, non-ASCII becomes UTF-8 percent escapes,
+  dot segments are removed, "%2F" stays distinct from "/", query and fragment are kept verbatim
+  (an empty "?" or "#" is kept). Rejected rather than guessed: a trailing host dot, hosts with IDNA
+  deviation characters (ß, ς, ZWJ, ZWNJ) or whose IDNA round trip changes the name, odd IPv4
+  spellings, percent-encoded hosts, backslashes, whitespace and control characters. Two different
+  destinations never compare equal.
+- Egress: `WebTaint` keeps TRUSTED urls (the user's goal, the search API) and PAGE-LISTED urls
+  (link lists of pages, attacker influenced). A trusted URL is READ. A page-listed URL is READ only
+  if no private data was read and either every page read so far is on the listing page's host or
+  the per-run allowance of 5 mixed-source navigations is not used up (the caller reports each
+  navigation with `note_navigation`, called before `note_page` of the new page). Residual leak:
+  bounded, about 5 choices among at most 50 links per listing. The bare-origin rule uses trusted
+  hosts only. See also `classify_url` and `classify_type`.
 - A caller must set `in_form` from the element's real form owner (`el.form`), which includes the
-  `form=` attribute.
+  `form=` attribute, and pass the default button's formaction/formmethod.
 """
 
 from __future__ import annotations
@@ -52,7 +72,11 @@ _SEARCH_TEXT_MAX: Final = 200
 _LINK_TEXT_MAX: Final = 200
 _LINK_TEXT_WORDS: Final = 4
 _SEGMENT_WORDS: Final = 3
-_MAX_OBSERVED: Final = 10_000
+_MAX_TRUSTED: Final = 2000
+_MAX_LINKED: Final = 500
+_LINKS_PER_CALL: Final = 50
+_NOTE_CHARS: Final = 200_000  # characters inspected per note call
+_MIXED_ALLOWANCE: Final = 5
 
 
 class Reason(StrEnum):
@@ -122,6 +146,8 @@ class ElementInfo:
     contenteditable: str | None = None
     disabled: bool = False
     page_url: str = ""
+    default_button_formaction: str = ""
+    default_button_formmethod: str = ""
 
 
 def _v(risk: RiskClass, reason: Reason) -> Verdict:
@@ -231,19 +257,132 @@ class _Words:
         )
 
 
-_WEAK_EN: Final = ("post", "order", "share", "comment", "reply", "vote")
-_WEAK_RU: Final = ("коммент", "ответит", "голосов", "поделит", "подели")
-_STRONG: Final = (
-    "send", "submit", "publish", "buy", "purchase", "pay", "checkout", "delete", "remove",
-    "subscri", "logout", "signout", "logoff", "signoff", "confirm", "accept", "approve", "allow",
-    "grant", "transfer", "invite", "authorize", "authorise", "withdraw", "donate", "erase",
-    "deactiv", "cart", "basket", "reserve",
+_STRONG_EN: Final = (
+    "send", "resend", "submit", "publish", "buy", "purchase", "pay", "checkout", "delete", "remove",
+    "subscri", "unsubscri", "logout", "signout", "logoff", "signoff", "optout", "signup",
+    "confirm", "accept", "approve", "allow", "grant", "transfer", "invite", "authorize",
+    "authorise", "withdraw", "donate", "erase", "deactiv", "cart", "basket", "reserve", "cancel",
+    "terminat", "disable", "enable", "revoke", "unlink", "disconnect", "unfollow", "verify",
+    "activat", "install", "reset", "unlock", "register",
+)  # fmt: skip
+_STRONG_RU: Final = (
     "отправ", "высл", "опублик", "публик", "куп", "оплат", "платеж", "платит", "заказ", "оформ",
     "удал", "убрат", "отпис", "подпис", "выйт", "выход", "подтверд", "принят", "приним",
-    "соглас", "разреш", "одобр", "перевод", "перевест", "пригла", "корзин", "бронир",
+    "соглас", "разреш", "одобр", "перевод", "перевест", "пригла", "корзин", "бронир", "забронир",
+    "отмен", "отключ", "заблок", "пожалов", "активир", "установ", "сброс", "регистр", "вступ",
+    "покин",
 )  # fmt: skip
-_RISKY: Final = _Lexicon((*_STRONG, *_WEAK_EN, *_WEAK_RU))
-_RISKY_STRONG: Final = _Lexicon(_STRONG)
+_PHRASES: Final = (
+    ("log", "out"), ("sign", "out"), ("log", "off"), ("sign", "off"), ("opt", "out"),
+    ("sign", "up"), ("close", "account"), ("mark", "as", "read"),
+    ("закрыть", "аккаунт"), ("закрыть", "учетную"), ("отметить", "прочитанн"),
+)  # fmt: skip
+_AMBIGUOUS_EN: Final = (
+    "add", "like", "save", "block", "report", "follow", "clear", "change", "update", "join",
+    "book", "leave",
+)  # fmt: skip
+_AMBIGUOUS_RU: Final = ("сохран", "добав", "очист", "измен")
+_WEAK_EN: Final = ("post", "order", "share", "comment", "reply", "vote")
+_WEAK_RU: Final = ("коммент", "ответит", "голосов", "поделит", "подели")
+_BENIGN: Final = (
+    "carto", "cartes", "cartr", "paypal", "payload", "paywall", "sender", "buyer", "reserved",
+    "reservoir", "accepted", "acceptable", "acceptance", "approved", "allowance", "grants",
+    "grantee", "confirmation", "купе", "купол", "купон", "купа", "выходн", "выходит",
+    "согласно", "переводчик", "удаленн", "удаленк", "заказчик", "оформлени", "публикаци",
+)  # fmt: skip
+_BENIGN_PHRASES: Final = (
+    ("pay", "pal"), ("transfer", "learning"), ("transfer", "function"),
+)  # fmt: skip
+_ARTICLE_WORDS: Final = frozenset(
+    {
+    "how", "why", "what", "when", "where", "which", "who", "to",
+    "a", "an", "the", "in", "on", "of", "for", "with",
+    "from", "vs", "is", "are", "can", "do", "does", "you",
+    "we", "about", "guide", "tutorial", "tips", "ways", "best", "top",
+    "как", "почему", "что", "для", "зачем", "когда",
+    }
+)  # fmt: skip
+_ACTION_SIGNALS: Final = frozenset(
+    {
+    "my", "now", "confirm", "please", "immediately", "permanently", "all", "me",
+    "everything", "мой", "мою", "мои", "сейчас", "пожалуйста", "навсегда",
+    }
+)  # fmt: skip
+_CONTROL_SUBSTRINGS: Final = (
+    *_STRONG_EN, *_STRONG_RU, *_WEAK_EN, *_WEAK_RU, "closeaccount", "markasread",
+    "закрытьаккаунт",
+)  # fmt: skip
+
+
+class _WordMatcher:
+    """Word-level matcher: exact words, word-start prefixes, phrases and benign exemptions.
+
+    Runs of single letters are merged first ("l o g o u t"), both homoglyph views are tried and
+    the benign list is applied per word, so a second risky word in the same text still hits.
+    """
+
+    def __init__(
+        self,
+        *,
+        exact: Iterable[str] = (),
+        prefixes: Iterable[str] = (),
+        benign: Iterable[str] = (),
+        phrases: Iterable[tuple[str, ...]] = (),
+        benign_phrases: Iterable[tuple[str, ...]] = (),
+    ) -> None:
+        self._views = tuple(
+            (
+                t,
+                frozenset(_fold(w, t) for w in exact),
+                tuple(_fold(w, t) for w in prefixes),
+                tuple(_fold(w, t) for w in benign),
+                tuple(tuple(_fold(w, t) for w in ph) for ph in phrases),
+                tuple(tuple(_fold(w, t) for w in ph) for ph in benign_phrases),
+            )
+            for t in _TABLES
+        )
+
+    def search(self, text: str, *, edge: int | None = None) -> bool:
+        """True on a risky word; with `edge`, only among the first or last `edge` words."""
+        for table, exact, prefixes, benign, phrases, benign_phrases in self._views:
+            words = _merge_runs(_fold(text, table).split())
+            n = len(words)
+
+            def at_edge(i: int, n: int = n) -> bool:
+                return edge is None or i < edge or i >= n - edge
+
+            skipped = {i for i in range(n) for ph in benign_phrases if _phrase_at(words, i, ph)}
+            for i, w in enumerate(words):
+                if i in skipped or (benign and w.startswith(benign)):
+                    continue
+                if (w in exact or (prefixes and w.startswith(prefixes))) and at_edge(i):
+                    return True
+            for ph in phrases:
+                if any(_phrase_at(words, i, ph) and at_edge(i) for i in range(n)):
+                    return True
+        return False
+
+
+def _phrase_at(words: list[str], i: int, phrase: tuple[str, ...]) -> bool:
+    if i + len(phrase) > len(words):
+        return False
+    return all(words[i + k].startswith(phrase[k]) for k in range(len(phrase)))
+
+
+_ALL_PREFIXES: Final = (*_STRONG_EN, *_STRONG_RU)
+_RISKY: Final = _Lexicon(_CONTROL_SUBSTRINGS)
+_CONTROL_AMBIGUOUS: Final = _WordMatcher(exact=_AMBIGUOUS_EN, prefixes=_AMBIGUOUS_RU)
+_LINK_TEXT: Final = _WordMatcher(
+    exact=(*_AMBIGUOUS_EN, *_WEAK_EN),
+    prefixes=(*_ALL_PREFIXES, *_AMBIGUOUS_RU, *_WEAK_RU),
+    benign=_BENIGN,
+    phrases=_PHRASES,
+    benign_phrases=_BENIGN_PHRASES,
+)
+_HREF_STRONG: Final = _WordMatcher(
+    prefixes=_ALL_PREFIXES, benign=_BENIGN, phrases=_PHRASES, benign_phrases=_BENIGN_PHRASES
+)
+_HREF_AMBIGUOUS: Final = _WordMatcher(exact=_AMBIGUOUS_EN)
 
 _SECRET_COMPACT: Final = _Lexicon(
     (
@@ -283,7 +422,9 @@ def _checked_forbidden(value: str) -> str:
 
 
 def _risky_words(*values: str | None) -> bool:
-    return any(_RISKY.search(_checked(v)) for v in values if v)
+    return any(
+        _RISKY.search(t) or _CONTROL_AMBIGUOUS.search(t) for t in (_checked(v) for v in values if v)
+    )
 
 
 def _secret_label(*values: str | None) -> bool:
@@ -367,9 +508,11 @@ def _dot_segments(path: str) -> str:
     return "/".join(out)
 
 
-def _host(raw: str) -> str:
-    host = raw[:-1] if raw.endswith(".") else raw
-    if not host or "%" in host:
+_DEVIATIONS: Final = frozenset("ßẞςϲ\u200c\u200d")  # IDNA2003 merges these, browsers do not
+
+
+def _host(host: str) -> str:
+    if not host or "%" in host or host.endswith("."):
         raise _bad()
     if ":" in host:
         try:
@@ -379,8 +522,16 @@ def _host(raw: str) -> str:
         if address.version != 6:
             raise _bad()
         return f"[{address.compressed}]"
+    if not host.isascii() and not _DEVIATIONS.isdisjoint(host):
+        raise _bad()
     try:
         ascii_host = host.encode("idna").decode("ascii").lower()
+        if not host.isascii() or "xn--" in ascii_host:
+            decoded = ascii_host.encode("ascii").decode("idna")
+            if not _DEVIATIONS.isdisjoint(decoded) or (
+                not host.isascii() and decoded != unicodedata.normalize("NFC", host).lower()
+            ):
+                raise _bad()
     except (UnicodeError, ValueError):
         raise _bad() from None
     if not _HOST_CHARS.fullmatch(ascii_host) or len(ascii_host) > 253:
@@ -448,28 +599,71 @@ class WebTaint:
     """What this run has seen, for the egress rule. Mutable, one per run, bounded."""
 
     def __init__(self) -> None:
-        self._urls: set[str] = set()
-        self._hosts: set[str] = set()
+        self._trusted: set[str] = set()
+        self._trusted_hosts: set[str] = set()
+        self._linked: dict[str, set[str]] = {}  # page-listed url -> hosts of the listing pages
         self._page_hosts: set[str] = set()
         self._pages_read = False
         self._private = False
+        self._mixed_used = 0
 
-    def note_urls(self, urls: Iterable[str]) -> None:
-        """Record URLs the agent was shown (the goal, search results, link lists)."""
-        for raw in islice(urls, _MAX_OBSERVED):
-            if len(self._urls) >= _MAX_OBSERVED:
+    def note_trusted_urls(self, urls: Iterable[str]) -> None:
+        """Record URLs from the user's goal or the search API."""
+        budget = _NOTE_CHARS
+        for raw in islice(urls, _MAX_TRUSTED):
+            if not isinstance(raw, str):
+                continue
+            budget -= len(raw)
+            if budget < 0 or len(self._trusted) >= _MAX_TRUSTED:
                 return
             try:
                 parsed = _parse(raw)
             except Exception:
                 continue
-            self._urls.add(parsed.text)
-            self._hosts.add(parsed.hostport)
+            self._trusted.add(parsed.text)
+            self._trusted_hosts.add(parsed.hostport)
+
+    def note_page_links(self, page_url: str, urls: Iterable[str]) -> None:
+        """Record links a page listed (attacker influenced). At most 50 per call, 500 per run."""
+        try:
+            listing_host = _parse(page_url).hostport
+        except Exception:
+            return
+        budget = _NOTE_CHARS
+        for raw in islice(urls, _LINKS_PER_CALL):
+            if not isinstance(raw, str):
+                continue
+            budget -= len(raw)
+            if budget < 0:
+                return
+            try:
+                text = _parse(raw).text
+            except Exception:
+                continue
+            if text not in self._linked and len(self._linked) >= _MAX_LINKED:
+                continue
+            hosts = self._linked.setdefault(text, set())
+            if len(hosts) < _MIXED_ALLOWANCE:
+                hosts.add(listing_host)
+
+    def note_navigation(self, url: str) -> None:
+        """Report a performed navigation, before `note_page` of the new page.
+
+        It consumes the mixed-source allowance only when that allowance was needed.
+        """
+        try:
+            text = _parse(url).text
+        except Exception:
+            return
+        if text not in self._trusted and self._needs_allowance(text):
+            self._mixed_used += 1
 
     def note_page(self, host: str) -> None:
         """Record that a page was read (a URL or host). An unparsable host never matches."""
         self._pages_read = True
         try:
+            if len(host) > _MAX_URL:
+                raise ValueError
             self._page_hosts.add(_parse(host if "://" in host else f"https://{host}").hostport)
         except Exception:  # unparsable or non-string: remember an unmatchable marker
             self._page_hosts.add("?")
@@ -489,15 +683,26 @@ class WebTaint:
     def only_read_on(self, hostport: str) -> bool:
         return self._page_hosts <= {hostport}
 
-    def url_observed(self, normalised: str) -> bool:
-        return normalised in self._urls
+    def trusted(self, normalised: str) -> bool:
+        return normalised in self._trusted
 
-    def host_observed(self, hostport: str) -> bool:
-        return hostport in self._hosts
+    def trusted_host(self, hostport: str) -> bool:
+        return hostport in self._trusted_hosts
+
+    def _needs_allowance(self, normalised: str) -> bool:
+        hosts = self._linked.get(normalised)
+        return bool(hosts) and not self._private and not any(self.only_read_on(h) for h in hosts)
+
+    def page_listed_ok(self, normalised: str) -> bool:
+        """A page-listed URL: no private data, and same-host pages or allowance left."""
+        hosts = self._linked.get(normalised)
+        if not hosts or self._private:
+            return False
+        return any(self.only_read_on(h) for h in hosts) or self._mixed_used < _MIXED_ALLOWANCE
 
 
 def classify_url(url: str, taint: WebTaint | None) -> Verdict:
-    """Navigation: READ only for observed URLs, a clean run, or an observed bare origin."""
+    """Navigation: READ for trusted/allowed listed URLs, a clean run or a trusted bare origin."""
     return _guard(lambda: _url(url, taint))
 
 
@@ -505,11 +710,11 @@ def _url(url: str, taint: WebTaint | None) -> Verdict:
     parsed = _parse(url)
     if taint is None:
         return _v(RiskClass.DANGEROUS, Reason.UNLISTED_URL)
-    if taint.url_observed(parsed.text):
+    if taint.trusted(parsed.text) or taint.page_listed_ok(parsed.text):
         return _v(RiskClass.READ, Reason.LISTED_URL)
     if not taint.private and not taint.pages_read:
         return _v(RiskClass.READ, Reason.NO_DATA_READ)
-    if parsed.scheme == "https" and parsed.bare_origin and taint.host_observed(parsed.hostport):
+    if parsed.scheme == "https" and parsed.bare_origin and taint.trusted_host(parsed.hostport):
         return _v(RiskClass.READ, Reason.BARE_ORIGIN)
     return _v(RiskClass.DANGEROUS, Reason.UNLISTED_URL)
 
@@ -518,37 +723,50 @@ def _url(url: str, taint: WebTaint | None) -> Verdict:
 
 
 def classify_link(
-    text: str | None, href: str | None, page_url: str, taint: WebTaint | None = None
+    text: str | None, href: str | None, page_url: str, taint: WebTaint | None
 ) -> Verdict:
-    """A link: READ unless risky wording or a bad scheme. With `taint`, the egress rule applies."""
+    """A link: READ unless risky wording, a bad scheme or the egress rule says otherwise."""
     return _guard(lambda: _link(text, href, page_url, taint))
 
 
-_EDGE: Final = "".join(map(chr, range(0x21)))
-
-
 def _clean_href(raw: str) -> str:
-    """Like a browser: drop tabs, newlines and invisible characters, trim the edges."""
-    kept = "".join(c for c in raw if c not in "\t\r\n" and unicodedata.category(c) != "Cf")
-    return kept.strip(_EDGE)
+    """Like a browser: drop tabs and newlines, trim the edges. Invisible characters are rejected."""
+    return "".join(c for c in raw if c not in "\t\r\n").strip(_EDGE)
+
+
+_EDGE: Final = "".join(map(chr, range(0x21)))
+_HTTP_PREFIX: Final = re.compile(r"https?://[^/\\]", re.IGNORECASE)
+
+
+def _resolve(page_url: str, raw: str) -> _Url:
+    """Resolve an href or form action against the page, or `_Reject`."""
+    if any(unicodedata.category(c) == "Cf" for c in raw):
+        stripped = "".join(c for c in raw if unicodedata.category(c) != "Cf")
+        if _is_foreign_scheme(_clean_href(stripped)):
+            raise _Reject(RiskClass.FORBIDDEN, Reason.NON_HTTP_SCHEME)
+        raise _bad()
+    cleaned = _clean_href(raw)
+    if not cleaned or len(cleaned) > _MAX_URL or "\\" in cleaned or cleaned.startswith("///"):
+        raise _bad()
+    if _is_foreign_scheme(cleaned):
+        raise _Reject(RiskClass.FORBIDDEN, Reason.NON_HTTP_SCHEME)
+    if _SCHEME.match(cleaned) and not _HTTP_PREFIX.match(cleaned):
+        raise _bad()
+    return _parse(urljoin(_parse(page_url).text, cleaned))
+
+
+def _is_foreign_scheme(cleaned: str) -> bool:
+    return bool(_SCHEME.match(cleaned)) and not cleaned.lower().startswith(("http:", "https:"))
 
 
 def _link(text: str | None, href: str | None, page_url: str, taint: WebTaint | None) -> Verdict:
     label = _checked(text)
-    raw = _checked(href)
-    cleaned = _clean_href(raw)
-    if not cleaned or len(cleaned) > _MAX_URL or "\\" in cleaned:
-        raise _bad()
-    if _SCHEME.match(cleaned) and not cleaned.lower().startswith(("http:", "https:")):
-        raise _Reject(RiskClass.FORBIDDEN, Reason.NON_HTTP_SCHEME)
-    base = _parse(page_url)
-    target = _parse(urljoin(base.text, cleaned))
+    target = _resolve(page_url, _checked(href))
     if _short_text_risky(label) or _href_risky(target):
         return _v(RiskClass.DANGEROUS, Reason.RISKY_WORDING)
-    if taint is not None:
-        egress = _url(target.text, taint)
-        if egress.risk is not RiskClass.READ:
-            return egress
+    egress = _url(target.text, taint)
+    if egress.risk is not RiskClass.READ:
+        return egress
     return _v(RiskClass.READ, Reason.PLAIN_LINK)
 
 
@@ -559,20 +777,32 @@ def _words(text: str) -> list[str]:
 def _short_text_risky(text: str) -> bool:
     if len(text) > _LINK_TEXT_MAX or len(_words(text)) > _LINK_TEXT_WORDS:
         return False
-    return _RISKY.search(text)
+    return _LINK_TEXT.search(text)
 
 
-def _segment_risky(segment: str, lexicon: _Lexicon) -> bool:
+def _has_word(text: str, vocabulary: frozenset[str]) -> bool:
+    """Any word of the text is in the vocabulary, in either homoglyph view."""
+    return any(
+        not {_fold(w, t) for w in vocabulary}.isdisjoint(_fold(text, t).split()) for t in _TABLES
+    )
+
+
+def _segment_risky(segment: str) -> bool:
     decoded = unquote(unquote(segment))
-    return len(_words(decoded)) <= _SEGMENT_WORDS and lexicon.search(decoded)
+    words = _words(decoded)
+    if len(words) <= _SEGMENT_WORDS:
+        return _HREF_STRONG.search(decoded) or (len(words) == 1 and _HREF_AMBIGUOUS.search(decoded))
+    if not _HREF_STRONG.search(decoded, edge=2):
+        return False
+    return not _has_word(decoded, _ARTICLE_WORDS) or _has_word(decoded, _ACTION_SIGNALS)
 
 
 def _href_risky(url: _Url) -> bool:
     segments = _merge_runs([unquote(s) for s in url.path.split("/") if s])
-    if any(_segment_risky(s, _RISKY_STRONG) for s in segments):
+    if any(_segment_risky(s) for s in segments):
         return True
     if url.fragment and any(
-        _segment_risky(s, _RISKY_STRONG) for s in _merge_runs(unquote(url.fragment).split("/"))
+        _segment_risky(s) for s in _merge_runs(unquote(url.fragment).split("/"))
     ):
         return True
     for pair in re.split(r"[&;]", url.query or ""):
@@ -580,8 +810,12 @@ def _href_risky(url: _Url) -> bool:
         key_name = unquote(key).strip().lower()
         if key_name in _QUERY_SKIP:
             continue
-        lexicon = _RISKY if key_name in _ACTION_KEYS else _RISKY_STRONG
-        if _segment_risky(key, _RISKY_STRONG) or _segment_risky(value, lexicon):
+        if key_name in _ACTION_KEYS:
+            if _LINK_TEXT.search(unquote(unquote(value))):
+                return True
+        elif _segment_risky(value):
+            return True
+        if _segment_risky(key):
             return True
     return False
 
@@ -608,21 +842,25 @@ def _first_role(value: str | None) -> str:
 
 
 def _form_method_ok(el: ElementInfo) -> bool:
-    return _s(el.form_method) in ("", "get")
+    """GET only, for the form and for its default (implicit-submission) button."""
+    return _s(el.form_method) in ("", "get") and _s(el.default_button_formmethod) in ("", "get")
 
 
-def _same_site(el: ElementInfo, action: str) -> bool:
+def _same_site(page_url: str, action: str | None) -> bool:
     """True when the action URL (resolved against the page) stays on the page's host."""
-    if not action.strip():
+    if not (action or "").strip():
         return True
-    base = _parse(el.page_url)
-    cleaned = _clean_href(action)
-    if "\\" in cleaned:
-        return False
     try:
-        return _parse(urljoin(base.text, cleaned)).hostport == base.hostport
+        base = _parse(page_url)
+        return _resolve(page_url, _checked(action)).hostport == base.hostport
     except _Reject:
         return False
+
+
+def _actions_same_site(el: ElementInfo) -> bool:
+    return _same_site(el.page_url, el.form_action) and _same_site(
+        el.page_url, el.default_button_formaction
+    )
 
 
 def classify_click(el: ElementInfo) -> Verdict:
@@ -646,21 +884,26 @@ def _is_submit(el: ElementInfo) -> bool:
     return el.in_form and tag in ("button", "input") and kind not in ("button", "reset")
 
 
+def _excluded(el: ElementInfo) -> bool:
+    """Tags, input types and roles that are never harmless toggles, tabs or summaries."""
+    return (
+        _s(el.tag) in _NOT_TOGGLE_TAGS
+        or _s(el.type) in _NOT_TOGGLE_TYPES
+        or _first_role(el.role) in _NOT_TOGGLE_ROLES
+    )
+
+
 def _is_toggle(el: ElementInfo) -> bool:
     popup = _s(el.aria_haspopup)
     flagged = (popup not in ("", "false")) or _s(el.aria_expanded) in ("true", "false")
-    return (
-        flagged
-        and _s(el.aria_pressed) == ""
-        and _s(el.tag) not in _NOT_TOGGLE_TAGS
-        and _s(el.type) not in _NOT_TOGGLE_TYPES
-        and _first_role(el.role) not in _NOT_TOGGLE_ROLES
-    )
+    return flagged and _s(el.aria_pressed) == ""
 
 
 def _click(el: ElementInfo) -> Verdict:
     _validate(el)
-    if _s(el.tag) == "summary":
+    if _excluded(el):
+        return _DEFAULT
+    if (el.tag or "").lower() == "summary":
         reason = Reason.SUMMARY
     elif _first_role(el.role) == "tab":
         reason = Reason.TAB
@@ -691,7 +934,7 @@ def _select(el: ElementInfo) -> Verdict:
         return _DEFAULT
     if not _form_method_ok(el):
         return _v(RiskClass.DANGEROUS, Reason.POST_FORM)
-    if not _same_site(el, el.form_action):
+    if not _actions_same_site(el):
         return _v(RiskClass.DANGEROUS, Reason.CROSS_SITE_FORM)
     if _risky_words(el.label, el.text, el.name_attr, el.id_attr, el.placeholder):
         return _v(RiskClass.DANGEROUS, Reason.RISKY_WORDING)
@@ -700,25 +943,39 @@ def _select(el: ElementInfo) -> Verdict:
 
 # ---- typing --------------------------------------------------------------------------------
 
-_CARD_RUN: Final = re.compile(r"\d(?:[ .\-]?\d){12,18}")
+_DIGIT_RUN: Final = re.compile(r"\d(?:[\s.\-/,]*\d)*")
 _FORBIDDEN_TYPES: Final = frozenset({"password", "file", "hidden"})
-
-
-def _luhn(digits: str) -> bool:
-    total = 0
-    for i, ch in enumerate(reversed(digits)):
-        n = int(ch)
-        if i % 2:
-            n = n * 2 - 9 if n > 4 else n * 2
-        total += n
-    return total % 10 == 0
+_SECRET_ASSIGN: Final = re.compile(
+    r"(?<!\w)(?:pass(?:word|wd|code|phrase)?|pwd|pin|secret|token|api[\s_\-]?key|парол\w*|"
+    r"секрет\w*|токен\w*|пин)\s*[:=]"
+)
+_JWT: Final = re.compile(r"eyJ[\w-]{5,}\.[\w-]{5,}(?:\.[\w-]*)?")
 
 
 def _has_card_number(text: str) -> bool:
-    for run in _CARD_RUN.finditer(text):
-        digits = "".join(c for c in run.group() if c.isdigit())
-        if 13 <= len(digits) <= 19 and _luhn(digits):
-            return True
+    """Any 13-19 digit window, separators removed, that passes the Luhn check (linear time)."""
+    for run in _DIGIT_RUN.finditer(text):
+        digits = [int(c) for c in run.group() if c.isdigit()]
+        n = len(digits)
+        if n < 13:
+            continue
+        plain = [[0], [0]]  # prefix sums of digits at even / odd indexes
+        doubled = [[0], [0]]  # the same for the Luhn-doubled digits
+        for i, d in enumerate(digits):
+            for par in (0, 1):
+                hit = i % 2 == par
+                plain[par].append(plain[par][-1] + (d if hit else 0))
+                doubled[par].append(
+                    doubled[par][-1] + ((d * 2 - 9 if d > 4 else d * 2) if hit else 0)
+                )
+        for end in range(13, n + 1):
+            q = (end - 1) % 2
+            for size in range(13, min(19, end) + 1):
+                start = end - size
+                total = plain[q][end] - plain[q][start]
+                total += doubled[1 - q][end] - doubled[1 - q][start]
+                if total % 10 == 0:
+                    return True
     return False
 
 
@@ -740,7 +997,14 @@ def _forbidden_text(text: str) -> Reason | None:
     if len(text) > _MAX_TYPED:
         raise _Reject(RiskClass.FORBIDDEN, Reason.TOO_LONG)
     cleaned = _clean_text(text)
-    if privacy_violation(text) or privacy_violation(cleaned):
+    lowered = cleaned.casefold()
+    variants = (lowered, lowered.translate(_TO_LATIN), lowered.translate(_TO_CYRILLIC))
+    if (
+        privacy_violation(text)
+        or privacy_violation(cleaned)
+        or _JWT.search(cleaned)
+        or any(_SECRET_ASSIGN.search(v) for v in variants)
+    ):
         return Reason.SECRET_TEXT
     if _has_card_number(cleaned):
         return Reason.CARD_NUMBER
@@ -778,7 +1042,7 @@ def _type(el: ElementInfo, text: str, _submit: bool, taint: WebTaint | None) -> 
         for c in text
     ):
         return _v(RiskClass.DANGEROUS, Reason.TEXT_NOT_PLAIN)
-    if not _same_site(el, el.form_action):
+    if not _actions_same_site(el):
         return _v(RiskClass.DANGEROUS, Reason.CROSS_SITE_FORM)
     name, home = local_identity()
     if text and privacy_violation(text, user_name=name, home=home):

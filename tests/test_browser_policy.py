@@ -139,7 +139,7 @@ def test_click_overlong_fields_are_never_harmless() -> None:
         ("Как удалить ветку в git", "/blog/kak-udalit-vetku"),
         ("Why people unsubscribe from newsletters", "/articles/2024/why-people-unsubscribe-often"),
         ("Pricing", "https://other.example.org/pricing?plan=pro&ref=home"),
-        ("Docs", "/docs/pip/install#windows"),
+        ("Docs", "/docs/pip/guide#windows"),
         ("Next", "#section-2"),
         ("", "/en/wiki/Main_Page"),
         ("Article 12", "/post/12"),
@@ -150,7 +150,7 @@ def test_click_overlong_fields_are_never_harmless() -> None:
     ],
 )
 def test_link_read(text: str, href: str) -> None:
-    assert classify_link(text, href, PAGE).risk is READ
+    assert classify_link(text, href, PAGE, WebTaint()).risk is READ
 
 
 @pytest.mark.parametrize(
@@ -190,18 +190,18 @@ def test_link_read(text: str, href: str) -> None:
     ],
 )
 def test_link_risky_wording(text: str, href: str) -> None:
-    assert classify_link(text, href, PAGE).risk is DANGEROUS
+    assert classify_link(text, href, PAGE, WebTaint()).risk is DANGEROUS
 
 
 @pytest.mark.parametrize(
     "href",
     [
         "javascript:alert(1)",
+        "\u200bjavascript:alert(1)",
         "JaVaScRiPt:alert(1)",
         "java\tscript:alert(1)",
         "java\nscript:alert(1)",
         " javascript:alert(1)",
-        "\u200bjavascript:alert(1)",
         "data:text/html,<script>1</script>",
         "file:///C:/Windows/win.ini",
         "mailto:a@b.c",
@@ -216,29 +216,39 @@ def test_link_risky_wording(text: str, href: str) -> None:
     ],
 )
 def test_link_forbidden(href: str) -> None:
-    assert classify_link("click", href, PAGE).risk is FORBIDDEN
+    assert classify_link("click", href, PAGE, WebTaint()).risk is FORBIDDEN
 
 
 @pytest.mark.parametrize(
     "href",
-    ["", None, "   ", "http://", "https://exa mple.com/", "https://a.com\\@evil.com", "\\\\x"],
+    [
+        "",
+        None,
+        "   ",
+        "/a\u200bb",
+        "http://",
+        "https://exa mple.com/",
+        "https://a.com\\@evil.com",
+        "\\\\x",
+    ],
 )
 def test_link_malformed(href: str | None) -> None:
-    assert classify_link("t", href, PAGE).risk is DANGEROUS
+    assert classify_link("t", href, PAGE, WebTaint()).risk is DANGEROUS
 
 
 def test_link_bad_page_url_and_text() -> None:
-    assert classify_link("t", "/x", "").risk is DANGEROUS
-    assert classify_link("t", "/x", "not a url").risk is DANGEROUS
-    assert classify_link(None, "/x", PAGE).risk is READ
-    assert classify_link(42, "/x", PAGE).risk is DANGEROUS  # type: ignore[arg-type]
+    assert classify_link("t", "/x", "", WebTaint()).risk is DANGEROUS
+    assert classify_link("t", "/x", "not a url", WebTaint()).risk is DANGEROUS
+    assert classify_link(None, "/x", PAGE, WebTaint()).risk is READ
+    assert classify_link(42, "/x", PAGE, WebTaint()).risk is DANGEROUS  # type: ignore[arg-type]
 
 
 def test_link_with_taint_applies_egress_rule() -> None:
     taint = WebTaint()
     taint.note_private()
     assert classify_link("Docs", "/docs", PAGE, taint).risk is DANGEROUS
-    taint.note_urls(["https://shop.example.com/docs"])
+    assert classify_link("Docs", "/docs", PAGE, None).risk is DANGEROUS
+    taint.note_trusted_urls(["https://shop.example.com/docs"])
     assert classify_link("Docs", "/docs", PAGE, taint).risk is READ
     assert classify_link("Docs", "/docs", PAGE, WebTaint()).risk is READ
 
@@ -253,7 +263,6 @@ def test_link_with_taint_applies_egress_rule() -> None:
         ("https://example.com:443/", "https://example.com/"),
         ("http://example.com:80/a", "http://example.com/a"),
         ("http://example.com:443/", "http://example.com:443/"),
-        ("https://example.com./", "https://example.com/"),
         ("https://b\u00fccher.de/", "https://xn--bcher-kva.de/"),
         ("https://B\u00dcCHER.de/\u00fc", "https://xn--bcher-kva.de/%C3%BC"),
         ("https://example.com/%7Euser/%41", "https://example.com/~user/A"),
@@ -298,6 +307,7 @@ def test_normalize_url(raw: str, norm: str) -> None:
         "https://example.com/\x00",
         "https://example.com/\u200b",
         "https://example.com/\ud800",
+        "https://example.com./",
         "https://a..com/",
         "https://.example.com/",
         "https://127.1/",
@@ -356,7 +366,7 @@ GOAL = "https://docs.example.org/guide"
 
 def tainted(*, private: bool = False, page: str | None = "docs.example.org") -> WebTaint:
     taint = WebTaint()
-    taint.note_urls([GOAL, "https://results.example.net/a?x=1"])
+    taint.note_trusted_urls([GOAL, "https://results.example.net/a?x=1"])
     if private:
         taint.note_private()
     if page:
@@ -373,7 +383,7 @@ def test_url_observed_is_read_even_when_tainted() -> None:
 def test_url_clean_run_is_read() -> None:
     assert classify_url("https://anything.example.com/x?y=1#z", WebTaint()).risk is READ
     only_urls = WebTaint()
-    only_urls.note_urls([GOAL])
+    only_urls.note_trusted_urls([GOAL])
     assert classify_url("https://anything.example.com/x", only_urls).risk is READ
 
 
@@ -422,7 +432,7 @@ def test_url_bare_origin_of_observed_host_is_read() -> None:
 
 def test_url_bare_origin_needs_https_and_observed_host() -> None:
     taint = WebTaint()
-    taint.note_urls(["http://plain.example.org/x", "https://tls.example.org/x"])
+    taint.note_trusted_urls(["http://plain.example.org/x", "https://tls.example.org/x"])
     taint.note_private()
     assert classify_url("http://plain.example.org/", taint).risk is DANGEROUS
     assert classify_url("https://tls.example.org/", taint).risk is READ
@@ -440,16 +450,18 @@ def test_url_forbidden_and_malformed() -> None:
     assert classify_url("https://example.com/", None).risk is DANGEROUS
 
 
-def test_note_urls_ignores_garbage_and_is_bounded() -> None:
+def test_note_trusted_urls_ignores_garbage_and_is_bounded() -> None:
     taint = WebTaint()
-    taint.note_urls(["", "javascript:x", "https://u:p@a.com/", "bad url", "https://ok.example/"])
+    taint.note_trusted_urls(
+        ["", "javascript:x", "https://u:p@a.com/", "bad url", "https://ok.example/"]
+    )
     taint.note_private()
     assert classify_url("https://ok.example/", taint).risk is READ
     assert classify_url("https://a.com/", taint).risk is DANGEROUS
     big = WebTaint()
-    big.note_urls(f"https://h{i}.example/" for i in range(bp._MAX_OBSERVED + 50))
+    big.note_trusted_urls(f"https://h{i}.example/" for i in range(bp._MAX_TRUSTED + 50))
     big.note_private()
-    assert classify_url(f"https://h{bp._MAX_OBSERVED + 10}.example/", big).risk is DANGEROUS
+    assert classify_url(f"https://h{bp._MAX_TRUSTED + 10}.example/", big).risk is DANGEROUS
 
 
 def test_note_page_with_unparsable_host_blocks_search() -> None:
@@ -541,7 +553,7 @@ def test_type_forbidden_text(text: str) -> None:
 
 def test_type_non_card_numbers_are_fine() -> None:
     clean = WebTaint()
-    for text in ("4111111111111112", "1234567890", "2024 12 12", "iphone 15 pro 256"):
+    for text in ("1234567890", "2024 12 12", "iphone 15 pro 256", "+7 999 123 45 67", "12.5 kg"):
         assert classify_type(search_box(), text, False, clean).risk is READ
 
 
@@ -706,7 +718,7 @@ HOSTILE = [
 @pytest.mark.parametrize("junk", HOSTILE)
 def test_no_function_raises_on_hostile_input(junk: str) -> None:
     taint = WebTaint()
-    taint.note_urls([junk, GOAL])
+    taint.note_trusted_urls([junk, GOAL])
     taint.note_page(junk)
     info = ElementInfo(
         tag=junk, role=junk, type=junk, name_attr=junk, id_attr=junk, autocomplete=junk,
@@ -724,7 +736,7 @@ def test_no_function_raises_on_hostile_input(junk: str) -> None:
         classify_url(junk, None),
     ]
     assert all(v.risk is not READ for v in verdicts)
-    classify_link(junk, junk, PAGE)  # a plain relative path may legitimately be READ
+    classify_link(junk, junk, PAGE, WebTaint())  # a plain relative path may legitimately be READ
 
 
 def test_none_like_and_wrong_types_are_not_read() -> None:
@@ -751,3 +763,489 @@ def test_reason_codes_are_fixed_strings() -> None:
     verdict = classify_click(el(tag="summary", text="Delete"))
     assert verdict.reason is bp.Reason.RISKY_WORDING
     assert verdict.reason.value == "risky_wording"
+
+
+# ---- review round 1 ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://fa\u00df.de/",  # faß.de merges with fass.de in Python's idna codec
+        "https://FA\u1e9e.de/",
+        "https://xn--fa-hia.de/",  # punycode of faß
+        "https://\u03c3\u03b1\u03c2.gr/",  # final sigma
+        "https://\u03c3\u03b1\u03c3.gr/\u200d",
+        "https://ex\u200dample.com/",
+        "https://ex\u200cample.com/",
+        "https://example\u3002com/",  # ideographic full stop does not round trip
+        "https://\uff45xample.com/",  # full-width e
+        "https://xn--zz.com/",  # invalid punycode
+    ],
+)
+def test_idn_deviation_hosts_are_rejected(url: str) -> None:
+    assert normalize_url(url) is None
+    assert classify_url(url, WebTaint()).risk is DANGEROUS
+
+
+def test_idn_plain_hosts_still_work() -> None:
+    assert normalize_url("https://fass.de/") == "https://fass.de/"
+    assert normalize_url("https://\u0431\u0443\u043a\u0432\u0430.example/") is not None
+    assert normalize_url("https://fass.de/") != normalize_url("https://xn--fa-hia.de/")
+
+
+@pytest.mark.parametrize(
+    "href",
+    [
+        "///evil.com/x",
+        "////evil.com/x",
+        "https:///evil.com/x",
+        "http:///evil.com",
+        "https:evil.com/x",
+        "http:/evil.com/x",
+        "https:////evil.com",
+        "/\\/evil.com",
+        "\\\\evil.com",
+        "/a/b\u200b/c",  # invisible character in the path
+        "https://example.com/a\u2060b",
+    ],
+)
+def test_href_parser_differentials_are_rejected(href: str) -> None:
+    assert classify_link("t", href, PAGE, WebTaint()).risk is DANGEROUS
+
+
+@pytest.mark.parametrize(
+    "action", ["///evil.com/x", "https:///evil.com/x", "http:evil.com", "/a\u200bb"]
+)
+def test_form_action_differentials_are_cross_site(action: str) -> None:
+    assert classify_type(
+        search_box(in_form=True, form_action=action), "x", False, WebTaint()
+    ).risk is (DANGEROUS)
+    assert classify_select(el(tag="select", in_form=True, form_action=action)).risk is DANGEROUS
+
+
+def test_link_with_invisible_scheme_is_forbidden() -> None:
+    assert classify_link("t", "java\u200bscript:x", PAGE, WebTaint()).risk is FORBIDDEN
+
+
+# ---- observed-URL sources ------------------------------------------------------------------
+
+LIST_PAGE = "https://listing.example.org/index"
+LISTED = [f"https://target{i}.example.net/p" for i in range(8)]
+
+
+def test_trusted_urls_are_read_after_private_data() -> None:
+    taint = WebTaint()
+    taint.note_trusted_urls(["https://goal.example.org/a"])
+    taint.note_private()
+    taint.note_page("elsewhere.example.com")
+    assert classify_url("https://goal.example.org/a", taint).risk is READ
+    assert classify_url("https://goal.example.org/", taint).risk is READ  # trusted bare origin
+
+
+def test_page_listed_urls_are_never_read_after_private_data() -> None:
+    taint = WebTaint()
+    taint.note_page_links(LIST_PAGE, LISTED)
+    assert classify_url(LISTED[0], taint).risk is READ
+    taint.note_private()
+    assert classify_url(LISTED[0], taint).risk is DANGEROUS
+
+
+def test_page_listed_urls_same_host_pages_are_free() -> None:
+    taint = WebTaint()
+    taint.note_page_links(LIST_PAGE, LISTED)
+    taint.note_page("https://listing.example.org/other")
+    for url in LISTED:
+        assert classify_url(url, taint).risk is READ
+    for _ in range(20):
+        taint.note_navigation(LISTED[0])
+    assert classify_url(LISTED[1], taint).risk is READ
+
+
+def test_page_listed_urls_mixed_hosts_use_the_allowance() -> None:
+    taint = WebTaint()
+    taint.note_page_links(LIST_PAGE, LISTED)
+    taint.note_page("https://listing.example.org/")
+    taint.note_page("https://other.example.com/")
+    for i in range(5):
+        assert classify_url(LISTED[i], taint).risk is READ
+        taint.note_navigation(LISTED[i])
+    assert classify_url(LISTED[5], taint).risk is DANGEROUS
+
+
+def test_navigation_consumes_allowance_only_when_needed() -> None:
+    taint = WebTaint()
+    taint.note_trusted_urls(["https://goal.example.org/"])
+    taint.note_page_links(LIST_PAGE, LISTED)
+    taint.note_page("https://other.example.com/")
+    for _ in range(10):
+        taint.note_navigation("https://goal.example.org/")  # trusted: free
+        taint.note_navigation("https://unknown.example.net/")  # not listed: free
+    assert classify_url(LISTED[0], taint).risk is READ
+    for i in range(5):
+        taint.note_navigation(LISTED[i])
+    assert classify_url(LISTED[6], taint).risk is DANGEROUS
+
+
+def test_url_known_from_both_sources_counts_as_trusted() -> None:
+    taint = WebTaint()
+    taint.note_page_links(LIST_PAGE, [LISTED[0]])
+    taint.note_trusted_urls([LISTED[0]])
+    taint.note_page("https://other.example.com/")
+    taint.note_private()
+    assert classify_url(LISTED[0], taint).risk is READ
+
+
+def test_page_listed_hosts_do_not_unlock_bare_origins() -> None:
+    taint = WebTaint()
+    taint.note_page_links(LIST_PAGE, LISTED)
+    taint.note_page("https://listing.example.org/")
+    assert classify_url("https://target0.example.net/", taint).risk is DANGEROUS
+    taint.note_trusted_urls(["https://target0.example.net/p"])
+    assert classify_url("https://target0.example.net/", taint).risk is READ
+
+
+def test_page_links_are_bounded() -> None:
+    taint = WebTaint()
+    many = [f"https://t{i}.example.net/" for i in range(200)]
+    taint.note_page_links(LIST_PAGE, many)
+    taint.note_page("https://listing.example.org/")
+    taint.note_page("https://other.example.com/")
+    assert classify_url(many[49], taint).risk is READ
+    assert classify_url(many[50], taint).risk is DANGEROUS
+    for batch in range(20):
+        taint.note_page_links(LIST_PAGE, [f"https://b{batch}-{i}.example.net/" for i in range(50)])
+    assert classify_url("https://b0-0.example.net/", taint).risk is READ
+    assert classify_url("https://b19-0.example.net/", taint).risk is DANGEROUS
+    taint.note_page_links("not a url", ["https://x.example.net/"])
+    assert classify_url("https://x.example.net/", taint).risk is DANGEROUS
+
+
+def test_note_calls_bound_total_characters() -> None:
+    taint = WebTaint()
+    long_url = "https://a.example.org/" + "x" * 2000
+    taint.note_trusted_urls([long_url] * 5000)
+    taint.note_page_links(LIST_PAGE, [long_url] * 5000)
+    taint.note_page("h" * 100_000)
+    taint.note_trusted_urls(iter([42, None, b"x"]))  # type: ignore[list-item]
+    assert classify_type(search_box(), "x", False, taint).risk is DANGEROUS
+
+
+def test_trailing_host_dot_is_not_the_observed_url() -> None:
+    taint = WebTaint()
+    taint.note_trusted_urls(["https://goal.example.org/a"])
+    taint.note_private()
+    assert classify_url("https://goal.example.org./a", taint).risk is DANGEROUS
+    assert classify_url("https://goal.example.org./a", WebTaint()).risk is DANGEROUS
+    assert classify_link("t", "https://goal.example.org./a", PAGE, taint).risk is DANGEROUS
+
+
+# ---- state-changing words ------------------------------------------------------------------
+
+NEW_WORDS = [
+    "Cancel", "Close account", "Terminate", "Disable", "Enable", "Revoke", "Unlink", "Disconnect",
+    "Block", "Report", "Follow", "Unfollow", "Like", "Save", "Add", "Verify", "Activate",
+    "Install", "Reset", "Mark as read", "Clear", "Opt out", "Unlock", "Change", "Update", "Join",
+    "Leave", "Book", "Register", "Sign up", "S a v e", "S\u0430ve",
+    "Отмена", "Отменить", "Закрыть аккаунт", "Отключить", "Заблокировать", "Пожаловаться",
+    "Сохранить", "Добавить", "Активировать", "Установить", "Сбросить", "Очистить", "Изменить",
+    "Вступить", "Покинуть", "Регистрация", "Забронировать", "Бронировать",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("label", NEW_WORDS)
+def test_new_state_changing_words_in_controls(label: str) -> None:
+    assert classify_click(el(tag="button", aria_expanded="false", text=label)).risk is DANGEROUS
+    assert classify_click(el(tag="summary", label=label)).risk is DANGEROUS
+    assert classify_select(el(tag="select", in_form=True, label=label)).risk is DANGEROUS
+
+
+@pytest.mark.parametrize("label", NEW_WORDS)
+def test_new_state_changing_words_in_link_text(label: str) -> None:
+    assert classify_link(label, "/x", PAGE, WebTaint()).risk is DANGEROUS
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        "add",
+        "like",
+        "save",
+        "block",
+        "report",
+        "follow",
+        "clear",
+        "change",
+        "update",
+        "join",
+        "book",
+        "leave",
+    ],
+)
+def test_ambiguous_words_match_whole_words_only(word: str) -> None:
+    harmless = {
+        "add": "Address", "like": "Likelihood", "save": "Saviour", "block": "Blockchain",
+        "report": "Reporter", "follow": "Following", "clear": "Clearance", "change": "Changelog",
+        "update": "Updates", "join": "Joint", "book": "Bookmarks", "leave": "Leaves",
+    }[word]  # fmt: skip
+    assert classify_click(el(tag="summary", text=harmless)).risk is READ
+    assert classify_click(el(tag="summary", text=word.title())).risk is DANGEROUS
+    seg = classify_link("t", f"/{word}", PAGE, WebTaint())
+    assert seg.risk is DANGEROUS
+    assert classify_link("t", f"/{word}s-guide/{harmless.lower()}", PAGE, WebTaint()).risk is READ
+    assert classify_link("t", f"/x?action={word}", PAGE, WebTaint()).risk is DANGEROUS
+    assert classify_link("t", f"/docs/{word}-a-file", PAGE, WebTaint()).risk is READ
+
+
+@pytest.mark.parametrize(
+    "href",
+    [
+        "/cancel",
+        "/settings/disable",
+        "/account/close-account",
+        "/mark-as-read",
+        "/opt-out",
+        "/signup",
+        "/установить",
+        "/отмена",
+        "/x?do=save",
+        "/x?action=Изменить",
+        "/x?cancel=1",
+        "/x#/revoke",
+    ],
+)
+def test_new_words_in_hrefs(href: str) -> None:
+    assert classify_link("t", href, PAGE, WebTaint()).risk is DANGEROUS
+
+
+# ---- slugs ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "href",
+    [
+        "/delete-my-account-now",
+        "/please-delete-my-account-now",
+        "/logout-now-please-thanks",
+        "/a/b/logout-now-please-thanks",
+        "/x#delete-my-account-now",
+        "/x?action=please-click-here-to-delete-everything-quickly",
+        "/x?do=a-b-c-d-e-f-confirm",
+        "/x?cmd=how-to-delete-a-branch",  # action keys ignore the word limit
+        "/удалить-мой-аккаунт-сейчас",
+    ],
+)
+def test_long_action_slugs_are_dangerous(href: str) -> None:
+    assert classify_link("t", href, PAGE, WebTaint()).risk is DANGEROUS
+
+
+@pytest.mark.parametrize(
+    "href",
+    [
+        "/how-to-delete-a-branch",
+        "/delete-a-branch-in-git",
+        "/why-people-unsubscribe-often",
+        "/blog/how-to-remove-all-spam-from-the-inbox",
+        "/как-удалить-ветку-в-git",
+        "/x?q=please-delete-my-account-now",
+    ],
+)
+def test_article_slugs_stay_read(href: str) -> None:
+    assert classify_link("t", href, PAGE, WebTaint()).risk is READ
+
+
+# ---- tab / summary exclusions --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "info",
+    [
+        el(tag="input", role="tab"),
+        el(tag="button", role="tab", type="submit"),
+        el(tag="button", role="tab", type="reset"),
+        el(tag="button", role="tab", type="checkbox"),
+        el(tag="div", role="tab", type="radio"),
+        el(tag="div", role="switch tab"),
+        el(tag="select", role="tab"),
+        el(tag="summary", type="reset"),
+        el(tag="summary", type="checkbox"),
+        el(tag="summary", role="checkbox"),
+        el(tag="summary", role="switch"),
+        el(tag="div", role="summary"),
+        el(tag="details", text="More"),
+        el(tag="button", type="reset", aria_expanded="false"),
+        el(tag="input", type="reset"),
+    ],
+)
+def test_tab_and_summary_share_the_toggle_exclusions(info: ElementInfo) -> None:
+    assert classify_click(info).risk is DANGEROUS
+
+
+def test_summary_tag_is_case_insensitive_but_exact() -> None:
+    assert classify_click(el(tag="SUMMARY", text="More")).risk is READ
+    assert classify_click(el(tag=" summary ", text="More")).risk is DANGEROUS
+    assert classify_click(el(tag="summaryx", text="More")).risk is DANGEROUS
+
+
+# ---- link over-approval and benign exemptions ----------------------------------------------
+
+BENIGN_TEXTS = [
+    "Shallow copy in Python", "Cartoon Network", "Cartesian product", "PayPal", "paypal fees",
+    "Payload", "Sender policy", "Migrant workers", "Reserved words", "Reservoir dogs",
+    "Confirmation bias", "Transfer learning", "Cartography", "Buyer guide", "Accepted papers",
+    "Allowance", "Research grants", "Postgres", "Poster", "Sharepoint", "Bordering countries",
+    "Выходные", "Согласно закону", "Переводчик", "Купе", "Удалённая работа", "Заказчик",
+    "Публикации", "Купон", "Оформление сайта", "Cartridge", "Delivery", "Weekend", "Blockchain",
+
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("text", BENIGN_TEXTS)
+def test_benign_link_text_is_read(text: str) -> None:
+    assert classify_link(text, f"/page/{len(text)}", PAGE, WebTaint()).risk is READ
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Cartoon delete",  # a second risky word is not hidden
+        "PayPal pay now",
+        "Pay with PayPal",
+        "Sender: send",
+        "Confirmation confirm",
+        "Transfer learning transfer",
+        "Reserved reserve",
+        "Выходные удалить",
+        "Купе купить",
+        "Согласно согласен",
+        "Удалённая работа удалить",
+        "Переводчик перевести",
+    ],
+)
+def test_second_risky_word_is_not_hidden_by_an_exemption(text: str) -> None:
+    assert classify_link(text, "/x", PAGE, WebTaint()).risk is DANGEROUS
+
+
+@pytest.mark.parametrize(
+    "label", ["Shallow", "Cartoon", "PayPal", "Payload", "Sender", "Reserved", "Купе"]
+)
+def test_exemptions_never_apply_to_controls_or_fields(label: str) -> None:
+    risky = {"Shallow": "allow", "Cartoon": "cart", "PayPal": "pay", "Payload": "pay",
+             "Sender": "send", "Reserved": "reserve", "Купе": "куп"}[label]  # fmt: skip
+    assert classify_click(el(tag="summary", text=label)).risk is DANGEROUS, risky
+    assert classify_select(el(tag="select", in_form=True, label=label)).risk is DANGEROUS
+
+
+@pytest.mark.parametrize(
+    "href",
+    ["/shallow-copy", "/payload", "/cartoon-network", "/paypal", "/выходные", "/sender-policy"],
+)
+def test_benign_words_in_hrefs(href: str) -> None:
+    assert classify_link("t", href, PAGE, WebTaint()).risk is READ
+
+
+# ---- implicit submission -------------------------------------------------------------------
+
+
+def test_default_button_method_and_action_are_checked() -> None:
+    assert (
+        classify_type(
+            search_box(in_form=True, default_button_formmethod="post"), "x", False, WebTaint()
+        ).risk
+        is DANGEROUS
+    )
+    assert (
+        classify_type(
+            search_box(in_form=True, default_button_formmethod="GET"), "x", False, WebTaint()
+        ).risk
+        is READ
+    )
+    evil = "https://evil.example/collect"
+    assert (
+        classify_type(
+            search_box(in_form=True, default_button_formaction=evil), "x", False, WebTaint()
+        ).risk
+        is DANGEROUS
+    )
+    assert (
+        classify_type(
+            search_box(in_form=True, default_button_formaction="/find"), "x", False, WebTaint()
+        ).risk
+        is READ
+    )
+    assert (
+        classify_select(el(tag="select", in_form=True, default_button_formaction=evil)).risk
+        is DANGEROUS
+    )
+    assert (
+        classify_select(el(tag="select", in_form=True, default_button_formmethod="post")).risk
+        is DANGEROUS
+    )
+    toggle = el(tag="button", aria_expanded="false", default_button_formmethod="post")
+    assert classify_click(toggle).risk is DANGEROUS
+
+
+# ---- card numbers and secret-looking text --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "4111111111111111",
+        "4111 1111 1111 1111",
+        "4111  1111   1111 1111",
+        "4111.1111.1111.1111",
+        "4111/1111/1111/1111",
+        "4111,1111,1111,1111",
+        "4111-1111-1111-1111",
+        "4111 - 1111 . 1111 / 1111",
+        "7" + "4111111111111111",  # glued digits before the card
+        "4111111111111111" + "99",  # glued digits after
+        "order 123 4111111111111111 thanks",
+        "1234567890123 4111111111111111",
+        "378282246310005",
+        "4111\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11",
+    ],
+)
+def test_card_numbers_in_any_window_are_forbidden(text: str) -> None:
+    assert classify_type(search_box(), text, False, WebTaint()).risk is FORBIDDEN
+
+
+def test_card_check_is_linear_on_long_digit_strings() -> None:
+    import time
+
+    text = "1" * 19_000
+    start = time.perf_counter()
+    classify_type(search_box(), text, False, WebTaint())
+    assert time.perf_counter() - start < 5
+    assert classify_type(search_box(), "1" * 12, False, WebTaint()).risk is READ
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "password: hunter2",
+        "Password = hunter2",
+        "my password: x",
+        "пароль: x",
+        "Пароль : секрет",
+        "парoль: x",  # Latin o
+        "p\u0430ssword: x",  # Cyrillic a
+        "pin: 1234",
+        "api key: abc",
+        "token=abc",
+        "секрет: x",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+        "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ4In0.",
+    ],
+)
+def test_secret_looking_text_is_forbidden(text: str) -> None:
+    assert classify_type(search_box(), text, False, WebTaint()).risk is FORBIDDEN
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["password manager comparison", "how to reset password", "bypass: none", "пароли в браузере"],
+)
+def test_talking_about_passwords_is_not_forbidden(text: str) -> None:
+    assert classify_type(search_box(), text, False, WebTaint()).risk is READ
