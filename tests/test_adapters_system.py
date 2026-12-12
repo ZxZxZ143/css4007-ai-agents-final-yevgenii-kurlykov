@@ -266,7 +266,7 @@ def test_open_url_counts_a_page_listed_navigation(tmp_path: Path) -> None:
 def test_router_fast_path_actions_dispatch(tmp_path: Path, goal: str) -> None:
     root = tmp_path / "docs"
     root.mkdir()
-    settings = Settings(allowed_roots=(root,), sandbox_dir=root)
+    settings = Settings(allowed_roots=(root,), sandbox_dir=root, browser="managed")
     policy = PathPolicy([root], settings_dir=tmp_path / "settings")
     registry = ToolRegistry()
     register_system_tools(registry)

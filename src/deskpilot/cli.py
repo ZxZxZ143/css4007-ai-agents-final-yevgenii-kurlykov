@@ -212,7 +212,7 @@ def _run(
         settings = _prepare_settings(args)
         if args.web_fixtures:
             web, kept = fixture_web(stack.enter_context(serve_fixtures()))
-            settings = _with(settings, browser_allow_loopback=True)
+            settings = _with(settings, browser_allow_loopback=True, browser="managed")
         return _run_with(args, settings, web, kept, chat_factory, stdin, stdout, tty)
 
 
@@ -252,7 +252,7 @@ def _run_with(
     )
     result = run_goal(args.goal, deps)
     if web is None and not missing_key and result.stop_reason != PREFILTER_REFUSED:
-        session.append(result, args.goal)
+        session.append(result, args.goal, browser_open=settings.browser == "profile")
     if missing_key:
         print(_TEXT[settings.language]["no_key"], file=stdout)
         return EXIT_USAGE
@@ -291,7 +291,7 @@ def _ui(args: argparse.Namespace, chat_factory: ChatFactory | None, stdout: Text
         settings = _prepare_settings(args)
         if args.web_fixtures:
             web, kept = fixture_web(stack.enter_context(serve_fixtures()))
-            settings = _with(settings, browser_allow_loopback=True)
+            settings = _with(settings, browser_allow_loopback=True, browser="managed")
         base = default_settings_path().parent
         if args.new_session:
             name = "mock.json" if args.mock else "current.json"
@@ -303,7 +303,7 @@ def _ui(args: argparse.Namespace, chat_factory: ChatFactory | None, stdout: Text
 
             fresh = _prepare_settings(args)  # re-read: a saved change applies to the next goal
             if web is not None:
-                fresh = _with(fresh, browser_allow_loopback=True)
+                fresh = _with(fresh, browser_allow_loopback=True, browser="managed")
             return AgentSession(
                 fresh,
                 sink=sink,
