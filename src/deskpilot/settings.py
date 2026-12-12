@@ -100,7 +100,8 @@ class Settings(_Model):
     cache: CacheSettings = Field(default_factory=CacheSettings)
     stt_engine: str | None = None
     wake_phrase: str = Field("deskpilot", min_length=1)
-    browser: Literal["managed"] = "managed"
+    browser: Literal["managed", "profile"] = "managed"
+    browser_channel: Literal["chrome", "msedge", "chromium"] = "chrome"  # profile mode only
     browser_headless: bool = True
     browser_allow_loopback: bool = False  # tests and local demos; LAN ranges stay denied
 

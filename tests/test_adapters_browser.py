@@ -104,6 +104,8 @@ def test_conformance_with_mock_layer(tmp_path: Path) -> None:
 
     def reset() -> None:
         env.layer.reset()
+        env.layer.new_tab("https://other.example/b", lambda u: u)
+        env.layer.select_tab(0)
         env.layer.goto("https://site.example/a", lambda u: u)
         env.layer.goto(HOME, lambda u: u)
         holder[0].links(NoArgs(), env.ctx)  # captures the link snapshot for follow
@@ -115,6 +117,10 @@ def test_conformance_with_mock_layer(tmp_path: Path) -> None:
         "browser.follow": [{"index": 0}],
         "browser.back": [{}],
         "browser.keep_open": [{}],
+        "browser.tabs": [{}],
+        "browser.new_tab": [{"url": HOME}],
+        "browser.select_tab": [{"index": 0}],
+        "browser.close_tab": [{"index": 1}],
     }
     report = check_adapter(
         register,
@@ -493,3 +499,69 @@ def test_playwright_smoke(local_site: str) -> None:
             layer.goto(f"{local_site}/index.html", checked_http_url)
     finally:
         layer.close()
+
+
+def test_tab_tools_in_mock_mode(env: Env) -> None:
+    assert env.call("browser.navigate", url=HOME).ok
+    opened = env.call("browser.new_tab", url="https://site.example/a")
+    assert opened.ok and opened.untrusted and opened.data["index"] == 1
+    tabs = env.call("browser.tabs")
+    assert tabs.untrusted
+    assert [(t["index"], t["title"]) for t in tabs.data["tabs"]] == [(0, "Home page"), (1, "A")]
+    assert env.call("browser.read_text").data["text"] == "Page A"
+    assert env.call("browser.select_tab", index=0).ok
+    assert "Visible text" in env.call("browser.read_text").data["text"]
+    closed = env.call("browser.close_tab", index=1)
+    assert closed.ok and len(closed.data["tabs"]) == 1
+
+
+def test_close_tab_only_closes_agent_tabs_and_never_the_last(env: Env) -> None:
+    env.call("browser.navigate", url=HOME)
+    last = env.call("browser.close_tab", index=0)
+    assert not last.ok and last.error is not None and last.error.kind == "permission"
+    env.call("browser.new_tab", url="https://site.example/a")
+    first = env.call("browser.close_tab", index=0)  # opened before the agent's tab, not by it
+    assert not first.ok and first.error is not None and first.error.kind == "permission"
+    assert not env.call("browser.select_tab", index=9).ok
+
+
+def test_new_tab_respects_limit_and_url_checks(tmp_path: Path) -> None:
+    env = Env(tmp_path, layer=MockBrowserLayer(PAGES, max_tabs=1))
+    assert env.call("browser.new_tab", url=HOME).ok
+    over = env.call("browser.new_tab", url=HOME)
+    assert over.error is not None and over.error.kind == "permission"
+    assert not env.call("browser.new_tab", url="file:///C:/x").ok
+
+
+def test_managed_layer_has_no_tabs() -> None:
+    layer = PlaywrightLayer()
+    for call in (layer.tabs, lambda: layer.select_tab(0), lambda: layer.close_tab(0)):
+        with pytest.raises(ToolError) as exc:
+            call()
+        assert exc.value.kind == "unsupported"
+    with pytest.raises(ToolError):
+        layer.new_tab(HOME, lambda u: u)
+
+
+def test_keep_open_in_profile_mode_fronts_the_tab_and_skips_the_default_browser(
+    tmp_path: Path,
+) -> None:
+    fronted: list[int] = []
+
+    class Fronting(MockBrowserLayer):
+        def bring_to_front(self) -> None:
+            fronted.append(1)
+
+    env = Env(tmp_path, mode="real", layer=Fronting(PAGES))
+    env.settings = env.settings.model_copy(update={"browser": "profile"})
+    env.ctx = env.ctx.model_copy(update={"settings": env.settings})
+    env.layer.goto(HOME, lambda u: u)
+    assert env.call("browser.keep_open").ok
+    assert fronted == [1] and env.opened == []
+
+
+def test_keep_open_in_managed_real_mode_still_uses_the_default_browser(tmp_path: Path) -> None:
+    env = Env(tmp_path, mode="real")
+    env.layer.goto(HOME, lambda u: u)
+    assert env.call("browser.keep_open").ok
+    assert env.opened == [HOME]

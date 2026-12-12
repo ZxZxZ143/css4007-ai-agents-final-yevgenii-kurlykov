@@ -262,3 +262,24 @@ def test_check_prints_the_decision_and_exit_code(goal: str, code: int, verdict: 
     assert main(["check", goal], stdout=out) == code
     assert out.getvalue().startswith(f"verdict={verdict}\n")
     assert "reasons=" in out.getvalue()
+
+
+def test_browser_login_starts_the_configured_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    from deskpilot.adapters import browser_session
+
+    started: list[tuple[str, str | None]] = []
+    monkeypatch.setattr(
+        browser_session,
+        "start_login_browser",
+        lambda channel, url=None: started.append((channel, url)),
+    )
+    out = io.StringIO()
+    code = main(["browser", "login", "https://site.example/"], stdout=out)
+    assert code == 0 and started == [("chrome", "https://site.example/")]
+    assert "закройте окно" in out.getvalue()
+
+
+def test_browser_login_reports_errors_in_russian(monkeypatch: pytest.MonkeyPatch) -> None:
+    out = io.StringIO()
+    assert main(["browser", "login", "file:///C:/x"], stdout=out) == 1
+    assert "Ошибка" in out.getvalue()
