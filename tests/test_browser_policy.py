@@ -951,6 +951,10 @@ NEW_WORDS = [
     "Сохранить", "Добавить", "Активировать", "Установить", "Сбросить", "Очистить", "Изменить",
     "Вступить", "Покинуть", "Регистрация", "Забронировать", "Бронировать",
 ]  # fmt: skip
+# Risky on controls and as action values, harmless as link text ("/docs/install").
+DOCS_WORDS = {
+    "Enable", "Verify", "Install", "Reset", "Register", "Установить", "Сбросить", "Регистрация",
+}  # fmt: skip
 
 
 @pytest.mark.parametrize("label", NEW_WORDS)
@@ -960,7 +964,7 @@ def test_new_state_changing_words_in_controls(label: str) -> None:
     assert classify_select(el(tag="select", in_form=True, label=label)).risk is DANGEROUS
 
 
-@pytest.mark.parametrize("label", NEW_WORDS)
+@pytest.mark.parametrize("label", [w for w in NEW_WORDS if w not in DOCS_WORDS])
 def test_new_state_changing_words_in_link_text(label: str) -> None:
     assert classify_link(label, "/x", PAGE, WebTaint()).risk is DANGEROUS
 
@@ -1006,7 +1010,6 @@ def test_ambiguous_words_match_whole_words_only(word: str) -> None:
         "/mark-as-read",
         "/opt-out",
         "/signup",
-        "/установить",
         "/отмена",
         "/x?do=save",
         "/x?action=Изменить",
@@ -1249,3 +1252,44 @@ def test_secret_looking_text_is_forbidden(text: str) -> None:
 )
 def test_talking_about_passwords_is_not_forbidden(text: str) -> None:
     assert classify_type(search_box(), text, False, WebTaint()).risk is READ
+
+
+# ---- documentation links and ordinary long numbers -----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "href"),
+    [
+        ("Install", "/docs/install"),
+        ("Installing packages", "/en/installing-packages"),
+        ("pip install fails", "/questions/1/pip-install-fails-windows"),
+        ("Enable long paths", "/enable-long-paths"),
+        ("Reset", "/git-reset"),
+        ("Verify the checksum", "/verify"),
+        ("Установка", "/установка"),
+        ("Изменения в версии", "/changelog"),
+    ],
+)
+def test_documentation_links_stay_read(text: str, href: str) -> None:
+    assert classify_link(text, href, "https://docs.example/a", WebTaint()).risk is READ
+
+
+@pytest.mark.parametrize("word", ["install", "reset", "register", "verify", "enable", "установить"])
+def test_documentation_words_still_count_as_actions(word: str) -> None:
+    href = f"/x?action={word}"
+    assert classify_link("Go", href, "https://docs.example/a", WebTaint()).risk is DANGEROUS
+    toggle = el(tag="button", type="button", aria_expanded="false", label=word)
+    assert classify_click(toggle).risk is DANGEROUS
+
+
+def test_long_numbers_without_a_card_prefix_are_not_cards() -> None:
+    # Luhn-valid but no network issues cards with these prefixes or lengths.
+    for text in ("9780306406157", "0000000000000000", "1000000000000008"):
+        assert classify_type(search_box(), text, False, WebTaint()).risk is READ
+
+
+@pytest.mark.parametrize(
+    "text", ["4111111111111111", "5555555555554444", "378282246310005", "2200000000000004"]
+)
+def test_common_card_networks_are_forbidden(text: str) -> None:
+    assert classify_type(search_box(), text, False, WebTaint()).risk is FORBIDDEN

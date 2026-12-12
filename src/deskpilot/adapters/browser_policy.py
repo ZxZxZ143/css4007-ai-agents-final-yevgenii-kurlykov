@@ -262,15 +262,19 @@ _STRONG_EN: Final = (
     "subscri", "unsubscri", "logout", "signout", "logoff", "signoff", "optout", "signup",
     "confirm", "accept", "approve", "allow", "grant", "transfer", "invite", "authorize",
     "authorise", "withdraw", "donate", "erase", "deactiv", "cart", "basket", "reserve", "cancel",
-    "terminat", "disable", "enable", "revoke", "unlink", "disconnect", "unfollow", "verify",
-    "activat", "install", "reset", "unlock", "register",
+    "terminat", "disable", "revoke", "unlink", "disconnect", "unfollow",
+    "activat", "unlock",
 )  # fmt: skip
 _STRONG_RU: Final = (
     "отправ", "высл", "опублик", "публик", "куп", "оплат", "платеж", "платит", "заказ", "оформ",
     "удал", "убрат", "отпис", "подпис", "выйт", "выход", "подтверд", "принят", "приним",
     "соглас", "разреш", "одобр", "перевод", "перевест", "пригла", "корзин", "бронир", "забронир",
-    "отмен", "отключ", "заблок", "пожалов", "активир", "установ", "сброс", "регистр", "вступ",
-    "покин",
+    "отмен", "отключ", "заблок", "пожалов", "активир", "вступ", "покин",
+)  # fmt: skip
+# Everyday words of documentation links ("/docs/install", "git reset", "verify the checksum").
+# They count on controls and in action-like query values, not in link text or href paths.
+_DOCS_WORDS: Final = (
+    "install", "reset", "register", "verify", "enable", "установ", "сброс", "регистр",
 )  # fmt: skip
 _PHRASES: Final = (
     ("log", "out"), ("sign", "out"), ("log", "off"), ("sign", "off"), ("opt", "out"),
@@ -288,7 +292,8 @@ _BENIGN: Final = (
     "carto", "cartes", "cartr", "paypal", "payload", "paywall", "sender", "buyer", "reserved",
     "reservoir", "accepted", "acceptable", "acceptance", "approved", "allowance", "grants",
     "grantee", "confirmation", "купе", "купол", "купон", "купа", "выходн", "выходит",
-    "согласно", "переводчик", "удаленн", "удаленк", "заказчик", "оформлени", "публикаци",
+    "согласно", "изменени", "добавлени", "переводчик", "удаленн", "удаленк",
+    "заказчик", "оформлени", "публикаци",
 )  # fmt: skip
 _BENIGN_PHRASES: Final = (
     ("pay", "pal"), ("transfer", "learning"), ("transfer", "function"),
@@ -309,7 +314,7 @@ _ACTION_SIGNALS: Final = frozenset(
     }
 )  # fmt: skip
 _CONTROL_SUBSTRINGS: Final = (
-    *_STRONG_EN, *_STRONG_RU, *_WEAK_EN, *_WEAK_RU, "closeaccount", "markasread",
+    *_STRONG_EN, *_STRONG_RU, *_DOCS_WORDS, *_WEAK_EN, *_WEAK_RU, "closeaccount", "markasread",
     "закрытьаккаунт",
 )  # fmt: skip
 
@@ -378,6 +383,11 @@ _LINK_TEXT: Final = _WordMatcher(
     benign=_BENIGN,
     phrases=_PHRASES,
     benign_phrases=_BENIGN_PHRASES,
+)
+_ACTION_VALUE: Final = _WordMatcher(
+    exact=(*_AMBIGUOUS_EN, *_WEAK_EN),
+    prefixes=(*_ALL_PREFIXES, *_DOCS_WORDS, *_AMBIGUOUS_RU, *_WEAK_RU),
+    phrases=_PHRASES,
 )
 _HREF_STRONG: Final = _WordMatcher(
     prefixes=_ALL_PREFIXES, benign=_BENIGN, phrases=_PHRASES, benign_phrases=_BENIGN_PHRASES
@@ -811,7 +821,7 @@ def _href_risky(url: _Url) -> bool:
         if key_name in _QUERY_SKIP:
             continue
         if key_name in _ACTION_KEYS:
-            if _LINK_TEXT.search(unquote(unquote(value))):
+            if _ACTION_VALUE.search(unquote(unquote(value))):
                 return True
         elif _segment_risky(value):
             return True
@@ -943,6 +953,15 @@ def _select(el: ElementInfo) -> Verdict:
 
 # ---- typing --------------------------------------------------------------------------------
 
+# Issuer prefixes and lengths of the common card networks (Visa, Mastercard, Amex, Mir,
+# JCB, Discover, Maestro/UnionPay). Without them most long order or tracking numbers would hit.
+_CARD_SHAPES: Final = (
+    ("4", (13, 16, 19)),
+    (tuple(str(n) for n in (*range(51, 56), *range(22, 28))), (16,)),
+    (("34", "37"), (15,)),
+    (("35", "60", "64", "65"), (16,)),
+    (("62", "67", "50", "56", "57", "58"), (16, 18, 19)),
+)
 _DIGIT_RUN: Final = re.compile(r"\d(?:[\s.\-/,]*\d)*")
 _FORBIDDEN_TYPES: Final = frozenset({"password", "file", "hidden"})
 _SECRET_ASSIGN: Final = re.compile(
@@ -953,9 +972,10 @@ _JWT: Final = re.compile(r"eyJ[\w-]{5,}\.[\w-]{5,}(?:\.[\w-]*)?")
 
 
 def _has_card_number(text: str) -> bool:
-    """Any 13-19 digit window, separators removed, that passes the Luhn check (linear time)."""
+    """Any window, separators removed, with a card prefix, length and Luhn sum (linear time)."""
     for run in _DIGIT_RUN.finditer(text):
         digits = [int(c) for c in run.group() if c.isdigit()]
+        joined = "".join(map(str, digits))
         n = len(digits)
         if n < 13:
             continue
@@ -968,10 +988,12 @@ def _has_card_number(text: str) -> bool:
                 doubled[par].append(
                     doubled[par][-1] + ((d * 2 - 9 if d > 4 else d * 2) if hit else 0)
                 )
-        for end in range(13, n + 1):
-            q = (end - 1) % 2
-            for size in range(13, min(19, end) + 1):
-                start = end - size
+        for start in range(n - 12):
+            sizes = [
+                s for prefix, ok in _CARD_SHAPES if joined.startswith(prefix, start) for s in ok
+            ]
+            for end in (start + size for size in sizes if start + size <= n):
+                q = (end - 1) % 2
                 total = plain[q][end] - plain[q][start]
                 total += doubled[1 - q][end] - doubled[1 - q][start]
                 if total % 10 == 0:
