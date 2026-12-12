@@ -82,6 +82,12 @@ BROWSER_MAX_LINKS: Final = 50
 BROWSER_LINK_TEXT_CHARS: Final = 120
 BROWSER_MAX_NAVIGATIONS: Final = 30
 BROWSER_NAV_TIMEOUT_S: Final = 15
+# Persistent profile session (adapters/browser_session.py).
+BROWSER_CALL_TIMEOUT_S: Final = 60  # one marshalled call, including a lazy browser start
+BROWSER_CLOSE_TIMEOUT_S: Final = 10
+BROWSER_HOST_CACHE_TTL_S: Final = 60  # the session is long-lived, so host decisions expire
+BROWSER_TAB_TITLE_CHARS: Final = 200
+BROWSER_TAB_URL_CHARS: Final = 300
 
 # Web search caps (adapters/search.py).
 SEARCH_TIMEOUT_S: Final = 10

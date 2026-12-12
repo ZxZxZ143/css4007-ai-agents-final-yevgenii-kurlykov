@@ -124,6 +124,13 @@ def build_parser() -> argparse.ArgumentParser:
     transcribe = voice_commands.add_parser("transcribe", help="transcribe a 16 kHz mono WAV")
     transcribe.add_argument("wav", type=Path)
     transcribe.add_argument("--engine", choices=("streaming", "final", "digits"), default="final")
+    browser = commands.add_parser("browser", help="the persistent DeskPilot browser profile")
+    browser_commands = browser.add_subparsers(dest="browser_command", required=True)
+    login = browser_commands.add_parser(
+        "login", help="open the DeskPilot profile in an ordinary window to sign in by hand"
+    )
+    login.add_argument("url", nargs="?", help="optional http(s) page to open")
+    login.add_argument("--settings", type=Path, help="settings TOML (chooses browser_channel)")
     return parser
 
 
@@ -373,6 +380,26 @@ def _voice(args: argparse.Namespace, stdout: TextIO) -> int:
     return EXIT_OK
 
 
+def _browser(args: argparse.Namespace, stdout: TextIO) -> int:
+    from deskpilot.adapters import browser_session
+    from deskpilot.adapters.base import ToolError
+
+    try:
+        if args.settings is not None and not args.settings.is_file():
+            raise SettingsError(f"settings file not found: {args.settings}")
+        channel = load_settings(args.settings).settings.browser_channel
+        browser_session.start_login_browser(channel, args.url)
+    except (SettingsError, ToolError) as exc:
+        print(f"Ошибка: {getattr(exc, 'message', exc)}", file=stdout)
+        return EXIT_NOT_COMPLETED
+    print(
+        "Окно браузера DeskPilot открыто. Войдите в нужные сайты и закройте окно: "
+        "пока оно открыто, DeskPilot не может использовать этот профиль.",
+        file=stdout,
+    )
+    return EXIT_OK
+
+
 def main(
     argv: list[str] | None = None,
     *,
@@ -393,6 +420,8 @@ def main(
         return _check(args.goal, stdout)
     if args.command == "voice":
         return _voice(args, stdout)
+    if args.command == "browser":
+        return _browser(args, stdout)
     is_tty = stdin.isatty() if tty is None else tty
     try:
         if args.command == "ui":

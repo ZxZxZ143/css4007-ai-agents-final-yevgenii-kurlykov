@@ -106,6 +106,7 @@ def test_bad_toml_reports_path_and_position(tmp_path: Path) -> None:
         ("[budgets]\nsteps = 2.5\n", "budgets.steps"),
         ("[budgets]\nsteps = true\n", "budgets.steps"),
         ('browser = "own"\n', "browser"),
+        ('browser_channel = "firefox"\n', "browser_channel"),
     ],
 )
 def test_invalid_settings_rejected(tmp_path: Path, text: str, needle: str) -> None:
@@ -241,3 +242,11 @@ def test_strong_calls_clamped_to_hard_max() -> None:
 def test_invalid_tier_and_cache_values(data: dict) -> None:
     with pytest.raises(SettingsError):
         Settings.from_mapping(data)
+
+
+def test_browser_defaults_and_profile_mode_are_accepted(tmp_path: Path) -> None:
+    default = load_settings(None).settings
+    assert (default.browser, default.browser_channel) == ("managed", "chrome")
+    path = write(tmp_path, 'browser = "profile"\nbrowser_channel = "msedge"\n')
+    loaded = load_settings(path).settings
+    assert (loaded.browser, loaded.browser_channel) == ("profile", "msedge")
