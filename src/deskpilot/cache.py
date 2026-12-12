@@ -31,7 +31,11 @@ MAX_RECIPE_BYTES = 64 * 1024
 MAX_FILE_BYTES = 5 * 1024 * 1024
 FILE_VERSION = 1
 _CACHEABLE_RISKS = frozenset({RiskClass.READ, RiskClass.MODIFY})
-NEVER_CACHED_TOOLS = frozenset({"command.run"})  # free-form commands are never replayed
+# Free-form commands and actions on live pages are never replayed.
+NEVER_CACHED_TOOLS = frozenset(
+    {"command.run"}
+    | {f"browser.{n}" for n in ("click", "type", "select", "fill_form", "scroll", "download")}
+)
 _SPACES = re.compile(r"\s+")
 _TRAILING = ".!?…"
 
