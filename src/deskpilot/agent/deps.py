@@ -6,7 +6,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -25,7 +25,10 @@ from deskpilot.adapters import (
     register_window_tools,
 )
 from deskpilot.adapters.browser import BrowserLayer, KeepOpenPolicy
+from deskpilot.adapters.browser_actions import goal_urls
+from deskpilot.adapters.browser_policy import WebTaint
 from deskpilot.adapters.search import SearchProvider
+from deskpilot.adapters.system import bind_url_taint
 from deskpilot.cache import RecipeCache
 from deskpilot.command.parser import PowerShellParser
 from deskpilot.model import ModelClient, ModelConfig
@@ -76,6 +79,7 @@ class RunDeps:
     trace_path: Path
     history: str = ""  # untrusted prior-session context for the model; never read by the gate
     cancel: threading.Event | None = None  # cooperative stop, checked before model calls and steps
+    taint: WebTaint = field(default_factory=WebTaint)  # what this run has seen (egress rule)
 
     @property
     def run_id(self) -> str:
@@ -100,13 +104,21 @@ def build_deps(
 ) -> RunDeps:
     """Build everything one run needs. `extra_tools` lets tests or later adapters add tools."""
     registry = ToolRegistry()
+    taint = WebTaint()
+    taint.note_trusted_urls(goal_urls(goal))
     register_system_tools(registry)
+    bind_url_taint(registry, taint)
     register_file_tools(registry)
     register_sysinfo_tools(registry)
     register_device_tools(registry)
     register_window_tools(registry)
     web = web or WebHooks()
-    browser_args: dict[str, Any] = {"mock_layer": web.browser_layer, "keep": web.keep}
+    browser_args: dict[str, Any] = {
+        "mock_layer": web.browser_layer,
+        "keep": web.keep,
+        "taint": taint,
+        "settings": settings,
+    }
     if web.opener is not None:
         browser_args["opener"] = web.opener
     register_browser_tools(registry, **browser_args)
@@ -167,4 +179,5 @@ def build_deps(
         trace_path=trace_path,
         history=history,
         cancel=cancel,
+        taint=taint,
     )

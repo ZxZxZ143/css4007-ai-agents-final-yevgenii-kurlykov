@@ -1,0 +1,15 @@
+<!doctype html><html><head><title>Links</title></head><body>
+<a id="plain" href="/about.html">About us</a>
+<a id="blank" href="/about.html" target="_blank">About in a tab</a>
+<a id="empty" href="">Empty link</a>
+<a id="hash" href="#">Hash link</a>
+<a id="frag" href="#sec">Section link</a>
+<a id="js" href="javascript:void(0)">Script link</a>
+<a id="del" href="/account/delete">Delete account</a>
+<div id="sec">Section</div>
+<script>
+  for (const a of document.querySelectorAll('a')) {
+    a.addEventListener('click', () => { fetch('/beacon', { keepalive: true }); });
+  }
+</script>
+</body></html>

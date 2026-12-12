@@ -1,0 +1,9 @@
+<!doctype html><html><head><title>Dialog</title></head><body>
+<button id="ask" type="button" aria-expanded="false" aria-haspopup="menu">Open menu</button>
+<script>
+  // addEventListener, not onclick: an inline on* attribute would make the toggle DANGEROUS
+  document.getElementById('ask').addEventListener('click', () => {
+    document.title = confirm('really?') ? 'accepted' : 'dismissed';
+  });
+</script>
+</body></html>

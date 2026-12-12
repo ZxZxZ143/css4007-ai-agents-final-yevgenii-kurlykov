@@ -4,8 +4,8 @@ Real-layer guards: every request is URL-validated and its host resolved; popups 
 are closed and WebSockets are closed. Residual risk: name resolution is checked before the
 request and Chromium resolves again (TOCTOU), so DNS rebinding is reduced, not eliminated.
 
-Tools never submit forms, type, download or touch the user's own browser profile. Every URL
-(the request, each redirect hop, each followed link) goes through the shared http(s) validator.
+Every URL (the request, each redirect hop, each followed link) goes through the shared http(s)
+validator. Interactive tools (clicks, typing, forms, downloads) live in `browser_actions.py`.
 Page text, titles and link data are untrusted. `browser.keep_open` hands the current page to
 the user's default browser, which is how a run "leaves the page open".
 
@@ -22,6 +22,7 @@ import ipaddress
 import re
 import socket
 import time
+import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -31,11 +32,17 @@ from urllib.parse import urljoin, urlparse
 from pydantic import BaseModel, ConfigDict, Field
 
 from deskpilot.adapters.base import ToolContext, ToolError, ToolSpec, VerifyResult
+from deskpilot.adapters.browser_policy import (
+    WebTaint,
+    classify_link,
+    classify_url,
+)
 from deskpilot.adapters.registry import ToolRegistry
 from deskpilot.adapters.system import checked_http_url, open_in_default_browser
 from deskpilot.limits import (
     BROWSER_EXCERPT_CHARS,
     BROWSER_LINK_TEXT_CHARS,
+    BROWSER_MAX_ELEMENTS,
     BROWSER_MAX_LINKS,
     BROWSER_MAX_NAVIGATIONS,
     BROWSER_NAV_TIMEOUT_S,
@@ -44,6 +51,7 @@ from deskpilot.limits import (
     BROWSER_TEXT_MAX_CHARS,
 )
 from deskpilot.policy.types import RiskClass
+from deskpilot.settings import Settings
 
 TOOL_NAVIGATE: Final = "browser.navigate"
 TOOL_READ_TEXT: Final = "browser.read_text"
@@ -216,6 +224,22 @@ class MockBrowserLayer:
         self._tabs: list[list[Page]] = [[]]
         self._agent_tabs: list[list[Page]] = []
         self._active = 0
+        self._dom: Any = None
+
+    @property
+    def dom(self) -> Any:
+        """The interactive state (typed values, submissions, downloads) of the mock pages."""
+        if self._dom is None:
+            from deskpilot.adapters.browser_dom import MockActions
+
+            self._dom = MockActions(self)
+        return self._dom
+
+    def elements(self, check: UrlCheck) -> Any:
+        return self.dom.elements(BROWSER_MAX_ELEMENTS)
+
+    def act(self, op: Any, check: UrlCheck) -> Any:
+        return self.dom.act(op, check)
 
     def _load(self, url: str, check: UrlCheck) -> Page:
         target = check(url)
@@ -440,6 +464,10 @@ class PlaywrightLayer:
         self._context: Any = None
         self._page: Any = None
         self._check: UrlCheck | None = None
+        from deskpilot.adapters.browser_dom import LiveDriver, PageGuard
+
+        self._pages = PageGuard()
+        self._driver = LiveDriver(self._pages, lambda: [self._page], lambda _page: None)
 
     def _start(self) -> None:
         if self._page is not None:
@@ -450,17 +478,21 @@ class PlaywrightLayer:
             raise ToolError(
                 "unsupported", "browser unavailable: playwright is not installed"
             ) from exc
+        from deskpilot.adapters.browser_dom import INIT_SCRIPT
+
         try:
             self._pw = sync_playwright().start()
             self._browser = self._pw.chromium.launch(headless=self._headless, chromium_sandbox=True)
             self._context = self._browser.new_context(
-                accept_downloads=False,
+                accept_downloads=True,  # only browser.download keeps one; the page guard cancels
                 permissions=[],
                 java_script_enabled=True,
                 service_workers="block",
             )
             self._guard.install(self._context)
+            self._context.add_init_script(INIT_SCRIPT)
             self._page = self._context.new_page()
+            self._pages.attach(self._page)
             self._context.on("page", self._close_extra_page)
         except Exception as exc:
             self.close()
@@ -477,6 +509,12 @@ class PlaywrightLayer:
         self._start()
         self._check = check
         self._guard.check = check
+        self._flush()
+
+    def _flush(self) -> None:
+        """No idle pump here: let queued page events (a page-started download) run now."""
+        with contextlib.suppress(Exception):
+            self._page.wait_for_timeout(50)
 
     def goto(self, url: str, check: UrlCheck) -> Page:
         self._begin(check)
@@ -512,6 +550,19 @@ class PlaywrightLayer:
         except Exception:  # a page that cannot be read is no current page
             return None
 
+    def elements(self, check: UrlCheck) -> Any:
+        self._begin(check)
+        try:
+            return self._driver.elements(self._page, BROWSER_MAX_ELEMENTS)
+        except ToolError:
+            raise
+        except Exception as exc:
+            raise _playwright_error(exc) from exc
+
+    def act(self, op: Any, check: UrlCheck) -> Any:
+        self._begin(check)
+        return self._driver.act(self._page, op, check)
+
     def tabs(self) -> list[TabInfo]:
         raise ToolError("unsupported", _NO_TABS)
 
@@ -525,6 +576,10 @@ class PlaywrightLayer:
         raise ToolError("unsupported", _NO_TABS)
 
     def close(self) -> None:
+        """Release node handles, cancel and delete page-started downloads, stop the browser."""
+        if self._page is not None:
+            self._driver.release()
+            self._flush()
         for closer in (self._context, self._browser):
             if closer is not None:
                 with contextlib.suppress(Exception):  # best-effort teardown
@@ -604,6 +659,33 @@ def _cut(text: str, limit: int) -> tuple[str, bool]:
     return text[:limit], len(text) > limit
 
 
+def page_label(text: str, limit: int) -> str:
+    """One line of page text for display: control, bidi and space-like characters become spaces."""
+    flat = "".join(
+        " " if unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp", "Zs") else c for c in text
+    )
+    clean = " ".join(flat.split())
+    return clean if len(clean) <= limit else clean[: limit - 1] + "\u2026"
+
+
+def literal(text: str) -> str:
+    """The exact text between double quotes, with quotes, backslashes and invisibles escaped."""
+    out = []
+    for c in text:
+        if c in '"\\' or unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp"):
+            out.append(f"\\u{ord(c):04x}" if ord(c) < 0x10000 else f"\\U{ord(c):08x}")
+        else:
+            out.append(c)
+    return '"' + "".join(out) + '"'
+
+
+def host_of(url: str) -> str:
+    try:
+        return page_label((urlparse(url).netloc or "?").lower(), 80)
+    except ValueError:
+        return "?"
+
+
 @dataclass(frozen=True)
 class KeepOpenPolicy:
     """Replaces the default keep_open check for a local demo; the opener only records."""
@@ -621,6 +703,8 @@ class BrowserTools:
         real: BrowserLayer | None,
         opener: Callable[[str], None],
         keep: KeepOpenPolicy | None = None,
+        taint: WebTaint | None = None,
+        settings: Settings | None = None,
     ) -> None:
         self._mock = mock
         self._real = real
@@ -628,6 +712,11 @@ class BrowserTools:
         self._keep = keep
         self._navigations = 0
         self._links: tuple[Link, ...] | None = None  # snapshot of the last page or links() call
+        self._links_url = ""
+        self.taint = taint or WebTaint()
+        self.settings = settings or Settings()
+        self.snapshot: Any = None  # the last elements snapshot; any navigation drops it
+        self.interactive: Any = None  # set by register_interactive_tools
 
     def _layer(self, ctx: ToolContext) -> BrowserLayer:
         if ctx.mode == "mock":
@@ -644,18 +733,67 @@ class BrowserTools:
                 )
         return self._real
 
+    def layer(self, ctx: ToolContext) -> BrowserLayer:
+        return self._layer(ctx)
+
     @staticmethod
     def _check(ctx: ToolContext) -> UrlCheck:
         allow = ctx.settings.browser_allow_loopback
         return lambda url: checked_http_url(url, allow_loopback=allow)
 
-    def _count_navigation(self) -> None:
+    url_check = _check
+
+    def arrived(self, requested: str, page: Page) -> None:
+        """A navigation was performed: report it to the egress rule, drop the old snapshot."""
+        self.taint.note_navigation(requested)
+        self.snapshot = None
+        self._links, self._links_url = page.links, page.url
+
+    # -- risk and approval text of navigations (built by code from validated arguments) ------
+
+    def navigate_risk(self, args: NavigateArgs) -> RiskClass:
+        return classify_url(args.url, self.taint).risk
+
+    def navigate_summary(self, args: NavigateArgs) -> str:
+        return self._open_summary(args.url, self.navigate_risk(args))
+
+    def new_tab_summary(self, args: NavigateArgs) -> str:
+        return self._open_summary(args.url, self.navigate_risk(args), "in a new tab ")
+
+    def _link(self, index: int) -> Link | None:
+        if self._links is None or index >= min(len(self._links), BROWSER_MAX_LINKS):
+            return None
+        return self._links[index]
+
+    def follow_risk(self, args: FollowArgs) -> RiskClass:
+        link = self._link(args.index)
+        if link is None:  # the tool itself reports the missing list or index
+            return RiskClass.READ
+        return classify_link(link.text, link.href, self._links_url, self.taint).risk
+
+    def follow_summary(self, args: FollowArgs) -> str:
+        link = self._link(args.index)
+        if link is None:
+            return f"Follow link {args.index}"
+        return self._open_summary(link.href, self.follow_risk(args), f"(link {args.index}) ")
+
+    @staticmethod
+    def _open_summary(url: str, risk: RiskClass, how: str = "") -> str:
+        if risk is not RiskClass.DANGEROUS:
+            return f"Open a page on {host_of(url)}"
+        text = f"Open a page {how}on {host_of(url)}: {literal(url)}"
+        if len(text) > 500:
+            raise ToolError("invalid_args", "the URL is too long to show in the approval")
+        return text
+
+    def count_navigation(self) -> None:
         if self._navigations >= BROWSER_MAX_NAVIGATIONS:
             raise ToolError("permission", "navigation limit for this run reached")
         self._navigations += 1
 
     def _summary(self, page: Page) -> NavigateResult:
         self._links = page.links
+        self._links_url = page.url
         text, cut = _cut(page.text, BROWSER_EXCERPT_CHARS)
         return NavigateResult(
             url=page.url, title=page.title, status=page.status, text=text, truncated=cut
@@ -668,8 +806,10 @@ class BrowserTools:
         return page
 
     def navigate(self, args: NavigateArgs, ctx: ToolContext) -> NavigateResult:
-        self._count_navigation()
-        return self._summary(self._layer(ctx).goto(args.url, self._check(ctx)))
+        self.count_navigation()
+        page = self._layer(ctx).goto(args.url, self._check(ctx))
+        self.arrived(args.url, page)
+        return self._summary(page)
 
     def read_text(self, _args: NoArgs, ctx: ToolContext) -> TextResult:
         page = self._page(ctx)
@@ -678,7 +818,7 @@ class BrowserTools:
 
     def links(self, _args: NoArgs, ctx: ToolContext) -> LinksResult:
         page = self._page(ctx)
-        self._links = page.links
+        self._links, self._links_url = page.links, page.url
         shown = page.links[:BROWSER_MAX_LINKS]
         items = [LinkItem(index=i, text=lk.text, href=lk.href) for i, lk in enumerate(shown)]
         return LinksResult(url=page.url, links=items, truncated=len(page.links) > len(shown))
@@ -689,13 +829,17 @@ class BrowserTools:
             raise ToolError("invalid_args", "call browser.links first")
         if args.index >= min(len(self._links), BROWSER_MAX_LINKS):
             raise ToolError("invalid_args", "link index out of range")
-        self._count_navigation()
+        self.count_navigation()
         href = self._links[args.index].href
-        return self._summary(self._layer(ctx).goto(href, self._check(ctx)))
+        page = self._layer(ctx).goto(href, self._check(ctx))
+        self.arrived(href, page)
+        return self._summary(page)
 
     def back(self, _args: NoArgs, ctx: ToolContext) -> NavigateResult:
-        self._count_navigation()
-        return self._summary(self._layer(ctx).back(self._check(ctx)))
+        self.count_navigation()
+        page = self._layer(ctx).back(self._check(ctx))
+        self.snapshot = None
+        return self._summary(page)
 
     def keep_open(self, _args: NoArgs, ctx: ToolContext) -> KeepOpenResult:
         page_url = self._page(ctx).url
@@ -722,21 +866,24 @@ class BrowserTools:
         )
 
     def new_tab(self, args: NavigateArgs, ctx: ToolContext) -> NewTabResult:
-        self._count_navigation()
+        self.count_navigation()
         layer = self._layer(ctx)
         index, page = layer.new_tab(args.url, self._check(ctx))
+        self.arrived(args.url, page)
         return NewTabResult(**self._summary(page).model_dump(), index=index)
 
     def select_tab(self, args: TabIndexArgs, ctx: ToolContext) -> TabsResult:
         layer = self._layer(ctx)
         layer.select_tab(args.index)
         self._links = None  # the link list belonged to another tab
+        self.snapshot = None
         return self._tabs_result(layer)
 
     def close_tab(self, args: TabIndexArgs, ctx: ToolContext) -> TabsResult:
         layer = self._layer(ctx)
         layer.close_tab(args.index)
         self._links = None
+        self.snapshot = None
         return self._tabs_result(layer)
 
 
@@ -776,8 +923,13 @@ def register_browser_tools(
     real_layer: BrowserLayer | None = None,
     opener: Callable[[str], None] = open_in_default_browser,
     keep: KeepOpenPolicy | None = None,
+    taint: WebTaint | None = None,
+    settings: Settings | None = None,
 ) -> BrowserTools:
-    """Register the browser tools. Layers, the opener and a demo keep policy can be injected."""
+    """Register the browser tools. Layers, the opener and a demo keep policy can be injected.
+
+    `taint` is the run's egress state (one per run, shared with the observation hook).
+    """
     default_site = {
         "https://example.com/": (
             200,
@@ -786,8 +938,23 @@ def register_browser_tools(
         ),
         "https://example.com/more": (200, "<title>More</title><p>More information.</p>"),
     }
-    tools = BrowserTools(mock_layer or MockBrowserLayer(default_site), real_layer, opener, keep)
+    tools = BrowserTools(
+        mock_layer or MockBrowserLayer(default_site), real_layer, opener, keep, taint, settings
+    )
     read = RiskClass.READ
+    dynamic: dict[str, dict[str, Any]] = {
+        name: {
+            "risk": risk,
+            "min_risk": read,
+            "max_risk": RiskClass.DANGEROUS,
+            "summary": summary,
+        }
+        for name, risk, summary in (
+            (TOOL_NAVIGATE, tools.navigate_risk, tools.navigate_summary),
+            (TOOL_NEW_TAB, tools.navigate_risk, tools.new_tab_summary),
+            (TOOL_FOLLOW, tools.follow_risk, tools.follow_summary),
+        )
+    }
     rows: tuple[
         tuple[str, str, type[BaseModel], type[BaseModel], Any, Any, frozenset[str]], ...
     ] = (
@@ -895,11 +1062,14 @@ def register_browser_tools(
                 description=description,
                 args_model=args_model,
                 result_model=result_model,
-                risk=read,
                 execute=run,
                 mock=run,
                 verify=check,
                 untrusted_fields=untrusted,
+                **{"risk": read, **dynamic.get(name, {})},
             )
         )
+    from deskpilot.adapters.browser_actions import register_interactive_tools
+
+    register_interactive_tools(registry, tools)
     return tools

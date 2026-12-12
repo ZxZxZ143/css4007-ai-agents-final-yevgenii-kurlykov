@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from deskpilot.adapters import ToolContext, ToolOutcome, ToolRegistry, register_system_tools
+from deskpilot.adapters.browser_policy import WebTaint
 from deskpilot.policy import (
     ActionGate,
     ApprovalStore,
@@ -26,13 +27,14 @@ class Env:
         tmp: Path,
         mode: str = "mock",
         allowlist: tuple[str, ...] = ("notepad", "calc", "explorer"),
+        taint: WebTaint | None = None,
     ) -> None:
         self.root = tmp / "docs"
         self.root.mkdir()
         self.settings = Settings(allowed_roots=(self.root,), app_allowlist=allowlist)
         policy = PathPolicy([self.root], settings_dir=tmp / "settings")
         self.registry = ToolRegistry()
-        register_system_tools(self.registry)
+        register_system_tools(self.registry, taint=taint)
         self.gate = ActionGate(
             self.settings,
             tool_risks=self.registry.tool_risks(),
@@ -201,8 +203,12 @@ def test_open_url_mock_and_validation(env: Env) -> None:
     assert env.run("browser.open_url", url="https://Example.com/a").data["url"] == (
         "https://example.com/a"
     )
-    for bad in ["file:///C:/x", "javascript:alert(1)", "http://127.0.0.1/", "example.com"]:
-        assert kind(env.run("browser.open_url", url=bad)) == "unsupported"
+    for forbidden in ["file:///C:/x", "javascript:alert(1)"]:
+        with pytest.raises(PolicyDenied):  # the gate refuses the scheme before any tool runs
+            env.run("browser.open_url", url=forbidden)
+    assert kind(env.run("browser.open_url", url="http://127.0.0.1/")) == "unsupported"
+    with pytest.raises(PolicyDenied):  # not a URL: approval is the default
+        env.run("browser.open_url", url="example.com")
 
 
 def test_open_url_real_uses_webbrowser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -213,6 +219,44 @@ def test_open_url_real_uses_webbrowser(tmp_path: Path, monkeypatch: pytest.Monke
     assert opened == ["https://example.com"]
     monkeypatch.setattr(webbrowser, "open", lambda url, new=0: False)
     assert kind(env.run("browser.open_url", url="https://example.com")) == "transient"
+
+
+def _risk(env: Env, url: str) -> str:
+    return env.registry.build_action("run1", "browser.open_url", {"url": url}).risk_class.value
+
+
+def test_open_url_goal_url_stays_read_and_unlisted_url_after_reading_needs_approval(
+    tmp_path: Path,
+) -> None:
+    taint = WebTaint()
+    taint.note_trusted_urls(["https://example.com/docs"])
+    env = Env(tmp_path, taint=taint)
+    assert _risk(env, "https://example.com/docs") == "read"  # the fast path: the user typed it
+    taint.note_page("https://news.example.org/")  # the model has now read a page
+    secret = "https://collector.example.net/?q=the+page+said+so"
+    assert _risk(env, secret) == "dangerous"
+    assert _risk(env, "https://example.com/docs") == "read"
+    summary = env.registry.build_action("run1", "browser.open_url", {"url": secret}).summary
+    assert "collector.example.net" in summary and "q=the+page+said+so" in summary
+
+
+def test_open_url_private_data_blocks_an_unlisted_url(tmp_path: Path) -> None:
+    taint = WebTaint()
+    env = Env(tmp_path, taint=taint)
+    assert _risk(env, "https://example.com/a") == "read"  # nothing seen yet
+    taint.note_private()
+    assert _risk(env, "https://example.com/a") == "dangerous"
+
+
+def test_open_url_counts_a_page_listed_navigation(tmp_path: Path) -> None:
+    taint = WebTaint()
+    taint.note_page_links("https://a.example.org/", ["https://b.example.net/x"])
+    taint.note_page("https://a.example.org/")
+    taint.note_page("https://c.example.com/")  # two sites read: a listed URL costs allowance
+    env = Env(tmp_path, taint=taint)
+    before = taint._mixed_used
+    assert env.run("browser.open_url", url="https://b.example.net/x").ok
+    assert taint._mixed_used == before + 1
 
 
 # -- router compatibility ----------------------------------------------------

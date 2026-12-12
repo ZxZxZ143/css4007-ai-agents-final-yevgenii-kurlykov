@@ -149,14 +149,34 @@ def open_in_default_browser(url: str) -> None:
         raise ToolError("transient", "no browser could be started")
 
 
-def _url_open_mock(args: UrlArgs, _ctx: ToolContext) -> UrlResult:
-    return UrlResult(url=checked_http_url(args.url))
+class _UrlOpen:
+    """browser.open_url under the same egress rule as browser.navigate (one WebTaint per run)."""
 
+    def __init__(self, taint: Any = None) -> None:
+        from deskpilot.adapters.browser_policy import WebTaint
 
-def _url_open(args: UrlArgs, _ctx: ToolContext) -> UrlResult:
-    url = checked_http_url(args.url)
-    open_in_default_browser(url)
-    return UrlResult(url=url)
+        self.taint = taint or WebTaint()
+
+    def risk(self, args: UrlArgs) -> RiskClass:
+        from deskpilot.adapters.browser_policy import classify_url
+
+        return classify_url(args.url, self.taint).risk
+
+    def summary(self, args: UrlArgs) -> str:
+        from deskpilot.adapters.browser import BrowserTools
+
+        return BrowserTools._open_summary(args.url, self.risk(args))
+
+    def mock(self, args: UrlArgs, _ctx: ToolContext) -> UrlResult:
+        url = checked_http_url(args.url)
+        self.taint.note_navigation(url)
+        return UrlResult(url=url)
+
+    def execute(self, args: UrlArgs, _ctx: ToolContext) -> UrlResult:
+        url = checked_http_url(args.url)
+        open_in_default_browser(url)
+        self.taint.note_navigation(url)
+        return UrlResult(url=url)
 
 
 def _file_size(entry: os.DirEntry[str]) -> int:
@@ -252,10 +272,19 @@ def _one_op(_args: PathArgs) -> int:
     return 1
 
 
+def bind_url_taint(registry: ToolRegistry, taint: Any) -> None:
+    """Give browser.open_url the run's WebTaint (a registry built without one has its own)."""
+    spec = registry.get(TOOL_URL_OPEN)
+    owner = getattr(spec.risk, "__self__", None) if spec else None
+    if isinstance(owner, _UrlOpen):
+        owner.taint = taint
+
+
 def register_system_tools(
-    registry: ToolRegistry, *, app_mock_layer: ProcessLayer | None = None
+    registry: ToolRegistry, *, app_mock_layer: ProcessLayer | None = None, taint: Any = None
 ) -> None:
     read = RiskClass.READ
+    url_open = _UrlOpen(taint)
     register_app_tools(registry, mock_layer=app_mock_layer)
     registry.register(
         ToolSpec(
@@ -277,9 +306,12 @@ def register_system_tools(
             description="Open an http or https URL in the default browser.",
             args_model=UrlArgs,
             result_model=UrlResult,
-            risk=read,
-            execute=_url_open,
-            mock=_url_open_mock,
+            risk=url_open.risk,
+            min_risk=read,
+            max_risk=RiskClass.DANGEROUS,
+            summary=url_open.summary,
+            execute=url_open.execute,
+            mock=url_open.mock,
             verify=_verify_url_open,
         )
     )

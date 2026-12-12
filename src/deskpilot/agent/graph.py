@@ -26,6 +26,7 @@ from pydantic import ValidationError
 
 from deskpilot.adapters import ToolError, ToolOutcome
 from deskpilot.adapters.base import ToolErrorInfo
+from deskpilot.adapters.browser_actions import note_outcome
 from deskpilot.agent import recovery
 from deskpilot.agent.deps import RunDeps
 from deskpilot.agent.observe import observation_id, render_denial, render_observation
@@ -604,6 +605,7 @@ class AgentNodes:
     def observe(self, state: AgentState) -> Update:
         action, outcome = self.s.action, self.s.outcome
         assert action is not None and outcome is not None
+        note_outcome(self.d.taint, action.tool, outcome)  # before the next action is built
         self.s.obs_n += 1
         self.s.obs_id = observation_id(self.s.obs_n)
         self.s.obs_text = render_observation(outcome, self.s.obs_id)

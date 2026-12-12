@@ -45,6 +45,12 @@ Documented rules
   navigation with `note_navigation`, called before `note_page` of the new page). Residual leak:
   bounded, about 5 choices among at most 50 links per listing. The bare-origin rule uses trusted
   hosts only. See also `classify_url` and `classify_type`.
+- Forms: the element's own formaction/formmethod/formtarget count like the form's. The effective
+  action URLs (form, default button, element) get the href wording check, so typing into a search
+  field of a form that posts to /account/delete is DANGEROUS. Any inline on* attribute makes a
+  toggle, tab, summary or select DANGEROUS. Handlers added by addEventListener are invisible.
+- Accepted residual: typing into a free search field runs that site's own input handlers; what
+  they could send is limited by the egress rule (no page text or private data was seen).
 - A caller must set `in_form` from the element's real form owner (`el.form`), which includes the
   `form=` attribute, and pass the default button's formaction/formmethod.
 """
@@ -96,6 +102,7 @@ class Reason(StrEnum):
     SUBMIT_CONTROL = "submit_control"
     POST_FORM = "post_form"
     NAVIGATES = "navigates"
+    INLINE_HANDLER = "inline_handler"
     NOT_SEARCH_FIELD = "not_search_field"
     TEXT_NOT_PLAIN = "text_not_plain"
     CROSS_SITE_FORM = "cross_site_form"
@@ -148,6 +155,10 @@ class ElementInfo:
     page_url: str = ""
     default_button_formaction: str = ""
     default_button_formmethod: str = ""
+    formaction: str = ""  # the element's own formaction, formmethod and formtarget
+    formmethod: str = ""
+    formtarget: str = ""
+    inline_handler: bool = False  # any on* attribute; handlers added by script stay invisible
 
 
 def _v(risk: RiskClass, reason: Reason) -> Verdict:
@@ -853,7 +864,13 @@ def _first_role(value: str | None) -> str:
 
 def _form_method_ok(el: ElementInfo) -> bool:
     """GET only, for the form and for its default (implicit-submission) button."""
-    return _s(el.form_method) in ("", "get") and _s(el.default_button_formmethod) in ("", "get")
+    methods = (el.form_method, el.default_button_formmethod, el.formmethod)
+    return all(_s(m) in ("", "get") for m in methods)
+
+
+def _leaves_page(el: ElementInfo) -> bool:
+    """The element's own formtarget sends the result to another window or frame."""
+    return _s(el.formtarget) not in ("", "_self")
 
 
 def _same_site(page_url: str, action: str | None) -> bool:
@@ -867,10 +884,38 @@ def _same_site(page_url: str, action: str | None) -> bool:
         return False
 
 
+def _actions(el: ElementInfo) -> tuple[str, ...]:
+    return (el.form_action, el.default_button_formaction, el.formaction)
+
+
 def _actions_same_site(el: ElementInfo) -> bool:
-    return _same_site(el.page_url, el.form_action) and _same_site(
-        el.page_url, el.default_button_formaction
-    )
+    return all(_same_site(el.page_url, action) for action in _actions(el))
+
+
+def _action_risky(el: ElementInfo) -> bool:
+    """The effective action URLs get the same wording check as a link's href."""
+    for action in _actions(el):
+        if not (action or "").strip():
+            continue
+        try:
+            if _href_risky(_resolve(el.page_url, _checked(action))):
+                return True
+        except _Reject:
+            return True
+    return False
+
+
+def is_same_document(href: str | None, page_url: str) -> bool:
+    """An empty, "#", fragment-only or same-page href goes nowhere: it is a control, not a link.
+
+    A scheme that is not http(s) (javascript:, data:) is never "same document"; the link rules
+    forbid it.
+    """
+    try:
+        target, page = _resolve(page_url, _checked(href)), _parse(page_url)
+    except _Reject:
+        return False
+    return target.text.split("#", 1)[0] == page.text.split("#", 1)[0]
 
 
 def classify_click(el: ElementInfo) -> Verdict:
@@ -921,14 +966,18 @@ def _click(el: ElementInfo) -> Verdict:
         reason = Reason.TOGGLE
     else:
         return _DEFAULT
+    if el.inline_handler:
+        return _v(RiskClass.DANGEROUS, Reason.INLINE_HANDLER)
     if _is_submit(el):
         return _v(RiskClass.DANGEROUS, Reason.SUBMIT_CONTROL)
     if not _form_method_ok(el):
         return _v(RiskClass.DANGEROUS, Reason.POST_FORM)
     href = (el.href or "").strip()
-    if href and not href.startswith("#"):
+    if href and not is_same_document(href, el.page_url):
         return _v(RiskClass.DANGEROUS, Reason.NAVIGATES)
     if _risky_words(el.label, el.text, el.name_attr, el.id_attr, el.placeholder, href):
+        return _v(RiskClass.DANGEROUS, Reason.RISKY_WORDING)
+    if _leaves_page(el) or _action_risky(el):
         return _v(RiskClass.DANGEROUS, Reason.RISKY_WORDING)
     return _v(RiskClass.READ, reason)
 
@@ -946,7 +995,11 @@ def _select(el: ElementInfo) -> Verdict:
         return _v(RiskClass.DANGEROUS, Reason.POST_FORM)
     if not _actions_same_site(el):
         return _v(RiskClass.DANGEROUS, Reason.CROSS_SITE_FORM)
+    if el.inline_handler:
+        return _v(RiskClass.DANGEROUS, Reason.INLINE_HANDLER)
     if _risky_words(el.label, el.text, el.name_attr, el.id_attr, el.placeholder):
+        return _v(RiskClass.DANGEROUS, Reason.RISKY_WORDING)
+    if _leaves_page(el) or _action_risky(el):
         return _v(RiskClass.DANGEROUS, Reason.RISKY_WORDING)
     return _v(RiskClass.READ, Reason.SAFE_SELECT)
 
@@ -1066,6 +1119,8 @@ def _type(el: ElementInfo, text: str, _submit: bool, taint: WebTaint | None) -> 
         return _v(RiskClass.DANGEROUS, Reason.TEXT_NOT_PLAIN)
     if not _actions_same_site(el):
         return _v(RiskClass.DANGEROUS, Reason.CROSS_SITE_FORM)
+    if _leaves_page(el) or _action_risky(el):
+        return _v(RiskClass.DANGEROUS, Reason.RISKY_WORDING)
     name, home = local_identity()
     if text and privacy_violation(text, user_name=name, home=home):
         return _v(RiskClass.DANGEROUS, Reason.LOCAL_IDENTITY)

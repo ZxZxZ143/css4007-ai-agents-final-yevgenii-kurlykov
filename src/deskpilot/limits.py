@@ -88,6 +88,18 @@ BROWSER_CLOSE_TIMEOUT_S: Final = 10
 BROWSER_HOST_CACHE_TTL_S: Final = 60  # the session is long-lived, so host decisions expire
 BROWSER_TAB_TITLE_CHARS: Final = 200
 BROWSER_TAB_URL_CHARS: Final = 300
+# Interactive tools (adapters/browser_actions.py, browser_dom.py).
+BROWSER_MAX_ELEMENTS: Final = 80
+BROWSER_MAX_ACTIONS: Final = 60  # click, type, select, fill_form, scroll and download per run
+BROWSER_TYPE_MAX_CHARS: Final = 1000  # per field
+BROWSER_FORM_MAX_FIELDS: Final = 10
+BROWSER_LABEL_CHARS: Final = 120  # element label and value as the model sees them
+BROWSER_HREF_CHARS: Final = 150
+BROWSER_RESULT_CHARS: Final = 2800  # below what the observation keeps (3000), so nothing is lost
+BROWSER_DOM_CHARS: Final = 5001  # one more than the policy inspects: overlong stays overlong
+BROWSER_CLICK_TIMEOUT_S: Final = 5
+BROWSER_SETTLE_S: Final = 3  # wait for a navigation after a click
+BROWSER_DOWNLOAD_TIMEOUT_S: Final = 120
 
 # Web search caps (adapters/search.py).
 SEARCH_TIMEOUT_S: Final = 10

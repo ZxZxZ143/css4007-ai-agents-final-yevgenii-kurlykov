@@ -34,6 +34,9 @@ class FakePage:
     def is_closed(self) -> bool:
         return self.closed
 
+    def on(self, _event: str, _handler: Any) -> None:
+        pass
+
     def opener(self) -> "FakePage | None":
         return self._opener
 
@@ -63,6 +66,7 @@ class FakeContext:
         self.pages: list[FakePage] = []
         self.handlers: dict[str, list[Any]] = {}
         self.routes: list[Any] = []
+        self.init_scripts: list[str] = []
         self.dead = False
         self.closed = 0
         self.threads: set[int] = set()
@@ -76,6 +80,9 @@ class FakeContext:
 
     def route(self, _pattern: str, handler: Any) -> None:
         self.routes.append(handler)
+
+    def add_init_script(self, script: str) -> None:
+        self.init_scripts.append(script)
 
     def route_web_socket(self, _pattern: str, handler: Any) -> None:
         self.routes.append(handler)
