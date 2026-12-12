@@ -134,7 +134,7 @@ def privacy_violation(
     return None
 
 
-def _local_identity() -> tuple[str | None, str | None]:
+def local_identity() -> tuple[str | None, str | None]:
     try:
         name: str | None = getpass.getuser()
     except Exception:  # no user name available in this environment
@@ -279,7 +279,7 @@ class SearchTools:
         self._calls = 0
 
     def search(self, args: SearchArgs, ctx: ToolContext) -> SearchResult:
-        name, home = _local_identity()
+        name, home = local_identity()
         if privacy_violation(args.query, user_name=name, home=home):
             raise ToolError("permission", "query not sent: it may contain private data")
         if self._calls >= SEARCH_MAX_CALLS_PER_RUN:
