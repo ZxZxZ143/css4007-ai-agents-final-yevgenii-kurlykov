@@ -128,7 +128,7 @@ def test_safe_name_is_single_harmless_component(raw: str) -> None:
         "a.inf", "a.scf", "a.iso", "a.img", "a.vhd", "a.vhdx", "a.chm", "a.msc", "a.gadget",
         "a.application", "a.appref-ms", "a.settingcontent-ms", "a.diagcab", "a.xll",
         "a.docm", "a.xlsm", "a.pptm", "a.dotm", "a.xlam",
-        "report.pdf.exe", "report.exe.pdf", "x.exe.", "x.exe ", "a\u202etxt.exe",
+        "report.pdf.exe", "x.exe.", "x.exe ", "a\u202etxt.exe",
     ],
 )  # fmt: skip
 def test_blocked_types_refused(env: Env, name: str) -> None:
@@ -140,7 +140,7 @@ def test_mz_header_refused_whatever_the_name(env: Env) -> None:
 
 
 def test_harmless_types_stored(env: Env) -> None:
-    for name in ("a.pdf", "b.txt", "c.zip", "d.docx", "e.png"):
+    for name in ("a.pdf", "b.txt", "c.zip", "invoice.example.com.pdf", "report.exe.pdf"):
         assert env.store(name).name == name
 
 

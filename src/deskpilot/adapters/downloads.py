@@ -6,9 +6,9 @@ component, `store` refuses executable and script types and MZ content, never ove
 Mark of the Web (ZoneId=3, no source URL) and removes the temp source. Nothing is opened
 or executed.
 
-Extension choice: every dot-separated extension is checked, not only the last one, so
-`report.exe.pdf` and `report.pdf.exe` are both refused (conservative: the name could be
-misleading even if Windows would only run the last extension).
+Extension choice: the last extension of the cleaned name decides, because that is the one
+Windows acts on. `report.pdf.exe` is refused; `report.exe.pdf` and `invoice.example.com.pdf`
+are kept. MZ content is refused whatever the name says.
 """
 
 from __future__ import annotations
@@ -95,8 +95,8 @@ def safe_name(suggested: str) -> str:
 
 
 def _refuse_type(name: str) -> None:
-    extensions = name.lower().split(".")[1:]
-    if any(ext.strip() in BLOCKED_EXTENSIONS for ext in extensions):
+    _, dot, extension = name.lower().rpartition(".")
+    if dot and extension.strip() in BLOCKED_EXTENSIONS:
         raise ToolError("permission", "executable and script file types are not stored")
 
 
