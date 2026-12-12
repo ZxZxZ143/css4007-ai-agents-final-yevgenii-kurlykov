@@ -13,8 +13,11 @@ action-time re-read, the hover re-check and the pre-submit re-check catch what t
 handler added with addEventListener is invisible (only inline `on*` attributes are seen); mouse
 down/up handlers run between the last check and the click; the page can show other text than the
 DOM holds (CSS pseudo-elements, images); typing into a search field runs the site's own input
-handlers (the data they could send is limited by the egress rule). A page that was open before the
-init script was installed is refused until it is reloaded.
+handlers (the data they could send is limited by the egress rule). Downloads: a link is fetched by
+navigating to its verified href with the response made an attachment, and only the download of
+that navigation is kept; a control that is clicked keeps the first download and refuses when a
+second starts within a short window (a later second one is only cancelled). A page that was open
+before the init script was installed is refused until it is reloaded.
 
 `LiveDriver` runs on the Playwright owner thread. `MockActions` offers the same behaviour on the
 in-memory pages of `MockBrowserLayer`, deterministically, and can simulate a page that changes.
@@ -468,13 +471,16 @@ def _same_text(typed: str, read: str, editable: bool) -> bool:
 class PageGuard:
     """Per-page event policy on the owner thread: dialogs are dismissed, downloads cancelled.
 
-    A download is kept only while `expect_download` is open and only the first one.
+    A download is kept only while `expect_download` is open, and only one (the first, or the first
+    that the `match` predicate accepts).
     """
 
     def __init__(self) -> None:
         self._seen: weakref.WeakSet[Any] = weakref.WeakSet()
         self._dialogs: list[str] = []
         self._slot: list[Any] | None = None
+        self._match: Callable[[Any], bool] | None = None
+        self.extra = 0  # downloads that started while one was already kept
         self.cancelled = 0  # downloads refused so far (nobody asked for them)
 
     def attach(self, page: Any) -> None:
@@ -490,9 +496,12 @@ class PageGuard:
             dialog.dismiss()
 
     def _on_download(self, download: Any) -> None:
-        if self._slot is not None and not self._slot:
-            self._slot.append(download)
-            return
+        if self._slot is not None:
+            if not self._slot and (self._match is None or self._match(download)):
+                self._slot.append(download)
+                return
+            if self._slot:
+                self.extra += 1
         self.cancelled += 1
         with contextlib.suppress(Exception):
             download.cancel()
@@ -504,12 +513,13 @@ class PageGuard:
         return seen
 
     @contextlib.contextmanager
-    def expect_download(self) -> Iterator[list[Any]]:
-        self._slot = []
+    def expect_download(self, match: Callable[[Any], bool] | None = None) -> Iterator[list[Any]]:
+        """Keep the first download (or the first one `match` accepts); cancel the others."""
+        self._slot, self._match, self.extra = [], match, 0
         try:
             yield self._slot
         finally:
-            self._slot = None
+            self._slot = self._match = None
 
 
 @dataclass
@@ -534,18 +544,107 @@ def _action_error(exc: Exception) -> ToolError:
 
 
 _SLICE_MS: Final = 200
+_LATE_MS: Final = 800
+_HTTP: Final = ("http://", "https://")
+_LINK_TIMEOUT_MS: Final = 15000
+_LINK_FAILED: Final = "the link could not be opened (blocked or failed); nothing was stored"
+_NO_DOWNLOAD: Final = "the link did not start a download"
+_REDIRECT_BLOCKED: Final = (
+    "the link redirects to an address that is not allowed; nothing was stored"
+)
+_PAGE_NOT_FILE: Final = "the link opens a page, not a file; nothing was stored"
+_HTML_TYPES: Final = ("text/html", "application/xhtml")
+
+
+class _LinkNav:
+    """Turns the main-frame document response of one link navigation into an attachment.
+
+    Only the chain of the first main-frame document (redirects share one network id) is touched;
+    error statuses and HTML pages are answered with an empty 204, so the page stays as it was.
+    """
+
+    def __init__(self, check: UrlCheck) -> None:
+        self.check = check
+        self.href = ""  # the URL of our own request (without fragment)
+        self.net = ""
+        self.url = ""  # the final URL whose response was made an attachment
+        self.error = ""
+
+    def paused(self, cdp: Any, event: Mapping[str, Any], main: str) -> None:
+        rid = str(event["requestId"])
+        try:
+            self._decide(cdp, rid, event, main)
+        except Exception:
+            self.error = _LINK_FAILED
+            with contextlib.suppress(Exception):
+                cdp.send("Fetch.fulfillRequest", {"requestId": rid, "responseCode": 204})
+
+    def _redirect(
+        self, cdp: Any, rid: str, event: Mapping[str, Any], headers: list[dict[str, Any]]
+    ) -> None:
+        """A redirect target the network rules refuse ends the navigation here, page untouched."""
+        where = next((str(h["value"]) for h in headers if h["name"].lower() == "location"), "")
+        try:
+            self.href = self.check(urljoin(str(event["request"]["url"]), where)).split("#", 1)[0]
+        except Exception:
+            self.error = _REDIRECT_BLOCKED
+            cdp.send("Fetch.failRequest", {"requestId": rid, "errorReason": "Aborted"})
+            return
+        cdp.send("Fetch.continueResponse", {"requestId": rid})
+
+    def _decide(self, cdp: Any, rid: str, event: Mapping[str, Any], main: str) -> None:
+        net = str(event.get("networkId", ""))
+        first = event.get("frameId") == main and event.get("resourceType") == "Document"
+        if first and not self.net and event["request"]["url"] == self.href:
+            self.net = net  # our request; a download the page starts itself is another one
+        status = event.get("responseStatusCode")
+        if not (first and self.net and net == self.net) or not isinstance(status, int):
+            cdp.send("Fetch.continueResponse", {"requestId": rid})
+            return
+        headers = [h for h in event.get("responseHeaders") or () if isinstance(h, dict)]
+        if 300 <= status < 400:
+            self._redirect(cdp, rid, event, headers)
+            return
+        old = next(
+            (str(h["value"]) for h in headers if h["name"].lower() == "content-disposition"), ""
+        )
+        kind = next(
+            (str(h["value"]).lower() for h in headers if h["name"].lower() == "content-type"), ""
+        )
+        reason = ""
+        if status >= 400:
+            reason = f"the server answered HTTP {status}; nothing was stored"
+        elif not old.lower().lstrip().startswith("attachment") and kind.lstrip().startswith(
+            _HTML_TYPES
+        ):
+            reason = _PAGE_NOT_FILE
+        if reason:
+            self.error = reason
+            cdp.send("Fetch.fulfillRequest", {"requestId": rid, "responseCode": 204})
+            return
+        self.url = str(event["request"]["url"])
+        rest = old[old.find(";") :] if ";" in old else ""
+        kept = [h for h in headers if h["name"].lower() != "content-disposition"]
+        kept.append({"name": "Content-Disposition", "value": "attachment" + rest})
+        cdp.send(
+            "Fetch.continueResponse",
+            {"requestId": rid, "responseCode": status, "responseHeaders": kept},
+        )
 
 
 class _Progress:
     """The transfer state of the first download of a page, from CDP `Page.downloadProgress`."""
 
-    def __init__(self) -> None:
+    def __init__(self, nav: _LinkNav | None = None) -> None:
+        self._nav = nav  # for a link only the download of our own navigation counts
         self.guid = ""
         self.received = 0
         self.state = "inProgress"
 
     def begin(self, event: Mapping[str, Any]) -> None:
-        if not self.guid:
+        if self.guid:
+            return
+        if self._nav is None or (self._nav.url and event.get("url") == self._nav.url):
             self.guid = str(event.get("guid", ""))
 
     def update(self, event: Mapping[str, Any]) -> None:
@@ -637,7 +736,7 @@ class LiveDriver:
                 return Effect()
             if op.kind == "download":
                 self._arm(op, targets, handles)
-                return self._download(page, handles[0], op)
+                return self._download(page, handles[0], op, check)
             if op.kind == "click":
                 self._arm(op, targets, handles)
                 return self._press(page, check, lambda: self._click(handles[0]))
@@ -782,24 +881,31 @@ class LiveDriver:
         spot = "top" if y <= 0 else "bottom" if y + height >= total - 1 else "middle"
         return Effect(detail=f"scrolled {direction}; now at the {spot} of the page")
 
-    def _download(self, page: Any, handle: Any, op: Operation) -> Effect:
-        """Click, then watch the transfer in short slices; cancel past the size or time limit."""
+    def _download(self, page: Any, handle: Any, op: Operation, check: UrlCheck) -> Effect:
+        """Start the download, watch the transfer in short slices, cancel past the limits.
+
+        A link is not clicked: its verified href is navigated to, and the main-frame response is
+        turned into an attachment (viewers in installed browsers would not download it).
+        """
         assert op.save is not None
+        expected = op.targets[0].expected
+        link = expected.tag in ("a", "area") and expected.href.lower().startswith(_HTTP)
+        nav = _LinkNav(check) if link else None
         deadline = time.monotonic() + BROWSER_DOWNLOAD_TIMEOUT_S
-        start = page.url
-        progress = _Progress()
+        progress = _Progress(nav)
         cdp = page.context.new_cdp_session(page)
         try:
             cdp.on("Page.downloadWillBegin", progress.begin)
             cdp.on("Page.downloadProgress", progress.update)
             cdp.send("Page.enable")
-            with self.guard.expect_download() as slot:
-                self._click(handle)
-                began = time.monotonic()
-                while not slot and time.monotonic() < deadline:
-                    page.wait_for_timeout(_SLICE_MS)
-                    if time.monotonic() - began > BROWSER_SETTLE_S and page.url != start:
-                        break
+            match = (lambda d: d.url == nav.url) if nav else None
+            with self.guard.expect_download(match) as slot:
+                start = page.url
+                if nav:
+                    self._open_link(page, cdp, nav, expected.href)
+                else:
+                    self._click(handle)
+                self._await_start(page, slot, deadline, None if nav else start)
                 if not slot:
                     raise ToolError(
                         "not_found", "the element did not start a download", retryable=False
@@ -807,6 +913,14 @@ class LiveDriver:
                 download = slot[0]
             try:
                 self._watch(page, download, progress, deadline)
+                if not nav:
+                    page.wait_for_timeout(_LATE_MS)  # a second download may be a moment behind
+                if self.guard.extra and not nav:
+                    raise ToolError(
+                        "transient",
+                        "more than one download started; nothing was stored",
+                        retryable=False,
+                    )
                 stored = op.save(Path(download.path()), str(download.suggested_filename))
             except ToolError:
                 raise
@@ -819,6 +933,40 @@ class LiveDriver:
             with contextlib.suppress(Exception):
                 cdp.detach()
         return Effect(stored=stored, dialogs=self.guard.drain())
+
+    @staticmethod
+    def _open_link(page: Any, cdp: Any, nav: _LinkNav, href: str) -> None:
+        """Navigate to the href with the document response made an attachment, then undo it."""
+        href = nav.check(href)
+        nav.href = href.split("#", 1)[0]
+        before = page.url
+        main = cdp.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
+        cdp.on("Fetch.requestPaused", lambda event: nav.paused(cdp, event, main))
+        patterns = [{"urlPattern": "*", "resourceType": "Document", "requestStage": "Response"}]
+        cdp.send("Fetch.enable", {"patterns": patterns})
+        try:
+            page.goto(href, timeout=_LINK_TIMEOUT_MS, wait_until="commit")
+        except Exception as exc:
+            if "Download is starting" in str(exc):
+                return
+            with contextlib.suppress(Exception):
+                page.wait_for_timeout(300)
+            if page.url != before:  # a refused redirect shows the browser's error page: go back
+                with contextlib.suppress(Exception):
+                    page.goto(before, timeout=_LINK_TIMEOUT_MS, wait_until="domcontentloaded")
+            raise ToolError("transient", nav.error or _LINK_FAILED, retryable=False) from None
+        finally:
+            with contextlib.suppress(Exception):
+                cdp.send("Fetch.disable")
+        raise ToolError("not_found", nav.error or _NO_DOWNLOAD, retryable=False)
+
+    @staticmethod
+    def _await_start(page: Any, slot: list[Any], deadline: float, start: str | None) -> None:
+        began = time.monotonic()
+        while not slot and time.monotonic() < deadline:
+            page.wait_for_timeout(_SLICE_MS)
+            if time.monotonic() - began > BROWSER_SETTLE_S and (start is None or page.url != start):
+                break
 
     @staticmethod
     def _watch(page: Any, download: Any, progress: _Progress, deadline: float) -> None:
