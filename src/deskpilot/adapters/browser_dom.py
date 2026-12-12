@@ -1,13 +1,20 @@
 """DOM access for the interactive browser tools: one fixed JS reader, a live driver, a mock page.
 
-Everything the policy decides on (`ElementInfo`) comes from one JS function that is installed as
-an init script, so it runs before any page script. It captures the native getters first and keeps
-them in a closure; the global is non-writable and non-configurable. A page therefore cannot
-re-define the prototype getters the reader uses, nor replace the reader. What stays possible: the
-page can still change the DOM or attributes at any time (the action-time re-read catches that),
-cover an element with an overlay (Playwright's hit-target check refuses the click), show other text
-than the DOM holds (CSS pseudo-elements, images) and run its own click handlers. A page that was
-open before the init script was installed is refused until it is reloaded.
+Everything the policy decides on (`ElementInfo`) comes from one JS function, installed as an init
+script so that it runs before the page's own scripts. It keeps the native getters and methods it
+needs in a closure, builds records and lists without a prototype (so setters or `toJSON` the page
+adds to Object.prototype or Array.prototype are never reached), uses no iteration protocol or
+regular expression, and returns JSON text. Each node is described in its own call, so no array of
+nodes passes through page-visible code. The reader still runs in the page's own JS world: a page
+that breaks Playwright's own plumbing makes the tool fail (closed), it does not change the answer.
+
+What stays possible and is only partly covered: the page can change the DOM at any time (the
+action-time re-read, the hover re-check and the pre-submit re-check catch what they read); a
+handler added with addEventListener is invisible (only inline `on*` attributes are seen); mouse
+down/up handlers run between the last check and the click; the page can show other text than the
+DOM holds (CSS pseudo-elements, images); typing into a search field runs the site's own input
+handlers (the data they could send is limited by the egress rule). A page that was open before the
+init script was installed is refused until it is reloaded.
 
 `LiveDriver` runs on the Playwright owner thread. `MockActions` offers the same behaviour on the
 in-memory pages of `MockBrowserLayer`, deterministically, and can simulate a page that changes.
@@ -17,12 +24,13 @@ from __future__ import annotations
 
 import contextlib
 import itertools
+import json
 import re
 import tempfile
 import time
 import weakref
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Final, Protocol
@@ -31,7 +39,7 @@ from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
 from deskpilot.adapters.base import ToolError
 from deskpilot.adapters.browser import _VOID_TAGS, Page, UrlCheck, snapshot_page
 from deskpilot.adapters.browser_policy import ElementInfo
-from deskpilot.adapters.downloads import StoredFile
+from deskpilot.adapters.downloads import MAX_DOWNLOAD_BYTES, StoredFile
 from deskpilot.limits import (
     BROWSER_CLICK_TIMEOUT_S,
     BROWSER_DOM_CHARS,
@@ -41,6 +49,10 @@ from deskpilot.limits import (
 
 CHANGED: Final = "the page changed; call browser.elements again"
 STALE: Final = "unknown or stale element ref; call browser.elements again"
+CHANGED_FILLED: Final = (
+    "the page changed while the fields were filled: they are filled but nothing was sent; "
+    "call browser.elements again"
+)
 _OPTION_LIMIT: Final = 40
 _DIALOG_WORDS: Final = {
     "confirm": "confirmation",
@@ -57,16 +69,23 @@ INIT_SCRIPT: Final = (
     + str(BROWSER_DOM_CHARS)
     + r""";
   const apply = Reflect.apply, gopd = Object.getOwnPropertyDescriptor;
-  const define = Object.defineProperty, S = String;
+  const define = Object.defineProperty, S = String, setProto = Reflect.setPrototypeOf;
+  const makeObject = Object.create, stringify = JSON.stringify, json = JSON;
   const sSlice = String.prototype.slice, sLower = String.prototype.toLowerCase;
   const sSplit = String.prototype.split, aJoin = Array.prototype.join;
   const getter = (C, n) => { const d = gopd(C.prototype, n); return d && d.get ? d.get : null; };
   const meth = (C, n) => { const d = gopd(C.prototype, n); return d && d.value ? d.value : null; };
   const rd = (f, o) => { if (!f) return undefined; try { return apply(f, o, []);
       } catch (e) { return undefined; } };
+  // Records and lists have no prototype: assignment cannot reach a setter the page installed on
+  // Object.prototype or Array.prototype, and JSON.stringify finds no toJSON.
+  const rec = () => makeObject(null);
+  const list = () => { const a = []; setProto(a, null); return a; };
+  const push = (a, v) => { a[a.length] = v; };
   const tagName = getter(Element, 'tagName'), isConn = getter(Node, 'isConnected');
   const textOf = getter(Node, 'textContent'), editableOf = getter(HTMLElement, 'isContentEditable');
   const getAttr = meth(Element, 'getAttribute'), matches = meth(Element, 'matches');
+  const attrNames = meth(Element, 'getAttributeNames');
   const rectOf = meth(Element, 'getBoundingClientRect'), visOf = meth(Element, 'checkVisibility');
   const qsa = meth(Document, 'querySelectorAll'), byId = meth(Document, 'getElementById');
   const docUrl = getter(Document, 'URL'), rw = getter(DOMRect, 'width'), rh = getter(DOMRect,
@@ -101,8 +120,17 @@ INIT_SCRIPT: Final = (
       return typeof v === 'string' ? cut(v) : null; };
   const attrS = (el, n) => { const v = attr(el, n); return v === null ? '' : v; };
   const txt = (el) => cut(rd(textOf, el));
+  const lower = (s) => apply(sLower, S(s || ''), []);
+  const hasHandler = (el) => {
+    const names = attrNames ? rd(attrNames, el) : null;
+    const n = names ? names.length : 0;
+    for (let i = 0; i < n && i < 200; i++) {
+      if (apply(sSlice, lower(names[i]), [0, 2]) === 'on') return true;
+    }
+    return false;
+  };
   const isSubmit = (c) => {
-    const tag = apply(sLower, S(rd(tagName, c) || ''), []);
+    const tag = lower(rd(tagName, c));
     const k = kit(tag);
     const t = k && k.type ? rd(k.type, c) : '';
     return (tag === 'button' && t === 'submit') || (tag === 'input' && (t === 'submit' ||
@@ -116,19 +144,19 @@ INIT_SCRIPT: Final = (
     } catch (e) { return false; }
   };
   const describe = (el) => {
-    const tag = apply(sLower, S(rd(tagName, el) || ''), []);
+    const tag = lower(rd(tagName, el));
     const k = kit(tag);
     const f = k && k.form ? rd(k.form, el) : null;
     const type = k && k.type ? S(rd(k.type, el) || '') : '';
     const secret = type === 'password' || type === 'file' || type === 'hidden';
-    const parts = [];
-    const add = (s) => { if (typeof s === 'string' && s !== '') parts[parts.length] = cut(s); };
+    const parts = list();
+    const add = (s) => { if (typeof s === 'string' && s !== '') push(parts, cut(s)); };
     let by = '';
     const ids = attr(el, 'aria-labelledby');
     if (ids) {
-      const list = apply(sSplit, ids, [' ']);
-      for (let i = 0; i < list.length && i < 8; i++) {
-        const ref = list[i] === '' ? null : apply(byId, document, [list[i]]);
+      const names = apply(sSplit, ids, [' ']);
+      for (let i = 0; i < names.length && i < 8; i++) {
+        const ref = names[i] === '' ? null : apply(byId, document, [names[i]]);
         if (ref) by += txt(ref) + ' ';
       }
     }
@@ -160,15 +188,17 @@ INIT_SCRIPT: Final = (
       const n = els ? rd(colLen, els) : 0;
       for (let i = 0; i < n; i++) {
         if (isSubmit(els[i])) {
-          const d = kit(apply(sLower, S(rd(tagName, els[i]) || ''), []));
+          const d = kit(lower(rd(tagName, els[i])));
           dfaction = attr(els[i], 'formaction') === null ? '' : cut(rd(d.formAction, els[i]));
           dfmethod = attrS(els[i], 'formmethod');
           break;
         }
       }
     }
+    let ownAction = '';
+    if (k && k.formAction && attr(el, 'formaction') !== null) ownAction = cut(rd(k.formAction, el));
     let value = '', selected = -1;
-    const options = [];
+    const options = list();
     if (tag === 'select') {
       const os = rd(k.options, el);
       const n = os ? rd(optLen, os) : 0;
@@ -176,59 +206,63 @@ INIT_SCRIPT: Final = (
       for (let i = 0; i < n && i < """
     + str(_OPTION_LIMIT)
     + r"""; i++) {
-        options[options.length] = [cut(rd(oValue, os[i])), cut(rd(oText, os[i])), rd(oOff,
-            os[i]) === true];
+        const o = list();
+        push(o, cut(rd(oValue, os[i]))); push(o, cut(rd(oText, os[i])));
+        push(o, rd(oOff, os[i]) === true);
+        push(options, o);
       }
       if (selected >= 0 && selected < options.length) value = options[selected][1];
     } else if (editable) value = txt(el);
     else if (k && k.value && !secret) value = cut(rd(k.value, el));
     const off = (k && apply(matches, el, [':disabled'])) || attr(el, 'aria-disabled') === 'true';
-    return {
-      tag, role: attrS(el, 'role'), type, name: attrS(el, 'name'), id: attrS(el, 'id'),
-      autocomplete: attrS(el, 'autocomplete'), label: cut(apply(aJoin, parts, [' | '])),
-      shown: cut(name), text, placeholder: attrS(el, 'placeholder'), href, target: attrS(el,
-          'target'),
-      fmethod, faction, frole, inform: !!f, aexp: attr(el, 'aria-expanded'),
-      ahas: attr(el, 'aria-haspopup'), apress: attr(el, 'aria-pressed'), ce: attr(el,
-          'contenteditable'),
-      disabled: !!off, page_url: cut(rd(docUrl, document)), dfaction, dfmethod,
-      visible: visible(el), connected: rd(isConn, el) === true, editable, value,
-      checked: !!(k && k.checked && rd(k.checked, el) === true),
-      readonly: attr(el, 'readonly') !== null, required: attr(el, 'required') !== null,
-      options, selected: typeof selected === 'number' ? selected : -1,
-    };
+    const r = rec();
+    r.tag = tag; r.role = attrS(el, 'role'); r.type = type; r.name = attrS(el, 'name');
+    r.id = attrS(el, 'id'); r.autocomplete = attrS(el, 'autocomplete');
+    r.label = cut(apply(aJoin, parts, [' | '])); r.shown = cut(name); r.text = text;
+    r.placeholder = attrS(el, 'placeholder'); r.href = href; r.target = attrS(el, 'target');
+    r.fmethod = fmethod; r.faction = faction; r.frole = frole; r.inform = !!f;
+    r.aexp = attr(el, 'aria-expanded'); r.ahas = attr(el, 'aria-haspopup');
+    r.apress = attr(el, 'aria-pressed'); r.ce = attr(el, 'contenteditable');
+    r.disabled = !!off; r.page_url = cut(rd(docUrl, document)); r.dfaction = dfaction;
+    r.dfmethod = dfmethod; r.ownaction = ownAction; r.ownmethod = attrS(el, 'formmethod');
+    r.owntarget = attrS(el, 'formtarget'); r.inline = hasHandler(el);
+    r.visible = visible(el); r.connected = rd(isConn, el) === true; r.editable = editable;
+    r.value = value; r.checked = !!(k && k.checked && rd(k.checked, el) === true);
+    r.readonly = attr(el, 'readonly') !== null; r.required = attr(el, 'required') !== null;
+    r.options = options; r.selected = typeof selected === 'number' ? selected : -1;
+    return r;
   };
   const SEL = 'a[href],area[href],button,input,select,textarea,summary,[contenteditable],[onclick],'
     + '[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=radio],'
     + '[role=switch],[role=option],[role=textbox],[role=searchbox],[role=combobox]';
+  const toJson = (v) => apply(stringify, json, [v]);
   const collect = (limit) => {
     const all = apply(qsa, document, [SEL]);
     const n = rd(listLen, all) || 0;
-    const infos = [], nodes = [];
+    const infos = list(), nodes = list();
     for (let i = 0; i < n && i < 3000 && infos.length < limit; i++) {
       const el = all[i];
-      if (attr(el, 'type') !== null && apply(sLower, attr(el, 'type'), []) === 'hidden') continue;
+      if (attr(el, 'type') !== null && lower(attr(el, 'type')) === 'hidden') continue;
       if (attr(el, 'contenteditable') === 'false') continue;
       const d = describe(el);
       if (!d.visible) continue;
-      infos[infos.length] = d;
-      nodes[nodes.length] = el;
+      push(infos, d);
+      push(nodes, el);
     }
-    return { infos, nodes };
-  };
-  const entry = (nodes, limit) => {
-    if (!nodes) return collect(limit);
-    const out = [];
-    for (let i = 0; i < nodes.length; i++) out[out.length] = describe(nodes[i]);
+    const out = rec();
+    out.json = toJson(infos); out.nodes = nodes;
     return out;
   };
+  // entry(null, limit) lists the page; entry(node) describes one node. Both return JSON text.
+  const entry = (node, limit) => (node ? toJson(describe(node)) : collect(limit));
   if (!Object.prototype.hasOwnProperty.call(window, NAME)) {
     define(window, NAME, { value: entry, writable: false, configurable: false, enumerable: false });
   }
 })();
 """
 )
-CALL: Final = "([nodes, limit]) => window.__deskpilot_dom__(nodes, limit)"
+CALL_PAGE: Final = "(limit) => window.__deskpilot_dom__(null, limit)"
+CALL_NODE: Final = "(node) => window.__deskpilot_dom__(node, 0)"
 READY: Final = "() => typeof window.__deskpilot_dom__ === 'function'"
 _SCROLL: Final = """([mode]) => {
   const el = document.scrollingElement || document.documentElement;
@@ -273,7 +307,7 @@ class Target:
 
 @dataclass(frozen=True)
 class Operation:
-    kind: str  # click, type, select, fill, scroll, download
+    kind: str  # click, type, select, fill, scroll, download, check (verify only)
     snapshot: int = 0
     targets: tuple[Target, ...] = ()
     submit: Target | None = None  # fill_form: the submit control
@@ -337,6 +371,10 @@ def info_from_raw(raw: Mapping[str, Any]) -> ElementInfo:
         page_url=_str(raw, "page_url"),
         default_button_formaction=_str(raw, "dfaction"),
         default_button_formmethod=_str(raw, "dfmethod"),
+        formaction=_str(raw, "ownaction"),
+        formmethod=_str(raw, "ownmethod"),
+        formtarget=_str(raw, "owntarget"),
+        inline_handler=raw.get("inline") is True,
     )
 
 
@@ -495,6 +533,53 @@ def _action_error(exc: Exception) -> ToolError:
     return ToolError("transient", "the browser action failed; call browser.elements again", False)
 
 
+_SLICE_MS: Final = 200
+
+
+class _Progress:
+    """The transfer state of the first download of a page, from CDP `Page.downloadProgress`."""
+
+    def __init__(self) -> None:
+        self.guid = ""
+        self.received = 0
+        self.state = "inProgress"
+
+    def begin(self, event: Mapping[str, Any]) -> None:
+        if not self.guid:
+            self.guid = str(event.get("guid", ""))
+
+    def update(self, event: Mapping[str, Any]) -> None:
+        if str(event.get("guid", "")) != self.guid:
+            return
+        received = event.get("receivedBytes")
+        self.received = received if isinstance(received, int) else self.received
+        self.state = str(event.get("state", self.state))
+
+
+def _row(text: Any) -> dict[str, Any]:
+    row = json.loads(text) if isinstance(text, str) else None
+    if not isinstance(row, dict):
+        raise page_changed()
+    return row
+
+
+def _rows(text: Any) -> list[dict[str, Any]]:
+    rows = json.loads(text) if isinstance(text, str) else None
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        raise page_changed()
+    return rows
+
+
+def _unchanged(expected: ElementInfo, row: Mapping[str, Any], may_enable: bool) -> bool:
+    """Same node facts as the policy saw. A submit control may have become enabled meanwhile."""
+    if not (row.get("connected") is True and row.get("visible") is True):
+        return False
+    now = info_from_raw(row)
+    if now == expected:
+        return True
+    return may_enable and expected.disabled and replace(now, disabled=True) == expected
+
+
 class LiveDriver:
     """Interactive actions on Playwright pages. Every method runs on the owner thread."""
 
@@ -510,14 +595,14 @@ class LiveDriver:
         self._live: _Live | None = None
         self._numbers = itertools.count(1)
 
-    def _release(self) -> None:
+    def release(self) -> None:
         live, self._live = self._live, None
         for handle in live.handles if live else ():
             with contextlib.suppress(Exception):
                 handle.dispose()
 
     def elements(self, page: Any, limit: int) -> Snapshot:
-        self._release()
+        self.release()
         number = next(self._numbers)
         url = page.url
         if not url.lower().startswith(("http://", "https://")):
@@ -529,9 +614,9 @@ class LiveDriver:
                 "browser.navigate",
                 retryable=False,
             )
-        root = page.evaluate_handle(CALL, [None, limit + 1])
+        root = page.evaluate_handle(CALL_PAGE, limit + 1)
         try:
-            raws = root.get_property("infos").json_value()
+            raws = _rows(root.get_property("json").json_value())
             nodes = root.get_property("nodes").get_properties()
             handles = tuple(nodes[str(i)].as_element() for i in range(min(len(raws), limit)))
         finally:
@@ -546,13 +631,17 @@ class LiveDriver:
                 return self._scroll(page, op.direction)
             live = self._require(page, op)
             targets = (*op.targets, *((op.submit,) if op.submit else ()))
-            rows = self._reread(page, live, targets)
             handles = [live.handle(t.ref) for t in targets]
+            rows = self._reread(targets, handles)
+            if op.kind == "check":
+                return Effect()
             if op.kind == "download":
+                self._arm(op, targets, handles)
                 return self._download(page, handles[0], op)
             if op.kind == "click":
+                self._arm(op, targets, handles)
                 return self._press(page, check, lambda: self._click(handles[0]))
-            return self._fill(page, check, op, handles, rows)
+            return self._fill(page, check, op, targets, handles, rows)
         except ToolError:
             raise
         except Exception as exc:
@@ -566,18 +655,54 @@ class LiveDriver:
             raise page_changed()
         return live
 
-    def _reread(self, page: Any, live: _Live, targets: Sequence[Target]) -> list[dict[str, Any]]:
-        handles = [live.handle(t.ref) for t in targets]
+    @staticmethod
+    def _describe(handles: Sequence[Any]) -> list[dict[str, Any]]:
+        """Read each node on its own: no array of nodes passes through page-visible code."""
+        return [_row(handle.evaluate(CALL_NODE)) for handle in handles]
+
+    def _reread(self, targets: Sequence[Target], handles: Sequence[Any]) -> list[dict[str, Any]]:
         try:
-            rows = page.evaluate(CALL, [handles, 0])
+            rows = self._describe(handles)
         except Exception:
             raise page_changed() from None
         for target, row in zip(targets, rows, strict=True):
-            if not (row.get("connected") and row.get("visible")):
+            if not _unchanged(target.expected, row, False):
                 raise page_changed()
-            if info_from_raw(row) != target.expected:
-                raise page_changed()
-        return list(rows)
+        return rows
+
+    def _arm(self, op: Operation, targets: Sequence[Target], handles: Sequence[Any]) -> None:
+        """Move the pointer onto the control (its hover handlers run now), then check it again."""
+        handles[-1].hover(timeout=BROWSER_CLICK_TIMEOUT_S * 1000)
+        self._recheck(op, targets, handles, {})
+
+    def _recheck(
+        self,
+        op: Operation,
+        targets: Sequence[Target],
+        handles: Sequence[Any],
+        picked: Mapping[int, int],
+    ) -> None:
+        """Right before the final click or Enter: same nodes, same form facts, same values.
+
+        The only allowed difference is the submit control going from disabled to enabled.
+        """
+        filled = op.kind in ("fill", "type")
+        rows = self._describe(handles)
+        for i, (target, handle, row) in enumerate(zip(targets, handles, rows, strict=True)):
+            is_submit = op.submit is not None and target is op.submit
+            ok = _unchanged(target.expected, row, is_submit)
+            if ok and filled and not is_submit:
+                ok = self._value_ok(handle, row, target, picked.get(i))
+            if not ok:
+                raise ToolError("transient", CHANGED_FILLED, False) if filled else page_changed()
+
+    @staticmethod
+    def _value_ok(handle: Any, row: Mapping[str, Any], target: Target, picked: int | None) -> bool:
+        if row.get("tag") == "select":
+            return picked is None or row.get("selected") == picked
+        editable = row.get("editable") is True
+        read = handle.inner_text() if editable else handle.input_value()
+        return _same_text(target.value, read, editable)
 
     @staticmethod
     def _click(handle: Any) -> None:
@@ -608,25 +733,31 @@ class LiveDriver:
         page: Any,
         check: UrlCheck,
         op: Operation,
-        handles: list[Any],
-        rows: list[dict[str, Any]],
+        targets: Sequence[Target],
+        handles: Sequence[Any],
+        rows: Sequence[dict[str, Any]],
     ) -> Effect:
-        for target, handle, row in zip(op.targets, handles, rows, strict=False):
+        picked: dict[int, int] = {}
+        for i, (target, handle, row) in enumerate(zip(op.targets, handles, rows, strict=False)):
             if row.get("tag") == "select":
-                self._choose(page, handle, row, target)
+                picked[i] = self._choose(handle, row, target)
             else:
                 self._type(handle, row, target)
         count = len(op.targets)
         detail = f"{count} field{'s' if count != 1 else ''} set; values read back"
+        if op.submit is None and not op.press_enter:
+            return Effect(dialogs=self.guard.drain(), detail=detail)
+        # An input handler may have swapped form.action or relabelled the button while we typed.
+        self._recheck(op, targets, handles, picked)
         if op.submit is not None:
+            handles[-1].hover(timeout=BROWSER_CLICK_TIMEOUT_S * 1000)
+            self._recheck(op, targets, handles, picked)
             return self._press(page, check, lambda: self._click(handles[-1]))
-        if op.press_enter:
-            return self._press(
-                page,
-                check,
-                lambda: handles[0].press("Enter", timeout=BROWSER_CLICK_TIMEOUT_S * 1000),
-            )
-        return Effect(dialogs=self.guard.drain(), detail=detail)
+        return self._press(
+            page,
+            check,
+            lambda: handles[0].press("Enter", timeout=BROWSER_CLICK_TIMEOUT_S * 1000),
+        )
 
     @staticmethod
     def _type(handle: Any, row: Mapping[str, Any], target: Target) -> None:
@@ -636,15 +767,15 @@ class LiveDriver:
         if not _same_text(target.value, raw, editable):
             raise ToolError("transient", "the typed text could not be verified in the field", False)
 
-    @staticmethod
-    def _choose(page: Any, handle: Any, row: Mapping[str, Any], target: Target) -> None:
+    def _choose(self, handle: Any, row: Mapping[str, Any], target: Target) -> int:
         options = [o for o in row.get("options") or () if isinstance(o, list) and len(o) > 2]
         index = pick_option(options, target.value)
         if index is None:
             raise ToolError("invalid_args", "no such option in the list", retryable=False)
         handle.select_option(index=index, timeout=BROWSER_CLICK_TIMEOUT_S * 1000)
-        if page.evaluate(CALL, [[handle], 0])[0].get("selected") != index:
+        if self._describe([handle])[0].get("selected") != index:
             raise ToolError("transient", "the option could not be verified", retryable=False)
+        return index
 
     def _scroll(self, page: Any, direction: str) -> Effect:
         y, height, total = page.evaluate(_SCROLL, [direction])
@@ -652,27 +783,58 @@ class LiveDriver:
         return Effect(detail=f"scrolled {direction}; now at the {spot} of the page")
 
     def _download(self, page: Any, handle: Any, op: Operation) -> Effect:
+        """Click, then watch the transfer in short slices; cancel past the size or time limit."""
         assert op.save is not None
-        start, began = page.url, time.monotonic()
-        with self.guard.expect_download() as slot:
-            self._click(handle)
-            while not slot and time.monotonic() - began < BROWSER_DOWNLOAD_TIMEOUT_S:
-                page.wait_for_timeout(200)
-                if time.monotonic() - began > BROWSER_SETTLE_S and page.url != start:
-                    break
-        if not slot:
-            raise ToolError("not_found", "the element did not start a download", retryable=False)
-        download = slot[0]
+        deadline = time.monotonic() + BROWSER_DOWNLOAD_TIMEOUT_S
+        start = page.url
+        progress = _Progress()
+        cdp = page.context.new_cdp_session(page)
         try:
-            stored = op.save(Path(download.path()), str(download.suggested_filename))
-        except ToolError:
-            raise
-        except Exception:
-            raise ToolError("transient", "the download failed", retryable=False) from None
+            cdp.on("Page.downloadWillBegin", progress.begin)
+            cdp.on("Page.downloadProgress", progress.update)
+            cdp.send("Page.enable")
+            with self.guard.expect_download() as slot:
+                self._click(handle)
+                began = time.monotonic()
+                while not slot and time.monotonic() < deadline:
+                    page.wait_for_timeout(_SLICE_MS)
+                    if time.monotonic() - began > BROWSER_SETTLE_S and page.url != start:
+                        break
+                if not slot:
+                    raise ToolError(
+                        "not_found", "the element did not start a download", retryable=False
+                    )
+                download = slot[0]
+            try:
+                self._watch(page, download, progress, deadline)
+                stored = op.save(Path(download.path()), str(download.suggested_filename))
+            except ToolError:
+                raise
+            except Exception:
+                raise ToolError("transient", "the download failed", retryable=False) from None
+            finally:
+                with contextlib.suppress(Exception):
+                    download.delete()
         finally:
             with contextlib.suppress(Exception):
-                download.delete()
+                cdp.detach()
         return Effect(stored=stored, dialogs=self.guard.drain())
+
+    @staticmethod
+    def _watch(page: Any, download: Any, progress: _Progress, deadline: float) -> None:
+        while progress.state != "completed":
+            reason = ""
+            if progress.state == "canceled":
+                reason = "the download was cancelled"
+            elif progress.received > MAX_DOWNLOAD_BYTES:
+                reason = "the download is larger than the allowed size"
+            elif time.monotonic() >= deadline:
+                reason = "the download took too long"
+            if reason:
+                with contextlib.suppress(Exception):
+                    download.cancel()
+                raise ToolError("transient", reason, retryable=False)
+            page.wait_for_timeout(_SLICE_MS)
 
 
 # ---- mock pages ----------------------------------------------------------------------------
@@ -864,6 +1026,10 @@ class MockDocument:
             "page_url": self.url,
             "dfaction": "",
             "dfmethod": "",
+            "ownaction": "",
+            "ownmethod": a.get("formmethod", "") if tag in ("button", "input") else "",
+            "owntarget": a.get("formtarget", "") if tag in ("button", "input") else "",
+            "inline": any(key.lower().startswith("on") for key in a),
             "visible": not n.hidden,
             "connected": True,
             "editable": editable,
@@ -883,6 +1049,8 @@ class MockDocument:
                 formaction = button.attrs.get("formaction")
                 row["dfaction"] = "" if formaction is None else urljoin(self.url, formaction)
                 row["dfmethod"] = button.attrs.get("formmethod", "")
+        if tag in ("button", "input") and "formaction" in a:
+            row["ownaction"] = urljoin(self.url, a["formaction"].strip() or self.url)
         row["value"] = self.value_of(n, row)
         return row
 
@@ -964,6 +1132,8 @@ class MockActions:
             if info_from_raw(doc.describe(node)) != target.expected:
                 raise page_changed()
             nodes.append(node)
+        if op.kind == "check":
+            return Effect()
         dialogs, self.pending_dialogs = tuple(self.pending_dialogs), []
         if op.kind == "download":
             return self._download(doc, nodes[0], op)

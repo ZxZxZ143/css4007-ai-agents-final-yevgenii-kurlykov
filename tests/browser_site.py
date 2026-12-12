@@ -6,6 +6,7 @@ bind 127.0.0.1 on different ports, so they count as different sites. Each reques
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -43,6 +44,20 @@ def _handler(site: Site) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(body)
 
+        def _stream(self, slow: bool) -> None:
+            """An endless attachment: fast 100 KB chunks, or a few bytes at a time."""
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", 'attachment; filename="stream.bin"')
+            self.end_headers()
+            try:
+                for _ in range(2000):
+                    self.wfile.write(b"x" * (10 if slow else 100_000))
+                    self.wfile.flush()
+                    time.sleep(0.1 if slow else 0.02)
+            except OSError:
+                return  # the browser cancelled the transfer
+
         def _serve(self, method: str) -> None:
             length = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(length).decode("utf-8", "replace") if length else ""
@@ -52,6 +67,9 @@ def _handler(site: Site) -> type[BaseHTTPRequestHandler]:
                 data, name = FILES[path]
                 disposition = {"Content-Disposition": f'attachment; filename="{name}"'}
                 self._send(HTTPStatus.OK, data, "application/octet-stream", disposition)
+                return
+            if path in ("/files/big.bin", "/files/slow.bin"):
+                self._stream(slow=path.endswith("slow.bin"))
                 return
             target = PAGES / (path.lstrip("/") or "search.html")
             if path.endswith(".html") and target.parent == PAGES and target.is_file():

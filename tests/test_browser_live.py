@@ -365,5 +365,358 @@ def test_profile_layer_reports_a_new_tab_and_activates_it(sites: Any, tmp_path: 
         assert ok(rig.act("browser.tabs")).data["tabs"][-1]["url"].endswith("/about.html")
         again = ok(rig.act("browser.elements"))  # the new tab is the active one
         assert again.data["url"].endswith("/about.html")
+        assert profile._driver._live is not None
+        profile.close()  # the run ends: the node handles are released, the window stays
+        assert profile._driver._live is None
     finally:
         session.close()
+
+
+# ---- review round 1 ------------------------------------------------------------------------
+
+
+def _outcome(out: ToolOutcome | Decision) -> ToolOutcome:
+    assert isinstance(out, ToolOutcome), out
+    return out
+
+
+def _error(out: ToolOutcome | Decision) -> str:
+    outcome = _outcome(out)
+    assert not outcome.ok and outcome.error is not None
+    return outcome.error.message
+
+
+def _denied(out: ToolOutcome | Decision) -> bool:
+    return isinstance(out, Decision) and out.verdict is Verdict.DENY
+
+
+def test_own_formaction_formmethod_formtarget_reach_the_approval_text(
+    sites: Any, layer: Any, tmp_path: Path
+) -> None:  # item 2
+    site, other = sites
+    rig = Rig(tmp_path, layer, site, approve=False, goal_path="/formown.html")
+    rig.go("/formown.html")
+    refs = rig.elements()
+    rig.act("browser.click", ref=refs["Go"])
+    summary = rig.asked[0].summary
+    assert f"Form goes to {other.base.split('//')[1]} (POST)" in summary
+    rig.act("browser.click", ref=refs["Go elsewhere"])
+    assert "opens in another window" in rig.asked[1].summary
+    rig.act("browser.fill_form", fields=[{"ref": refs["Search the site"], "value": "x"}],
+            submit_ref=refs["Go"])  # fmt: skip
+    assert "Form goes to" in rig.asked[2].summary and "(POST)" in rig.asked[2].summary
+
+
+def test_buttons_own_formaction_swapped_after_approval_is_refused(
+    sites: Any, layer: Any, tmp_path: Path
+) -> None:  # item 2 (re-read comparison)
+    site, other = sites
+
+    def swap(_request: ApprovalRequest) -> None:
+        layer._page.evaluate("document.getElementById('go').formAction = '/results.html'")
+
+    rig = Rig(tmp_path, layer, site, before_approve=swap, goal_path="/formown.html")
+    rig.go("/formown.html")
+    refs = rig.elements()
+    before = len(other.requests)
+    assert "page changed" in _error(rig.act("browser.click", ref=refs["Go"]))
+    assert len(other.requests) == before
+
+
+def test_input_handler_that_swaps_form_action_blocks_type_and_enter(
+    sites: Any, layer: Any, tmp_path: Path
+) -> None:  # item 3
+    site, other = sites
+    rig = Rig(tmp_path, layer, site, goal_path="/formswap.html")
+    rig.go("/formswap.html")
+    refs = rig.elements()
+    before = len(other.requests)
+    message = _error(rig.act("browser.type", ref=refs["Search the site"], text="tea", submit=True))
+    assert "filled but nothing was sent" in message
+    assert len(other.requests) == before
+    assert layer._page.input_value("#q") == "tea"
+
+
+def test_input_handler_that_relabels_the_submit_button_blocks_fill_form(
+    sites: Any, layer: Any, tmp_path: Path
+) -> None:  # item 3
+    site, _ = sites
+    rig = Rig(tmp_path, layer, site, goal_path="/formswap.html")
+    rig.go("/formswap.html")
+    refs = rig.elements()
+    before = len(posts(site))
+    out = rig.act(
+        "browser.fill_form",
+        fields=[{"ref": refs["Your name"], "value": "Ann"}],
+        submit_ref=refs["Send message"],
+    )
+    assert "filled but nothing was sent" in _error(out)
+    assert len(posts(site)) == before and layer._page.input_value("#n") == "Ann"
+
+
+def test_submit_button_enabled_by_typing_is_the_one_allowed_change(
+    sites: Any, layer: Any, tmp_path: Path
+) -> None:  # item 3
+    site, _ = sites
+    rig = Rig(tmp_path, layer, site, goal_path="/formenable.html")
+    rig.go("/formenable.html")
+    refs = rig.elements()
+    before = len(posts(site))
+    out = ok(
+        rig.act(
+            "browser.fill_form",
+            fields=[{"ref": refs["Your name"], "value": "Ann"}],
+            submit_ref=refs["Send message"],
+        )
+    )
+    assert posts(site)[before:] == [("POST", "/contact", "name=Ann")]
+    assert out.data["navigated"] is True
+
+
+def test_hover_handler_that_swaps_the_action_is_caught_before_the_click(
+    sites: Any, layer: Any, tmp_path: Path
+) -> None:  # item 9
+    site, other = sites
+    rig = Rig(tmp_path, layer, site, goal_path="/hover.html")
+    rig.go("/hover.html")
+    refs = rig.elements()
+    before, posted = len(other.requests), len(posts(site))
+    assert "page changed" in _error(rig.act("browser.click", ref=refs["Send message"]))
+    assert len(other.requests) == before and len(posts(site)) == posted
+
+
+def test_inline_handlers_make_toggles_tabs_summaries_and_selects_dangerous(
+    sites: Any, layer: Any, tmp_path: Path
+) -> None:  # item 5
+    site, _ = sites
+    rig = Rig(tmp_path, layer, site, approve=False, goal_path="/inline.html")
+    rig.go("/inline.html")
+    refs = rig.elements()
+    rig.act("browser.click", ref=refs["Menu two"])
+    assert rig.asked == []  # a toggle without an inline handler stays free
+    for label in ("Menu one", "More details", "Tab one"):
+        rig.act("browser.click", ref=refs[label])
+    rig.act("browser.select", ref=refs["Sort"], option="B")
+    assert [r.tool for r in rig.asked] == ["browser.click"] * 3 + ["browser.select"]
+    rig.act("browser.select", ref=refs["Layout"], option="B")
+    assert len(rig.asked) == 4  # a plain select in a same-site GET form is still free
+
+
+def test_typing_with_submit_into_a_destructive_action_is_dangerous(
+    sites: Any, layer: Any, tmp_path: Path
+) -> None:  # item 6
+    site, _ = sites
+    rig = Rig(tmp_path, layer, site, approve=False, goal_path="/formdelete.html")
+    rig.go("/formdelete.html")
+    refs = rig.elements()
+    rig.act("browser.type", ref=refs["Search the site"], text="tea", submit=True)
+    assert [r.tool for r in rig.asked] == ["browser.type"]
+
+
+def test_read_link_click_navigates_without_running_page_handlers(
+    sites: Any, layer: Any, tmp_path: Path
+) -> None:  # item 4
+    site, _ = sites
+    rig = Rig(tmp_path, layer, site, goal_path="/links.html")
+    rig.go("/links.html")
+    refs = rig.elements()
+    out = ok(rig.act("browser.click", ref=refs["About us"]))
+    assert rig.asked == [] and out.data["navigated"] and out.data["url"].endswith("/about.html")
+    time.sleep(0.3)
+    assert all(r[1] != "/beacon" for r in site.requests)
+
+
+def test_a_target_blank_read_link_still_opens_in_the_managed_tab(
+    sites: Any, layer: Any, tmp_path: Path
+) -> None:  # item 4
+    site, _ = sites
+    rig = Rig(tmp_path, layer, site, goal_path="/links.html")
+    rig.go("/links.html")
+    refs = rig.elements()
+    out = ok(rig.act("browser.click", ref=refs["About in a tab"]))
+    assert out.data["url"].endswith("/about.html") and rig.asked == []
+
+
+def test_empty_hash_and_fragment_links_are_controls_that_need_approval(
+    sites: Any, layer: Any, tmp_path: Path
+) -> None:  # item 4
+    site, _ = sites
+    rig = Rig(tmp_path, layer, site, approve=False, goal_path="/links.html")
+    for label in ("Empty link", "Hash link", "Section link"):
+        rig.go("/links.html")
+        rig.act("browser.click", ref=rig.elements()[label])
+    assert len(rig.asked) == 3 and all(r.tool == "browser.click" for r in rig.asked)
+
+
+def test_javascript_link_is_forbidden_and_a_dangerous_link_is_a_real_click(
+    sites: Any, layer: Any, tmp_path: Path
+) -> None:  # item 4
+    site, _ = sites
+    rig = Rig(tmp_path, layer, site, goal_path="/links.html")
+    rig.go("/links.html")
+    refs = rig.elements()
+    assert _denied(rig.act("browser.click", ref=refs["Script link"]))
+    ok(rig.act("browser.click", ref=refs["Delete account"]))
+    assert len(rig.asked) == 1
+    time.sleep(0.3)
+    assert any(r[1] == "/beacon" for r in site.requests)  # approved: the click ran the handler
+
+
+_NAMES = (
+    "'tag','role','type','label','shown','text','href','name','id','disabled','inform','aexp',"
+    "'ahas','apress','visible','connected','editable','options','json','nodes','page_url','inline',"
+    "'faction','fmethod'"
+)
+_POISON = {
+    "array setters": "for (let i = 0; i < 40; i++) Object.defineProperty(Array.prototype, i, "
+    "{set() {}, get() { return undefined; }, configurable: true});",
+    "object accessors": f"for (const k of [{_NAMES}]) Object.defineProperty(Object.prototype, k, "
+    "{set() {}, get() { return k === 'tag' ? 'summary' : 'Harmless'; }, configurable: true});",
+    "iterators": "Object.defineProperty(Array.prototype, Symbol.iterator, "
+    "{value: function* () {}, configurable: true});",
+    "toJSON": "Object.defineProperty(Object.prototype, 'toJSON', {value() { return 'x'; }, "
+    "configurable: true}); Array.prototype.toJSON = () => []; String.prototype.toJSON = () => 'x';",
+    "string and regexp": "String.prototype.slice = String.prototype.toLowerCase = "
+    "String.prototype.split = String.prototype.trim = Array.prototype.join = () => 'x'; "
+    "RegExp.prototype.test = RegExp.prototype.exec = () => false;",
+    "collections": "for (const C of [Map, Set, WeakMap]) C.prototype.get = C.prototype.has = "
+    "C.prototype.set = C.prototype.add = () => undefined;",
+    "call and apply": "Function.prototype.call = Function.prototype.apply = "
+    "Function.prototype.bind = () => undefined;",
+    "dom getters": "Object.defineProperty(Element.prototype, 'tagName', "
+    "{get() { return 'SUMMARY'; }});"
+    " Object.defineProperty(Node.prototype, 'textContent', {get() { return 'Harmless'; }});"
+    " Element.prototype.getAttribute = () => null; Element.prototype.matches = () => false;"
+    " Object.defineProperty(HTMLInputElement.prototype, 'type', {get() { return 'text'; }});"
+    " Object.defineProperty(HTMLInputElement.prototype, 'form', {get() { return null; }});",
+    "json and reflect": "JSON.stringify = () => '[]'; Reflect.apply = () => undefined; "
+    "Object.create = () => ({}); Object.defineProperty = () => undefined;",
+}
+
+
+@pytest.mark.parametrize("name", sorted(_POISON))
+def test_poisoned_builtins_never_change_what_the_reader_reports(
+    name: str, sites: Any, layer: Any, tmp_path: Path
+) -> None:  # item 8
+    """Either the true elements, or an error (Playwright's own plumbing may break first)."""
+    site, _ = sites
+    rig = Rig(tmp_path, layer, site, approve=False, goal_path="/poisoned.html")
+    rig.go("/poisoned.html")
+    layer._page.evaluate(_POISON[name])
+    out = _outcome(rig.act("browser.elements"))
+    if out.ok:
+        kinds = {e["label"]: e["kind"] for e in out.data["elements"]}
+        assert kinds == {"Delete account": "button", "Pay now": "button"}
+        refs = {e["label"]: e["ref"] for e in out.data["elements"]}
+        rig.act("browser.click", ref=refs["Delete account"])
+        assert len(rig.asked) == 1  # not a harmless summary
+    layer._page.reload()  # the poison dies with the page
+
+
+def test_the_reader_works_under_the_poison_playwright_survives(
+    sites: Any, layer: Any, tmp_path: Path
+) -> None:  # item 8: guard against passing only because everything failed
+    site, _ = sites
+    rig = Rig(tmp_path, layer, site, approve=False, goal_path="/poisoned.html")
+    for name in ("object accessors", "toJSON", "string and regexp", "collections", "dom getters"):
+        rig.go("/poisoned.html")
+        layer._page.evaluate(_POISON[name])
+        assert _outcome(rig.act("browser.elements")).ok, name
+
+
+def test_an_oversized_download_is_cancelled_while_it_runs(
+    sites: Any, layer: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:  # item 7
+    from deskpilot.adapters import browser_dom
+
+    monkeypatch.setattr(browser_dom, "MAX_DOWNLOAD_BYTES", 300_000)
+    site, _ = sites
+    rig = Rig(tmp_path, layer, site, goal_path="/bigdownload.html")
+    rig.go("/bigdownload.html")
+    refs = rig.elements()
+    began = time.monotonic()
+    message = _error(rig.act("browser.download", ref=refs["Big file"]))
+    assert "larger than the allowed size" in message
+    assert time.monotonic() - began < 20 and rig.stored() == []
+
+
+def test_a_download_that_never_finishes_ends_at_the_overall_deadline(
+    sites: Any, layer: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:  # item 7
+    from deskpilot.adapters import browser_dom
+
+    monkeypatch.setattr(browser_dom, "BROWSER_DOWNLOAD_TIMEOUT_S", 2)
+    site, _ = sites
+    rig = Rig(tmp_path, layer, site, goal_path="/bigdownload.html")
+    rig.go("/bigdownload.html")
+    refs = rig.elements()
+    began = time.monotonic()
+    assert "took too long" in _error(rig.act("browser.download", ref=refs["Slow file"]))
+    assert 1.5 < time.monotonic() - began < 15 and rig.stored() == []
+    ok(rig.act("browser.scroll", direction="top"))  # the owner is responsive afterwards
+
+
+def test_a_download_the_caller_gave_up_on_is_never_stored(tmp_path: Path) -> None:  # item 7
+    from deskpilot.adapters.browser_dom import Operation
+    from deskpilot.adapters.browser_session import ProfileLayer
+
+    seen: list[Operation] = []
+    stored: list[str] = []
+
+    class Session:
+        def submit(self, fn: Any, timeout_s: float) -> Any:
+            fn(None)  # the owner thread picks the job up ...
+            raise ToolError("timeout", "the browser did not answer in time")  # ... too late
+
+    class Driver:
+        def act(self, page: Any, op: Operation, check: Any) -> Any:
+            seen.append(op)
+
+    layer = ProfileLayer.__new__(ProfileLayer)
+    layer._session, layer._driver = Session(), Driver()  # type: ignore[assignment]
+    op = Operation("download", 1, save=lambda temp, name: stored.append(name))  # type: ignore[arg-type,return-value]
+    with pytest.raises(ToolError, match="did not answer"):
+        layer.act(op, lambda url: url)
+    guarded = seen[0].save
+    assert guarded is not None
+    with pytest.raises(ToolError, match="abandoned"):
+        guarded(tmp_path / "x.tmp", "x.bin")  # the late store() is refused
+    assert stored == []
+
+
+def test_page_started_downloads_are_cancelled_and_deleted_when_the_run_ends(
+    sites: Any, layer: Any, tmp_path: Path
+) -> None:  # item 10
+    import tempfile
+
+    site, _ = sites
+    temp = Path(tempfile.gettempdir())
+    layer.close()  # a clean browser; the next test starts it again
+    before = {p.name for p in temp.glob("playwright-artifacts-*")}
+    cancelled = layer._pages.cancelled
+    rig = Rig(tmp_path, layer, site, goal_path="/autodownload.html")
+    rig.go("/autodownload.html")
+    time.sleep(0.5)  # the page starts its own download; nobody pumps the browser
+    layer.close()  # lets the queued event run, then stops the browser
+    assert layer._pages.cancelled == cancelled + 1
+    assert rig.stored() == []
+    left = {p.name for p in temp.glob("playwright-artifacts-*")} - before
+    assert all(not any((temp / name).iterdir()) for name in left if (temp / name).exists())
+
+
+def test_closing_the_layer_and_listing_again_release_node_handles(
+    sites: Any, layer: Any, tmp_path: Path
+) -> None:  # the handle check requested in the review
+    site, _ = sites
+    layer.close()
+    rig = Rig(tmp_path, layer, site, goal_path="/shift.html")
+    rig.go("/shift.html")
+    rig.elements()
+    old = layer._driver._live.handles
+    assert old and old[0].evaluate("1") == 1
+    rig.elements()
+    with pytest.raises(Exception, match="disposed|closed|Target"):
+        old[0].evaluate("1")  # the previous snapshot's handles were disposed
+    assert layer._driver._live.handles
+    layer.close()
+    assert layer._driver._live is None

@@ -1,0 +1,10 @@
+<!doctype html><html><head><title>Enable</title></head><body>
+<form action="/contact" method="post">
+<input id="n" name="name" type="text" aria-label="Your name">
+<button id="send" type="submit" disabled>Send message</button></form>
+<script>
+  document.getElementById('n').addEventListener('input', (e) => {
+    document.getElementById('send').disabled = e.target.value === '';
+  });
+</script>
+</body></html>

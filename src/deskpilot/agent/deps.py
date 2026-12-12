@@ -28,6 +28,7 @@ from deskpilot.adapters.browser import BrowserLayer, KeepOpenPolicy
 from deskpilot.adapters.browser_actions import goal_urls
 from deskpilot.adapters.browser_policy import WebTaint
 from deskpilot.adapters.search import SearchProvider
+from deskpilot.adapters.system import bind_url_taint
 from deskpilot.cache import RecipeCache
 from deskpilot.command.parser import PowerShellParser
 from deskpilot.model import ModelClient, ModelConfig
@@ -103,14 +104,15 @@ def build_deps(
 ) -> RunDeps:
     """Build everything one run needs. `extra_tools` lets tests or later adapters add tools."""
     registry = ToolRegistry()
+    taint = WebTaint()
+    taint.note_trusted_urls(goal_urls(goal))
     register_system_tools(registry)
+    bind_url_taint(registry, taint)
     register_file_tools(registry)
     register_sysinfo_tools(registry)
     register_device_tools(registry)
     register_window_tools(registry)
     web = web or WebHooks()
-    taint = WebTaint()
-    taint.note_trusted_urls(goal_urls(goal))
     browser_args: dict[str, Any] = {
         "mock_layer": web.browser_layer,
         "keep": web.keep,

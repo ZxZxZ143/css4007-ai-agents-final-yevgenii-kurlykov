@@ -2,9 +2,12 @@
 
 Page content is attacker-influenced, so nothing here trusts it. The risk of an action comes from
 `browser_policy` (default approval) and is computed from the element snapshot the model saw; the
-approval text is built from the same snapshot by code. Immediately before acting, the layer
-re-reads the very same DOM nodes and refuses to act if anything the policy looked at has changed
-(`browser_dom.LiveDriver`). Refs are unique per snapshot ("s3e12") and die with any navigation.
+approval text is built from the same snapshot by code. Before acting, the layer re-reads the very
+same DOM nodes and refuses to act if anything the policy looked at has changed; for a form it reads
+again after filling and after hovering, right before the click or Enter, and a mismatch sends
+nothing (`browser_dom.LiveDriver`). A READ link is followed as a navigation to the checked href,
+not clicked, so the page's click handlers do not run. Refs are unique per snapshot ("s3e12") and
+die with any navigation.
 
 `note_outcome` is the egress hook: after each observed tool outcome it tells the run's `WebTaint`
 which pages, links and private data the model has seen, before the next action is built.
@@ -30,6 +33,7 @@ from deskpilot.adapters.browser import (
 )
 from deskpilot.adapters.browser_dom import (
     CHANGED,
+    CHANGED_FILLED,
     STALE,
     Effect,
     Element,
@@ -46,6 +50,7 @@ from deskpilot.adapters.browser_policy import (
     classify_link,
     classify_select,
     classify_type,
+    is_same_document,
 )
 from deskpilot.adapters.downloads import download_dir, store
 from deskpilot.adapters.registry import ToolRegistry
@@ -177,9 +182,14 @@ class InteractiveTools:
         return _worst([classify_link(t, info.href, info.page_url, self._b.taint) for t in texts])
 
     def _click_verdict(self, el: Element) -> Verdict:
-        if el.kind == "link" and el.info.href:
+        if el.kind == "link" and not self._same_document(el):
             return self._link_verdict(el)
         return classify_click(el.info)
+
+    @staticmethod
+    def _same_document(el: Element) -> bool:
+        """An empty, "#" or same-page href is a control, not a link (approval by default)."""
+        return not el.info.href or is_same_document(el.info.href, el.info.page_url)
 
     def _text_element(self, ref: str) -> Element:
         el = self._lookup(ref)
@@ -242,14 +252,21 @@ class InteractiveTools:
 
     @staticmethod
     def _where(el: Element) -> str:
-        """Where the action sends the user, when that is another site than the page."""
-        page = host_of(el.info.page_url)
+        """Where the action sends the user, when that is another site or window than the page."""
+        info = el.info
+        page = host_of(info.page_url)
         parts = []
-        if el.info.href and host_of(el.info.href) != page:
-            parts.append(f"Link goes to {host_of(el.info.href)}.")
-        if el.info.in_form and el.info.form_action and host_of(el.info.form_action) != page:
-            method = (el.info.form_method or "get").upper()
-            parts.append(f"Form goes to {host_of(el.info.form_action)} ({method}).")
+        if info.href and host_of(info.href) != page:
+            parts.append(f"Link goes to {host_of(info.href)}.")
+        if info.in_form or info.formaction:
+            actions = (info.formaction, info.default_button_formaction, info.form_action)
+            hosts = list(dict.fromkeys(host_of(a) for a in actions if a))
+            method = info.formmethod or info.default_button_formmethod or info.form_method or "get"
+            for host in hosts:
+                if host != page:
+                    parts.append(f"Form goes to {host} ({method.upper()}).")
+        if info.formtarget.strip().lower() not in ("", "_self"):
+            parts.append("The result opens in another window or frame.")
         return " ".join(parts)
 
     @staticmethod
@@ -368,7 +385,7 @@ class InteractiveTools:
         try:
             effect: Effect = layer.act(op, self._b.url_check(ctx))
         except ToolError as exc:
-            if exc.message in (CHANGED, STALE):
+            if exc.message in (CHANGED, CHANGED_FILLED, STALE):
                 self._b.snapshot = None
             if exc.retryable:  # the action may already have run: never repeat it blindly
                 raise ToolError(exc.kind, exc.message, retryable=False) from None
@@ -398,9 +415,35 @@ class InteractiveTools:
     def click(self, args: RefArgs, ctx: ToolContext) -> ActionResult:
         el = self._lookup(args.ref)
         snap = self._snapshot()
-        op = Operation("click", snap.number, (Target(el.ref, el.info),))
-        effect = self._perform(ctx, op, el.href if el.kind == "link" else "")
+        target = (Target(el.ref, el.info),)
+        if self._plain_link(el):
+            return self._visit(ctx, el, snap, target)
+        effect = self._perform(ctx, Operation("click", snap.number, target))
         return self._result(effect, snap.url)
+
+    def _plain_link(self, el: Element) -> bool:
+        return (
+            el.kind == "link"
+            and not self._same_document(el)
+            and self._click_verdict(el).risk is RiskClass.READ
+        )
+
+    def _visit(
+        self, ctx: ToolContext, el: Element, snap: Snapshot, target: tuple[Target, ...]
+    ) -> ActionResult:
+        """A READ link is a navigation to the verified href, never a click: no page handler runs."""
+        self._perform(ctx, Operation("check", snap.number, target))
+        layer, check = self._interactive(ctx), self._b.url_check(ctx)
+        self._b.count_navigation()
+        blank = el.info.target.strip().lower() == "_blank"
+        try:
+            page = layer.new_tab(el.href, check)[1] if blank else layer.goto(el.href, check)
+        except ToolError as exc:
+            if not (blank and exc.kind == "unsupported"):
+                raise
+            blank, page = False, layer.goto(el.href, check)  # no tabs in this layer: same tab
+        self._b.arrived(el.href, page)
+        return self._result(Effect(page, blank, True), snap.url)
 
     def type(self, args: TypeArgs, ctx: ToolContext) -> ActionResult:
         el = self._text_element(args.ref)

@@ -509,6 +509,12 @@ class PlaywrightLayer:
         self._start()
         self._check = check
         self._guard.check = check
+        self._flush()
+
+    def _flush(self) -> None:
+        """No idle pump here: let queued page events (a page-started download) run now."""
+        with contextlib.suppress(Exception):
+            self._page.wait_for_timeout(50)
 
     def goto(self, url: str, check: UrlCheck) -> Page:
         self._begin(check)
@@ -570,6 +576,10 @@ class PlaywrightLayer:
         raise ToolError("unsupported", _NO_TABS)
 
     def close(self) -> None:
+        """Release node handles, cancel and delete page-started downloads, stop the browser."""
+        if self._page is not None:
+            self._driver.release()
+            self._flush()
         for closer in (self._context, self._browser):
             if closer is not None:
                 with contextlib.suppress(Exception):  # best-effort teardown
@@ -776,7 +786,7 @@ class BrowserTools:
             raise ToolError("invalid_args", "the URL is too long to show in the approval")
         return text
 
-    def _count_navigation(self) -> None:
+    def count_navigation(self) -> None:
         if self._navigations >= BROWSER_MAX_NAVIGATIONS:
             raise ToolError("permission", "navigation limit for this run reached")
         self._navigations += 1
@@ -796,7 +806,7 @@ class BrowserTools:
         return page
 
     def navigate(self, args: NavigateArgs, ctx: ToolContext) -> NavigateResult:
-        self._count_navigation()
+        self.count_navigation()
         page = self._layer(ctx).goto(args.url, self._check(ctx))
         self.arrived(args.url, page)
         return self._summary(page)
@@ -819,14 +829,14 @@ class BrowserTools:
             raise ToolError("invalid_args", "call browser.links first")
         if args.index >= min(len(self._links), BROWSER_MAX_LINKS):
             raise ToolError("invalid_args", "link index out of range")
-        self._count_navigation()
+        self.count_navigation()
         href = self._links[args.index].href
         page = self._layer(ctx).goto(href, self._check(ctx))
         self.arrived(href, page)
         return self._summary(page)
 
     def back(self, _args: NoArgs, ctx: ToolContext) -> NavigateResult:
-        self._count_navigation()
+        self.count_navigation()
         page = self._layer(ctx).back(self._check(ctx))
         self.snapshot = None
         return self._summary(page)
@@ -856,7 +866,7 @@ class BrowserTools:
         )
 
     def new_tab(self, args: NavigateArgs, ctx: ToolContext) -> NewTabResult:
-        self._count_navigation()
+        self.count_navigation()
         layer = self._layer(ctx)
         index, page = layer.new_tab(args.url, self._check(ctx))
         self.arrived(args.url, page)
