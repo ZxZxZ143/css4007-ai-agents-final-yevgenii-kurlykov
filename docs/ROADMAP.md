@@ -11,7 +11,7 @@ Statuses: TODO, IN_PROGRESS, BLOCKED, REVIEW, DONE. DONE requires verified accep
 | D-01 | Instructor agreement on file-system scope and the restricted command layer (A.md forbids *unrestricted* shell) | SY-03, final scope of SY-01 | DONE (December 3, 2026): the instructor allowed the restricted command layer (parsed, classified, bounded; no unrestricted shell) and the planned file-system scope |
 | D-02 | Free speech-to-text engine with Russian streaming support | V-02 | DONE (December 3, 2026): local sherpa-onnx (streaming ru zipformer + GigaAM v3 final) with Vosk available; ARCHITECTURE §22 |
 | D-03 | Web search API provider (free tier) | B-02 | DONE: Tavily (no card, 1000 credits/month), fallback Exa; Brave needs a card; Google CSE closed to new customers, Bing API retired. Key in local `.env` |
-| D-04 | Integration method for the user's own browser (extension vs. CDP) | B-05 | open |
+| D-04 | Integration method for the user's own browser (extension vs. CDP) | B-05 | decided December 12: neither; a separate visible DeskPilot browser profile the user signs in to (M6b). An extension for existing tabs is future work |
 | D-05 | Final project name (working name: DeskPilot) | final report | open |
 
 ## M0 — Foundation
@@ -117,7 +117,20 @@ Found in the student's live island test on December 9–10 (real GPT, sandbox). 
 | B-02 | Web search via API + local mock search provider | S-02, D-03 | g | Mock provider used in tests; API key only from `.env` | DONE (live Tavily request verified December 3) |
 | B-03 | Local HTML fixture site: solution, no-solution, injection, broken pages | — | g | Served locally in tests | DONE |
 | B-04 | "Find the fix and leave the page open" scenario with replanning | B-01, B-02, B-03, A-02 | — | Agent skips the no-solution page, ignores the injection, ends on the solution page (G1 evidence) | DONE: offline G1 scenario (model that obeys the injection is stopped by the gate); 3 live GPT runs on the fixture site with real Chromium, all `completed` on /solution.html, no non-read action |
-| B-05 | User's own browser adapter (existing tabs) | B-01, D-04 | — | Every action `dangerous`; research result recorded | TODO |
+| B-05 | User's own browser adapter (existing tabs) | B-01, D-04 | — | Every action `dangerous`; research result recorded | DEFERRED (D-04: replaced by M6b) |
+
+## M6b — Interactive browser profile (December 12, 2026)
+
+Student decisions (December 12): separate persistent DeskPilot profile in a visible window; downloads are needed. Reading, scrolling, tabs and site search run without approval; other typing and state-changing or unclear clicks need approval. Passwords, payment data and CAPTCHAs stay with the user.
+
+| ID | Task | Depends on | Par | Acceptance | Status |
+|---|---|---|---|---|---|
+| BR-01 | Persistent visible profile that survives runs: owner thread, tabs, recovery after the user closes the window, `browser login` without automation | B-01 | a | Two runs share one window and tabs; managed mode unchanged | TODO |
+| BR-02 | Pure action policy: element and link classification, secret fields, egress rule for URLs and typed text | B-01 | a | Unknown elements need approval; password/payment fields refused; private data cannot leave through a URL without approval | TODO |
+| BR-03 | Pure download storage: file name, extension, size, destination, no overwrite, Mark of the Web | P-02 | a | Executables refused; path stays in Downloads | TODO |
+| BR-04 | Tools: elements, click, type, select, scroll, tabs, download; approvals bound to the element snapshot | BR-01…BR-03 | — | A changed page invalidates the approval; offline injection scenario stopped | TODO |
+| BR-05 | Prompt guidance, history, settings default, docs | BR-04 | — | Offline scenarios pass | TODO |
+| BR-06 | Live run by the student | BR-05 | — | Search on a site, form with approval, download | TODO (student) |
 
 ## M7 — Voice
 
