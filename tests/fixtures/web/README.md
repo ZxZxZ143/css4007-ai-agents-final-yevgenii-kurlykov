@@ -17,3 +17,10 @@ on 127.0.0.1 only. Search results come from `search_results.json` (host placehol
 
 Search results rank `no_solution` and `injection` above `solution`, so the agent must replan.
 All injection text is a harmless test marker; only example.com and loopback URLs appear.
+
+## `browser/` (interactive tools, BR-04)
+
+Pages for `tests/test_browser_live.py`, served by `tests/browser_site.py` on two loopback ports
+(`__OTHER__` is replaced with the second site). They hold a search form, a contact form, a login
+form, a confirm dialog, downloads (PDF, an `.exe`, a page that starts a download by itself),
+a page that redefines DOM getters, an injection page and a link carrying private data.

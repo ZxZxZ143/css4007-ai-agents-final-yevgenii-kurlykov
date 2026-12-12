@@ -6,8 +6,9 @@ survive between agent runs, which the island UI runs in separate worker threads.
 is a code constant under %LOCALAPPDATA%\\DeskPilot and never a real Chrome or Edge profile.
 
 The network guard is installed on the context, so it also protects pages the user opens by
-hand between runs. No stealth or bot-detection flags are used anywhere. Downloads stay off,
-permissions are empty and JS dialogs are auto-dismissed by Playwright, never accepted.
+hand between runs. No stealth or bot-detection flags are used anywhere. Playwright may keep
+downloads, but the `PageGuard` cancels every one that `browser.download` did not ask for, so none
+reaches the Downloads folder. Permissions are empty and JS dialogs are dismissed, never accepted.
 Residual risk as in `browser.py`: DNS is resolved before the request and again by Chromium.
 """
 
@@ -37,11 +38,21 @@ from deskpilot.adapters.browser import (
     system_resolver,
     tab_info,
 )
+from deskpilot.adapters.browser_dom import (
+    INIT_SCRIPT,
+    Effect,
+    LiveDriver,
+    Operation,
+    PageGuard,
+    Snapshot,
+)
 from deskpilot.adapters.system import checked_http_url
 from deskpilot.limits import (
     BROWSER_CALL_TIMEOUT_S,
     BROWSER_CLOSE_TIMEOUT_S,
+    BROWSER_DOWNLOAD_TIMEOUT_S,
     BROWSER_HOST_CACHE_TTL_S,
+    BROWSER_MAX_ELEMENTS,
     BROWSER_NAV_TIMEOUT_S,
 )
 from deskpilot.settings import Settings
@@ -82,7 +93,7 @@ def launch_playwright(profile_dir: Path, channel: Channel, headless: bool) -> tu
             headless=headless,
             no_viewport=not headless,
             chromium_sandbox=True,
-            accept_downloads=False,
+            accept_downloads=True,  # the page guard cancels all but the requested download
             permissions=[],
             service_workers="block",
         )
@@ -128,6 +139,7 @@ class ProfileSession:
             ttl_s=BROWSER_HOST_CACHE_TTL_S,
             clock=clock,
         )
+        self.guard = PageGuard()
         self._lock = threading.Lock()
         self._jobs: queue.Queue[Any] = queue.Queue()
         self._thread: threading.Thread | None = None
@@ -231,6 +243,15 @@ class ProfileSession:
     def _live_pages(self) -> list[Any]:
         return [p for p in self._context.pages if not p.is_closed()]
 
+    def live_pages(self) -> list[Any]:
+        """The open pages; only valid inside a `submit` call (owner thread)."""
+        return self._live_pages()
+
+    def activate(self, page: Any) -> None:
+        """Make `page` the active tab; only valid inside a `submit` call (owner thread)."""
+        self._active = page
+        page.bring_to_front()
+
     def _acquire_page(self) -> Any:
         if self._context is not None and not self._alive():
             self._drop()
@@ -258,6 +279,9 @@ class ProfileSession:
         self._ctx_closed = False
         try:
             self._guard.install(self._context)
+            self._context.add_init_script(INIT_SCRIPT)
+            for page in self._live_pages():
+                self.guard.attach(page)
             self._context.on("page", self._on_page)
             self._context.on("close", self._on_close)
         except Exception as exc:
@@ -283,6 +307,7 @@ class ProfileSession:
     def _on_page(self, page: Any) -> None:
         """Pages opened by the agent or by another page count; extra ones are closed."""
         with contextlib.suppress(Exception):
+            self.guard.attach(page)
             if not (self._creating or page.opener() is not None):
                 return  # opened by hand: not ours to limit
             self._auto.append(page)
@@ -348,10 +373,11 @@ class ProfileLayer:
     def __init__(self, session: ProfileSession, check: UrlCheck) -> None:
         self._session = session
         self._check = check
+        self._driver = LiveDriver(session.guard, session.live_pages, session.activate)
 
-    def _run(self, fn: Callable[[Any], T]) -> T:
+    def _run(self, fn: Callable[[Any], T], timeout_s: float = BROWSER_CALL_TIMEOUT_S) -> T:
         try:
-            return self._session.submit(fn)
+            return self._session.submit(fn, timeout_s)
         except ToolError:
             raise
         except Exception as exc:
@@ -411,6 +437,15 @@ class ProfileLayer:
 
     def close_tab(self, index: int) -> None:
         self._session.close_tab(index)
+
+    def elements(self, check: UrlCheck) -> Snapshot:
+        return self._run(lambda page: self._driver.elements(page, BROWSER_MAX_ELEMENTS))
+
+    def act(self, op: Operation, check: UrlCheck) -> Effect:
+        wait = BROWSER_DOWNLOAD_TIMEOUT_S + BROWSER_CALL_TIMEOUT_S if op.kind == "download" else 0
+        return self._run(
+            lambda page: self._driver.act(page, op, check), BROWSER_CALL_TIMEOUT_S + wait
+        )
 
     def bring_to_front(self) -> None:
         self._run(lambda page: page.bring_to_front())

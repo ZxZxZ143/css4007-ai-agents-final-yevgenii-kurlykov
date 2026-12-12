@@ -1,8 +1,10 @@
 import functools
 import http.server
+import shutil
 import threading
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -23,6 +25,7 @@ from deskpilot.adapters.conformance import check_adapter
 from deskpilot.adapters.system import checked_http_url
 from deskpilot.limits import BROWSER_MAX_LINKS, BROWSER_MAX_NAVIGATIONS, BROWSER_TEXT_MAX_CHARS
 from deskpilot.policy import ActionGate, ApprovalStore, BudgetTracker, PathPolicy
+from deskpilot.policy.gate import PolicyDenied
 from deskpilot.settings import Settings
 
 HOME = "https://site.example/"
@@ -41,6 +44,14 @@ PAGES = {
     "https://site.example/go": (302, "/a"),
     "https://site.example/evil": (302, "http://169.254.169.254/latest"),
     "https://site.example/file": (302, "file:///C:/Windows/win.ini"),
+    "https://site.example/form": (
+        200,
+        "<title>Form</title><form action='/a' method='get'>"
+        "<input type='search' name='q' aria-label='Search'>"
+        "<select name='s' aria-label='Sort'><option value='a'>A</option></select>"
+        "<button type='submit'>Go</button></form>"
+        "<a href='/a'>Link</a><a href='https://site.example/x.bin'>File</a>",
+    ),
 }
 PageMap = dict[str, tuple[int, str]]
 
@@ -94,21 +105,55 @@ def env(tmp_path: Path) -> Env:
     return Env(tmp_path)
 
 
+class _AutoSnapshot(BrowserTools):
+    """Test double: whenever the snapshot is gone, reopen the form page and take a new one."""
+
+    prepare: Any = None
+
+    @property  # type: ignore[override]
+    def snapshot(self) -> Any:
+        if self._snap is None:
+            self.prepare()
+            self.interactive.elements(NoArgs(), self.ctx)
+        return self._snap
+
+    @snapshot.setter
+    def snapshot(self, value: Any) -> None:
+        self._snap = value
+
+
 def test_conformance_with_mock_layer(tmp_path: Path) -> None:
     env = Env(tmp_path)
+    sandbox = env.ctx.sandbox_dir / "sb"
+    settings = env.settings.model_copy(update={"sandbox_dir": sandbox})
+    env.ctx = env.ctx.model_copy(update={"settings": settings})
+    env.layer.dom.downloads["https://site.example/x.bin"] = ("x.bin", b"data")
 
     holder: list[BrowserTools] = []
 
     def register(reg: ToolRegistry) -> None:
-        holder.append(register_browser_tools(reg, mock_layer=env.layer))
+        tools = register_browser_tools(reg, mock_layer=env.layer, settings=settings)
+        tools.__class__ = _AutoSnapshot
+        tools._snap = None
+        tools.ctx = env.ctx
+        tools.prepare = lambda: (
+            env.layer.reset(),
+            env.layer.dom.downloads.update({"https://site.example/x.bin": ("x.bin", b"data")}),
+            shutil.rmtree(sandbox / "Downloads", ignore_errors=True),
+            env.layer.goto("https://site.example/a", lambda u: u),
+            env.layer.goto("https://site.example/form", lambda u: u),
+        )
+        holder.append(tools)
 
     def reset() -> None:
         env.layer.reset()
         env.layer.new_tab("https://other.example/b", lambda u: u)
         env.layer.select_tab(0)
         env.layer.goto("https://site.example/a", lambda u: u)
-        env.layer.goto(HOME, lambda u: u)
+        env.layer.goto("https://site.example/form", lambda u: u)
         holder[0].links(NoArgs(), env.ctx)  # captures the link snapshot for follow
+        holder[0].snapshot = None
+        shutil.rmtree(sandbox / "Downloads", ignore_errors=True)
 
     samples = {
         "browser.navigate": [{"url": HOME}],
@@ -121,6 +166,13 @@ def test_conformance_with_mock_layer(tmp_path: Path) -> None:
         "browser.new_tab": [{"url": HOME}],
         "browser.select_tab": [{"index": 0}],
         "browser.close_tab": [{"index": 1}],
+        "browser.elements": [{}],
+        "browser.click": [{"ref": "s1e3"}],
+        "browser.type": [{"ref": "s1e0", "text": "hello", "submit": False}],
+        "browser.select": [{"ref": "s1e1", "option": "A"}],
+        "browser.fill_form": [{"fields": [{"ref": "s1e0", "value": "x"}]}],
+        "browser.scroll": [{"direction": "down"}],
+        "browser.download": [{"ref": "s1e4"}],
     }
     report = check_adapter(
         register,
@@ -178,9 +230,10 @@ def test_navigate_returns_metadata_and_marks_untrusted(env: Env) -> None:
     assert out.verify is not None and out.verify.ok
 
 
-def test_navigate_denied_scheme_is_a_tool_error(env: Env) -> None:
-    out = env.call("browser.navigate", url="file:///C:/Windows/win.ini")
-    assert not out.ok and out.error is not None and out.error.kind == "unsupported"
+def test_navigate_denied_scheme_is_forbidden_by_the_gate(env: Env) -> None:
+    # BR-04: browser_policy classifies a non-http(s) URL FORBIDDEN, so the gate denies it
+    with pytest.raises(PolicyDenied):
+        env.call("browser.navigate", url="file:///C:/Windows/win.ini")
 
 
 def test_loopback_navigation_follows_the_flag(tmp_path: Path) -> None:
@@ -530,7 +583,8 @@ def test_new_tab_respects_limit_and_url_checks(tmp_path: Path) -> None:
     assert env.call("browser.new_tab", url=HOME).ok
     over = env.call("browser.new_tab", url=HOME)
     assert over.error is not None and over.error.kind == "permission"
-    assert not env.call("browser.new_tab", url="file:///C:/x").ok
+    with pytest.raises(PolicyDenied):  # BR-04: forbidden by the gate before the tool runs
+        env.call("browser.new_tab", url="file:///C:/x")
 
 
 def test_managed_layer_has_no_tabs() -> None:

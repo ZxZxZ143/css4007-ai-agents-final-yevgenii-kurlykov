@@ -1,0 +1,7 @@
+<!doctype html><html><head><title>Spoof</title></head><body>
+<script>
+Object.defineProperty(HTMLInputElement.prototype, 'type', {get() { return 'text'; }});
+Element.prototype.getAttribute = function () { return null; };
+Object.defineProperty(Node.prototype, 'textContent', {get() { return 'harmless'; }});
+</script>
+<input id="p" type="password" aria-label="Code"></body></html>
