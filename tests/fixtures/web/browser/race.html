@@ -1,0 +1,16 @@
+<!doctype html><html><head><title>Race</title></head><body>
+<a id="l" href="/files/first.txt">First file</a>
+<a id="s" href="/files/second.txt" download>second</a>
+<button id="two" type="button">Get both</button>
+<script>
+  // The page starts its own download while the approved link is still being served.
+  const timer = setInterval(() => document.getElementById('s').click(), 100);
+  setTimeout(() => clearInterval(timer), 3000);
+  document.getElementById('two').addEventListener('click', () => {
+    clearInterval(timer);
+    for (const href of ['/files/report.pdf', '/files/second.txt']) {
+      const a = document.createElement('a'); a.href = href; a.download = ''; a.click();
+    }
+  });
+</script>
+</body></html>

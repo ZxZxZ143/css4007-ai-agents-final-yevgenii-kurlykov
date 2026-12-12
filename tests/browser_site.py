@@ -17,6 +17,21 @@ from threading import Thread
 from urllib.parse import urlsplit
 
 PAGES = Path(__file__).resolve().parent / "fixtures" / "web" / "browser"
+PDF = b"%PDF-1.4 inline report\n"
+INLINE = {  # served without Content-Disposition: installed browsers show these in a viewer
+    "/files/inline.pdf": ("application/pdf", PDF, {}),
+    "/files/named.pdf": (
+        "application/pdf", PDF, {"Content-Disposition": 'inline; filename="named-by-server.pdf"'}
+    ),
+    "/files/missing.pdf": ("text/html", b"<p>not here</p>", {}),
+    "/files/page.pdf": ("text/html", b"<html><body>a web page</body></html>", {}),
+    "/files/first.txt": ("text/plain", b"first", {}),
+    "/files/second.txt": ("text/plain", b"second", {}),
+}  # fmt: skip
+REDIRECTS = {
+    "/files/redirect.pdf": "/files/inline.pdf",
+    "/files/redirect-denied.pdf": "http://192.168.0.1/secret.pdf",
+}
 FILES = {
     "/files/report.pdf": (b"%PDF-1.4 test report\n", "report.pdf"),
     "/files/setup.exe": (b"MZ\x90\x00 not really a program", "setup.exe"),
@@ -67,6 +82,19 @@ def _handler(site: Site) -> type[BaseHTTPRequestHandler]:
                 data, name = FILES[path]
                 disposition = {"Content-Disposition": f'attachment; filename="{name}"'}
                 self._send(HTTPStatus.OK, data, "application/octet-stream", disposition)
+                return
+            if path in REDIRECTS:
+                self.send_response(HTTPStatus.FOUND)
+                self.send_header("Location", REDIRECTS[path])
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if path in INLINE:
+                ctype, data, extra = INLINE[path]
+                if path == "/files/first.txt":
+                    time.sleep(0.8)  # the page's own download starts first
+                status = HTTPStatus.NOT_FOUND if path == "/files/missing.pdf" else HTTPStatus.OK
+                self._send(status, data, ctype, extra)
                 return
             if path in ("/files/big.bin", "/files/slow.bin"):
                 self._stream(slow=path.endswith("slow.bin"))
