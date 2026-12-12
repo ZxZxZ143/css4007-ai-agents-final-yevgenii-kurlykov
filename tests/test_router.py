@@ -23,6 +23,7 @@ def make_settings(tmp_path: Path, **overrides: object) -> Settings:
     data: dict[str, object] = {
         "allowed_roots": tuple(tmp_path / n for n in ROOT_NAMES),
         "sandbox_dir": tmp_path / "sandbox",
+        "browser": "managed",
     }
     return Settings(**{**data, **overrides})
 

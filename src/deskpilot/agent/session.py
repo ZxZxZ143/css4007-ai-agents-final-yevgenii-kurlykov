@@ -24,6 +24,7 @@ import time
 from collections.abc import Callable, Iterable
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from deskpilot.redaction import redact
 
@@ -81,6 +82,7 @@ _BACKREF = re.compile(
     r"(?<!\w)(?:его|ее|её|их|него|нем|нём|ней|это|этот|эту|там|туда"
     r"|допиш\w*|дополн\w*|продолж\w*|исправ\w*|перепиш\w*|переведи"
     r"|добавь(?:\s+(?:туда|в\s+него|ещё|еще))?"
+    r"|эт(?:ой|ом|их|а)|нажм\w*|заполн\w*|скач\w*|страниц\w*|вкладк\w*|кнопк\w*|ссылк\w*"
     r"|append|continue|add\s+to\s+it"
     r"|it|them|that|there|this)(?!\w)",
     re.IGNORECASE,
@@ -96,10 +98,27 @@ _FILE_TOOLS = frozenset({"files.create_file", "files.write"})
 _APP_TOOLS = frozenset({"app.open", "app.type_text"})
 
 
-def _target(steps: Iterable[Any]) -> dict[str, str]:
+_PAGE_TOOLS = frozenset(
+    {"browser.navigate", "browser.new_tab", "browser.follow", "browser.back", "browser.tabs"}
+)
+
+
+def _host(url: object) -> str:
+    try:
+        host = urlsplit(str(url)).hostname or ""
+    except ValueError:
+        return ""
+    return _text(host, 80)
+
+
+def _target(steps: Iterable[Any], *, browser_open: bool = False) -> dict[str, str]:
     """Latest successful file/app a run worked on, from allowlisted effect tools only."""
     target: dict[str, str] = {}
     for s in steps:
+        if browser_open and s.ok and s.tool.startswith("browser.") and s.tool != "browser.open_url":
+            target["browser"] = target.get("browser", "")
+            if s.tool in _PAGE_TOOLS and not s.tainted and isinstance(s.args, dict):
+                target["browser"] = _host(s.args.get("url")) or target["browser"]
         if not s.ok or s.tainted or not isinstance(s.args, dict):
             continue
         a = s.args
@@ -126,12 +145,24 @@ MAX_FILE_BYTES = 64 * 1024
 TAINTED_SUMMARY = "(summary omitted: run read untrusted content)"
 
 
+def _bare_url(url: str) -> str:
+    """Scheme, host and path only: a query string, fragment or credentials never get stored."""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+    except ValueError:
+        return ""
+    return f"{parts.scheme}://{host}{parts.path}" if host else ""
+
+
 def _action(tool: str, args: dict[str, Any], ok: bool, *, tainted: bool = False) -> dict[str, Any]:
     """One action; only allowlisted short scalar args, none at all for a tainted step."""
     kept: dict[str, Any] = {}
     for k, v in args.items():
         if tainted or k not in ARG_ALLOWLIST or not isinstance(v, str | int | float | bool):
             continue
+        if k == "url" and isinstance(v, str):
+            v = _bare_url(v)
         kept[str(k)] = _text(v, MAX_ARG_VALUE) if isinstance(v, str) else v
     return {"tool": _text(tool, 80), "args": redact(kept), "ok": bool(ok)}
 
@@ -156,7 +187,7 @@ def _clean_entry(raw: Any) -> dict[str, Any] | None:
             "target": {
                 k: _text(v, MAX_ARG_VALUE)
                 for k, v in raw.get("target", {}).items()
-                if k in ("file", "app") and isinstance(v, str)
+                if k in ("file", "app", "browser") and isinstance(v, str)
             },
         }
     except (KeyError, TypeError, IndexError, AttributeError):
@@ -193,7 +224,7 @@ class SessionStore:
         with contextlib.suppress(OSError):
             self.path.unlink(missing_ok=True)
 
-    def append(self, result: RunResult, goal: str) -> None:
+    def append(self, result: RunResult, goal: str, *, browser_open: bool = False) -> None:
         entry = {
             "ts": self._clock(),
             "goal": _text(goal, MAX_GOAL),
@@ -205,7 +236,7 @@ class SessionStore:
             "summary": TAINTED_SUMMARY
             if any(s.tainted or s.tool not in EFFECT_TOOLS for s in result.steps)
             else _text(result.summary, MAX_SUMMARY),
-            "target": _target(result.steps[:MAX_ACTIONS]),
+            "target": _target(result.steps[:MAX_ACTIONS], browser_open=browser_open),
         }
         entries = [*self.load(), entry][-MAX_ENTRIES:]
         self._write(entries)
@@ -243,6 +274,15 @@ class SessionStore:
                 if e["target"].get(kind):
                     lines.append(f"{label}: {e['target'][kind]}")
                     break
+        for e in reversed(entries):
+            if "browser" in e["target"]:
+                host = e["target"]["browser"]
+                lines.append(
+                    "The DeskPilot browser has a page open"
+                    + (f" ({host})" if host else "")
+                    + ": call browser.tabs or browser.elements before opening anything."
+                )
+                break
         room = MAX_HISTORY_CHARS - len(HISTORY_HEADER)
         kept: list[str] = []
         for line in reversed(lines):  # newest first, so the oldest are dropped when full

@@ -306,7 +306,7 @@ class AgentSession:
         self._emit(RunStarted(run_id=deps.run_id, goal=goal))
         result = run_goal(goal, deps)
         if self._web is None and not missing_key and result.stop_reason != PREFILTER_REFUSED:
-            self._history.append(result, goal)
+            self._history.append(result, goal, browser_open=self._settings.browser == "profile")
         if missing_key:
             self._error("no_key")
         return self._outcome(result, tuple(self._kept[kept_before:]))

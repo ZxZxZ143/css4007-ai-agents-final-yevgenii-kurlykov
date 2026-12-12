@@ -21,6 +21,7 @@ from deskpilot.settings import Settings
 TOOL_APP_OPEN: Final = "app.open"
 TOOL_FILES_OPEN: Final = "files.open"
 TOOL_URL_OPEN: Final = "browser.open_url"
+TOOL_NAVIGATE: Final = "browser.navigate"
 TOOL_APP_FOCUS: Final = "app.focus"
 TOOL_APP_CLOSE: Final = "app.close"
 
@@ -422,6 +423,14 @@ def route(goal: str, settings: Settings, run_id: str) -> RouteDecision:
     target = _resolve_app(obj, settings, app_action)
     if target is None and verb in _OPEN_VERBS:
         target = _resolve_folder(obj, settings) or _resolve_path(obj, quoted) or _resolve_url(obj)
+        if target is not None and target.tool == TOOL_URL_OPEN and settings.browser == "profile":
+            # the DeskPilot window: the agent can continue on the page
+            target = target.model_copy(
+                update={
+                    "tool": TOOL_NAVIGATE,
+                    "summary": target.summary.replace("Открыть ссылку", "Открыть в DeskPilot"),
+                }
+            )
     if target is None:
         return _intent_route(full_rest, settings, run_id)
 

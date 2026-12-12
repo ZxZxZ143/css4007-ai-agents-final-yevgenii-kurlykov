@@ -48,4 +48,4 @@ def test_refusal_capability_and_untrusted_rules(tmp_path: Path) -> None:
 
 
 def test_prompt_size_bounded(tmp_path: Path) -> None:
-    assert len(system_prompt("ru", _settings(tmp_path))) < 3600
+    assert len(system_prompt("ru", _settings(tmp_path))) <= 4400

@@ -246,7 +246,7 @@ def test_invalid_tier_and_cache_values(data: dict) -> None:
 
 def test_browser_defaults_and_profile_mode_are_accepted(tmp_path: Path) -> None:
     default = load_settings(None).settings
-    assert (default.browser, default.browser_channel) == ("managed", "chrome")
-    path = write(tmp_path, 'browser = "profile"\nbrowser_channel = "msedge"\n')
+    assert (default.browser, default.browser_channel) == ("profile", "chrome")
+    path = write(tmp_path, 'browser = "managed"\nbrowser_channel = "msedge"\n')
     loaded = load_settings(path).settings
-    assert (loaded.browser, loaded.browser_channel) == ("profile", "msedge")
+    assert (loaded.browser, loaded.browser_channel) == ("managed", "msedge")
