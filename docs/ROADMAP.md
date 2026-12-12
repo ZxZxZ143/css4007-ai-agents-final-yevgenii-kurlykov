@@ -128,7 +128,7 @@ Student decisions (December 12): separate persistent DeskPilot profile in a visi
 | BR-01 | Persistent visible profile that survives runs: owner thread, tabs, recovery after the user closes the window, `browser login` without automation | B-01 | a | Two runs share one window and tabs; managed mode unchanged | DONE (December 12, merged locally) |
 | BR-02 | Pure action policy: element and link classification, secret fields, egress rule for URLs and typed text | B-01 | a | Unknown elements need approval; password/payment fields refused; private data cannot leave through a URL without approval | DONE (December 12, merged locally) |
 | BR-03 | Pure download storage: file name, extension, size, destination, no overwrite, Mark of the Web | P-02 | a | Executables refused; path stays in Downloads | DONE (December 12, merged locally) |
-| BR-04 | Tools: elements, click, type, select, scroll, tabs, download; approvals bound to the element snapshot | BR-01…BR-03 | — | A changed page invalidates the approval; offline injection scenario stopped | DONE (December 12, merged locally; PDF links and the download slot follow in BR-04b) |
+| BR-04 | Tools: elements, click, type, select, scroll, tabs, download; approvals bound to the element snapshot | BR-01…BR-03 | — | A changed page invalidates the approval; offline injection scenario stopped | DONE (December 12, merged locally, with BR-04b: PDF links and the download slot) |
 | BR-05 | Prompt guidance, history, settings default, docs | BR-04 | — | Offline scenarios pass | DONE (December 12, merged locally) |
 | BR-06 | Live run by the student | BR-05 | — | Search on a site, form with approval, download | TODO (student) |
 

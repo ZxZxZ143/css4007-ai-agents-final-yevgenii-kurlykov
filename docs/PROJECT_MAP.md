@@ -14,11 +14,10 @@ Read after `AGENTS.md`. Updated December 12, 2026 (semester Week 15).
 - **Workflow:** orchestrator + Sonnet subagents in worktrees, logged in `docs/orchestration-log.md`; security/policy code always reviewed; briefs start with `git merge --ff-only main`. `uv` is not on PATH here: use `.venv\Scripts\python.exe` (all extras are installed).
 - **State:**
   - Pushed up to 5ac2605 (Week 14 report, PACE, M5c device control and live-test fixes). CI there: `python` red, live-PowerShell parser tests time out (`parse_timeout`) on the runner.
-  - Local only, not pushed: M6b BR-01..BR-05, the interactive browser profile (default `browser = "profile"`). Full suite on merged main: 4464 passed, 11 skipped.
-  - In progress: BR-04b (PDF links must download; only the approved download is stored).
+  - Local only, not pushed: M6b BR-01..BR-05 and BR-04b, the interactive browser profile (default `browser = "profile"`). Full suite on merged main: 4482 passed, 13 skipped.
 - **Blockers:** none for code; real-microphone accuracy and the visible browser window are not yet checked live.
 - **Next:**
-  1. Merge BR-04b, restart DeskPilot, student's live browser test (BR-06).
+  1. Student's live browser test (BR-06).
   2. Skip live-PowerShell tests on CI; push when asked; get CI green.
   3. Live run of SY-05 and `command.run`; C-03 evaluation; demo; PACE explanation; Week 15 report.
 - **Fixed dates:** Final deadline December 22, 2026 23:59 UTC+05.
