@@ -29,6 +29,7 @@ from typing import Any, Final, Literal, TypeVar
 
 from deskpilot.adapters.base import ToolError
 from deskpilot.adapters.browser import (
+    SNAPSHOT_MAX_ELEMENTS,
     NetworkGuard,
     Page,
     Resolver,
@@ -53,7 +54,6 @@ from deskpilot.limits import (
     BROWSER_CLOSE_TIMEOUT_S,
     BROWSER_DOWNLOAD_TIMEOUT_S,
     BROWSER_HOST_CACHE_TTL_S,
-    BROWSER_MAX_ELEMENTS,
     BROWSER_NAV_TIMEOUT_S,
 )
 from deskpilot.settings import Settings
@@ -448,10 +448,10 @@ class ProfileLayer:
         self._session.close_tab(index)
 
     def elements(self, check: UrlCheck) -> Snapshot:
-        return self._run(lambda page: self._driver.elements(page, BROWSER_MAX_ELEMENTS))
+        return self._run(lambda page: self._driver.elements(page, SNAPSHOT_MAX_ELEMENTS))
 
     def act(self, op: Operation, check: UrlCheck) -> Effect:
-        if op.kind != "download" or op.save is None:
+        if op.kind not in ("download", "download_url") or op.save is None:
             return self._run(lambda page: self._driver.act(page, op, check))
         gave_up = threading.Event()
         save = op.save

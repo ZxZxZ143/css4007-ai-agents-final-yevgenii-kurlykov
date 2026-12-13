@@ -5,6 +5,8 @@ Interface:
 - `render_observation(outcome, obs_id)`: the text for the model. Untrusted data (and the
   message of a failed tool, which may echo file names) is sanitized, bounded and wrapped in
   a block whose markers carry a random per-process token, so content cannot close it.
+- Element and link listings (browser.elements, browser.links) are shown as one compact line per
+  item; the trusted note about how much is shown comes before the untrusted block.
 - `render_denial(reason, detail)`: what the model is told when the gate or the user said no.
 - `observation_record(outcome, obs_id)`: provenance for the trace, never the raw content.
 """
@@ -19,6 +21,7 @@ import unicodedata
 from typing import Any, Final
 
 from deskpilot.adapters import ToolOutcome
+from deskpilot.adapters.browser_actions import compact_listing
 
 MAX_OBSERVATION_CHARS: Final = 3000
 _TOKEN: Final = secrets.token_hex(8)
@@ -70,11 +73,20 @@ def _wrap(tool: str, obs_id: str, body: str) -> str:
     return f"{_HEADER}\n{start}\n{body}\n{_END.format(token=_TOKEN)}"
 
 
+def _listing(outcome: ToolOutcome) -> tuple[str, str] | None:
+    """(trusted note, untrusted body) for a listing tool, else None."""
+    if outcome.ok and outcome.untrusted and isinstance(outcome.data, dict):
+        return compact_listing(outcome.tool, outcome.data)
+    return None
+
+
 def _body(outcome: ToolOutcome) -> tuple[str, bool]:
     """The sanitized, bounded text of the outcome and whether it was cut."""
     if not outcome.ok:
         message = outcome.error.message if outcome.error else "unknown error"
         return _safe_text(message)
+    if (listing := _listing(outcome)) is not None:
+        return _safe_text(listing[1])
     raw = json.dumps(outcome.data, ensure_ascii=False, default=str)
     if outcome.untrusted:
         return _safe_text(raw)
@@ -88,6 +100,9 @@ def render_observation(outcome: ToolOutcome, obs_id: str) -> str:
     if not outcome.ok:
         kind = outcome.error.kind if outcome.error else "internal"
         return f"{head} FAILED ({kind}){notes}\n{_wrap(outcome.tool, obs_id, body)}"
+    if (listing := _listing(outcome)) is not None:
+        note = _clean(listing[0]).replace("\n", " ")
+        return f"{head} OK{notes}\n{note}\n{_wrap(outcome.tool, obs_id, body)}"
     if outcome.untrusted:
         return f"{head} OK{notes}\n{_wrap(outcome.tool, obs_id, body)}"
     return f"{head} OK{notes}\n{body}"

@@ -94,6 +94,17 @@ def safe_name(suggested: str) -> str:
     return text or FALLBACK_NAME
 
 
+def pdf_name(suggested: str) -> str:
+    """A name for a response the server called application/pdf but gave no file name with an
+    extension. A name the type check would refuse is returned unchanged, so it is still refused:
+    a content type never rescues a name."""
+    name = safe_name(suggested)
+    extension = name.rpartition(".")[2].lower() if "." in name else ""
+    if extension in BLOCKED_EXTENSIONS:
+        return suggested
+    return name if extension == "pdf" else f"{name}.pdf"
+
+
 def _refuse_type(name: str) -> None:
     _, dot, extension = name.lower().rpartition(".")
     if dot and extension.strip() in BLOCKED_EXTENSIONS:

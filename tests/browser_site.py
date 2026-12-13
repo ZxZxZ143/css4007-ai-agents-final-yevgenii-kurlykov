@@ -23,6 +23,7 @@ INLINE = {  # served without Content-Disposition: installed browsers show these 
     "/files/named.pdf": (
         "application/pdf", PDF, {"Content-Disposition": 'inline; filename="named-by-server.pdf"'}
     ),
+    "/files/unnamed": ("application/pdf", PDF, {}),  # no extension, no Content-Disposition
     "/files/missing.pdf": ("text/html", b"<p>not here</p>", {}),
     "/files/page.pdf": ("text/html", b"<html><body>a web page</body></html>", {}),
     "/files/first.txt": ("text/plain", b"first", {}),

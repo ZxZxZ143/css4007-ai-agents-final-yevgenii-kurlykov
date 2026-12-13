@@ -250,3 +250,9 @@ def test_browser_defaults_and_profile_mode_are_accepted(tmp_path: Path) -> None:
     path = write(tmp_path, 'browser = "managed"\nbrowser_channel = "msedge"\n')
     loaded = load_settings(path).settings
     assert (loaded.browser, loaded.browser_channel) == ("managed", "msedge")
+
+
+def test_token_budget_default_is_200k_and_a_saved_value_is_kept(tmp_path: Path) -> None:
+    assert Settings().budgets.tokens == 200_000 and limits.HARD_MAX["tokens"] == 500_000
+    saved = load_settings(write(tmp_path, "[budgets]\ntokens = 100000\n"))
+    assert saved.settings.budgets.tokens == 100_000

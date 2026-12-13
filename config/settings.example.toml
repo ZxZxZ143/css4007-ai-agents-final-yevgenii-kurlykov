@@ -35,7 +35,7 @@ file_ops_per_run = 100         # max 500
 browser_tabs = 5               # max 10
 command_timeout_s = 30         # max 120
 run_seconds = 600              # max 1800
-tokens = 100000                # max 500000
+tokens = 200000                # max 500000
 strong_model_calls = 5         # max 20; strong calls also count as model_calls
 
 [cache]

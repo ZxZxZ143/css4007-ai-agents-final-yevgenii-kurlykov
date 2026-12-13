@@ -6,6 +6,7 @@ Never a visible window, never the real profile (a temporary one), loopback only.
 
 from __future__ import annotations
 
+import importlib
 import os
 import sys
 from collections.abc import Iterator
@@ -21,8 +22,16 @@ from deskpilot.adapters.browser_session import ProfileLayer, ProfileSession
 from deskpilot.adapters.system import checked_http_url
 
 
+def _playwright_importable() -> bool:
+    try:
+        importlib.import_module("playwright.sync_api")
+    except ImportError:
+        return False
+    return True
+
+
 def _chrome_installed() -> bool:
-    if sys.platform != "win32":
+    if sys.platform != "win32" or not _playwright_importable():
         return False
     roots = [os.environ.get(v, "") for v in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")]
     return any((Path(r) / "Google/Chrome/Application/chrome.exe").is_file() for r in roots if r)
@@ -159,3 +168,56 @@ def test_navigating_to_a_pdf_still_opens_the_viewer_after_a_download(
     before = rig.stored()
     out = ok(rig.act("browser.navigate", url=site.base + "/files/inline.pdf"))
     assert out.data["url"].endswith("/files/inline.pdf") and rig.stored() == before
+
+
+# ---- download by URL and of the open document ---------------------------------------------
+
+
+def _by_url(rig: Rig, path: str) -> Any:
+    rig.go("/pdfs.html")
+    return rig.act("browser.download", url=rig.site.base + path)
+
+
+def test_download_by_url_stores_the_file_and_leaves_the_page(
+    sites: Any, browser: Any, tmp_path: Path
+) -> None:
+    site, _ = sites
+    rig = Rig(tmp_path, browser, site, goal_path="/pdfs.html")
+    out = ok(_by_url(rig, "/files/inline.pdf"))
+    assert out.data["name"] == "inline.pdf" and _stored(rig, "inline.pdf") == PDF
+    assert "127.0.0.1" in rig.asked[-1].summary and "Downloads" in rig.asked[-1].summary
+    assert _page_url(rig).endswith("/pdfs.html")
+
+
+def test_download_by_url_refuses_pages_errors_and_denied_hosts(
+    sites: Any, browser: Any, tmp_path: Path
+) -> None:
+    site, _ = sites
+    rig = Rig(tmp_path, browser, site, goal_path="/pdfs.html")
+    assert "opens a page, not a file" in _error(_by_url(rig, "/files/page.pdf"))
+    assert "HTTP 404" in _error(_by_url(rig, "/files/missing.pdf"))
+    _error(_by_url(rig, "/files/redirect-denied.pdf"))
+    assert rig.stored() == [] and _page_url(rig).endswith("/pdfs.html")
+
+
+def test_a_pdf_without_a_file_name_is_stored_with_a_pdf_extension(
+    sites: Any, browser: Any, tmp_path: Path
+) -> None:
+    site, _ = sites
+    rig = Rig(tmp_path, browser, site, goal_path="/pdfs.html")
+    out = ok(_by_url(rig, "/files/unnamed"))
+    assert out.data["name"].endswith(".pdf") and _stored(rig, out.data["name"]) == PDF
+
+
+def test_the_open_pdf_is_downloaded_without_arguments(
+    kind: str, sites: Any, browser: Any, tmp_path: Path
+) -> None:
+    if kind != "chrome":
+        pytest.skip("the bundled headless shell downloads PDFs instead of showing them")
+    site, _ = sites
+    rig = Rig(tmp_path, browser, site, goal_path="/pdfs.html")
+    ok(rig.act("browser.navigate", url=site.base + "/files/inline.pdf"))
+    out = ok(rig.act("browser.download"))
+    assert out.data["name"] == "inline.pdf" and _stored(rig, "inline.pdf") == PDF
+    assert "document open in the current tab" in rig.asked[-1].summary
+    assert _page_url(rig).endswith("/files/inline.pdf")
