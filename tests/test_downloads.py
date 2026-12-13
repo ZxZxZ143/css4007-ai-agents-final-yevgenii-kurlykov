@@ -335,3 +335,28 @@ def test_junction_swapped_during_copy_removes_file(
     assert err.value.kind == "permission"
     assert not temp.exists()
     assert list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("suggested", "expected"),
+    [
+        ("download", "download.pdf"),
+        ("1706.03762", "1706.03762.pdf"),
+        ("paper.PDF", "paper.PDF"),
+        ("a/b\\paper", "paper.pdf"),
+        ("setup.exe", "setup.exe"),  # a content type never rescues a refused name
+        ("run.PS1", "run.PS1"),
+    ],
+)
+def test_pdf_name_adds_an_extension_but_never_rescues_a_refused_name(
+    suggested: str, expected: str
+) -> None:
+    assert dl.pdf_name(suggested) == expected
+
+
+def test_a_refused_name_stays_refused_after_pdf_name(tmp_path: Path) -> None:
+    temp = tmp_path / "t.tmp"
+    temp.write_bytes(b"%PDF-1.4 x")
+    settings = Settings(sandbox_dir=tmp_path, allowed_roots=(tmp_path,))
+    with pytest.raises(ToolError):
+        store(temp, dl.pdf_name("tool.exe"), settings, PathPolicy([tmp_path]))

@@ -2,7 +2,9 @@
 
 import functools
 import http.server
+import sys
 import threading
+import types
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -675,13 +677,16 @@ def test_persistent_launch_and_managed_launch_keep_the_chromium_sandbox(
 ) -> None:
     from unittest.mock import MagicMock
 
-    import playwright.sync_api as sync_api
-
     from deskpilot.adapters.browser import PlaywrightLayer
     from deskpilot.adapters.browser_session import launch_playwright
 
     pw = MagicMock()
-    monkeypatch.setattr(sync_api, "sync_playwright", lambda: MagicMock(start=lambda: pw))
+    sync_api = types.ModuleType("playwright.sync_api")  # a stub: the real package is not needed
+    sync_api.sync_playwright = lambda: MagicMock(start=lambda: pw)  # type: ignore[attr-defined]
+    package = types.ModuleType("playwright")
+    package.sync_api = sync_api  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "playwright", package)
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", sync_api)
     launch_playwright(tmp_path, "chromium", True)
     assert pw.chromium.launch_persistent_context.call_args.kwargs["chromium_sandbox"] is True
     PlaywrightLayer()._start()

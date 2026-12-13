@@ -21,6 +21,7 @@ from deskpilot.adapters.browser_dom import Submission
 from deskpilot.adapters.browser_policy import WebTaint, classify_url
 from deskpilot.agent import RunResult, build_deps, run_goal
 from deskpilot.agent.deps import WebHooks
+from deskpilot.agent.observe import render_observation
 from deskpilot.fake_model import ai_tool_call
 from deskpilot.limits import BROWSER_MAX_ACTIONS
 from deskpilot.policy import ApprovalRequest, RiskClass
@@ -316,7 +317,7 @@ def test_download_is_stored_in_the_sandbox_after_approval(tmp_path: Path) -> Non
     result = bed.run()
     folder = bed.root / "Downloads"
     assert [p.name for p in folder.iterdir()] == ["report.pdf"]
-    assert len(bed.asked) == 2 and str(folder) in bed.asked[0].summary
+    assert len(bed.asked) == 2 and bed.asked[0].summary.endswith("Downloads\u00bb.")
     assert "label on the page" in bed.asked[0].summary
     ok, refused = result.steps[-2], result.steps[-1]
     assert ok.ok and ok.verified
@@ -409,7 +410,7 @@ def test_password_value_is_never_shown_and_elements_are_bounded(tmp_path: Path) 
     out = env.call("browser.elements")
     assert out.ok and out.data["truncated"] is True
     assert len(out.data["elements"]) < 80
-    assert len(json.dumps(out.data, ensure_ascii=False)) <= 2900
+    assert len(render_observation(out, "obs_1")) <= 3600
     assert all(len(e["label"]) <= 120 for e in out.data["elements"])
     assert "s3cret" not in json.dumps(out.data)
     pw = {SHOP: (200, '<input type="password" name="pw" aria-label="Password" value="s3cret">')}

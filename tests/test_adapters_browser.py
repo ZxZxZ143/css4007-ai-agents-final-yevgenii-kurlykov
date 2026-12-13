@@ -13,14 +13,15 @@ from deskpilot.adapters.base import ToolError
 from deskpilot.adapters.browser import (
     BrowserLayer,
     BrowserTools,
+    LinksArgs,
     MockBrowserLayer,
-    NoArgs,
     PlaywrightLayer,
     address_denied,
     extract_page,
     host_allowed,
     register_browser_tools,
 )
+from deskpilot.adapters.browser_actions import ElementsArgs
 from deskpilot.adapters.conformance import check_adapter
 from deskpilot.adapters.system import checked_http_url
 from deskpilot.limits import BROWSER_MAX_LINKS, BROWSER_MAX_NAVIGATIONS, BROWSER_TEXT_MAX_CHARS
@@ -114,7 +115,7 @@ class _AutoSnapshot(BrowserTools):
     def snapshot(self) -> Any:
         if self._snap is None:
             self.prepare()
-            self.interactive.elements(NoArgs(), self.ctx)
+            self.interactive.elements(ElementsArgs(), self.ctx)
         return self._snap
 
     @snapshot.setter
@@ -151,7 +152,7 @@ def test_conformance_with_mock_layer(tmp_path: Path) -> None:
         env.layer.select_tab(0)
         env.layer.goto("https://site.example/a", lambda u: u)
         env.layer.goto("https://site.example/form", lambda u: u)
-        holder[0].links(NoArgs(), env.ctx)  # captures the link snapshot for follow
+        holder[0].links(LinksArgs(), env.ctx)  # captures the link snapshot for follow
         holder[0].snapshot = None
         shutil.rmtree(sandbox / "Downloads", ignore_errors=True)
 
@@ -295,7 +296,10 @@ def test_links_bounded(tmp_path: Path) -> None:
     env = Env(tmp_path, pages={HOME: (200, anchors)})
     env.call("browser.navigate", url=HOME)
     out = env.call("browser.links")
-    assert len(out.data["links"]) == BROWSER_MAX_LINKS and out.data["truncated"]
+    shown = len(out.data["links"])
+    assert 0 < shown < BROWSER_MAX_LINKS and out.data["truncated"] and out.data["total"] == 50
+    assert f"offset={shown}" in out.data["note"]
+    assert out.data["links"][-1]["index"] == shown - 1
     assert all(len(lk["text"]) <= 120 for lk in out.data["links"])
 
 

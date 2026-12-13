@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import functools
 import json
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
@@ -89,6 +90,21 @@ _NODES: Final = (
 
 Update = dict[str, Any]
 
+SUPERSEDED: Final = "superseded by a newer listing"
+# A listing's refs and indexes die with a newer listing of its own kind or with a navigation.
+_LISTINGS: Final = frozenset({"browser.elements", "browser.links"})
+_NAVIGATIONS: Final = frozenset(
+    {
+        "browser.navigate",
+        "browser.follow",
+        "browser.back",
+        "browser.new_tab",
+        "browser.select_tab",
+        "browser.close_tab",
+    }
+)
+_LISTING_HEAD: Final = re.compile(r"\[observation_id=(obs_[0-9]+) tool=(browser\.[a-z_]+)\] OK\n")
+
 
 @dataclass
 class _Scratch:
@@ -125,6 +141,39 @@ def _guarded(node: Callable[..., Update]) -> Callable[..., Update]:
             return {"next_node": "verify", "stop_reason": exc.stop_reason}
 
     return wrapper
+
+
+def _supersedes(outcome: ToolOutcome) -> frozenset[str]:
+    """The listing tools whose older results this successful outcome makes stale."""
+    if not outcome.ok:
+        return frozenset()
+    if outcome.tool in _LISTINGS:
+        return frozenset({outcome.tool})
+    data = outcome.data if isinstance(outcome.data, dict) else {}
+    if outcome.tool in _NAVIGATIONS or data.get("navigated") or data.get("new_tab"):
+        return _LISTINGS
+    return frozenset()
+
+
+def supersede_listings(messages: list[BaseMessage], outcome: ToolOutcome) -> list[BaseMessage]:
+    """Replace older, now stale listings in the history by a one-line stub.
+
+    Only the tool messages of browser.elements and browser.links are touched; the tool_call_id
+    stays, so every call keeps its answer. Page text and all other results are left as they are.
+    """
+    stale = _supersedes(outcome)
+    if not stale:
+        return messages
+    result: list[BaseMessage] = []
+    for message in messages:
+        found = None
+        if isinstance(message, ToolMessage) and isinstance(message.content, str):
+            found = _LISTING_HEAD.match(message.content)
+        if found is not None and found[2] in stale:
+            stub = f"[observation_id={found[1]} tool={found[2]}] OK\n{SUPERSEDED}"
+            message = ToolMessage(content=stub, tool_call_id=message.tool_call_id)
+        result.append(message)
+    return result
 
 
 def _call_id(call: ToolCallRequest, index: int) -> str:
@@ -661,7 +710,7 @@ class AgentNodes:
             self.s.attempt += 1
             return {"next_node": "gate"}
         rec = steps_of(state)[-1]
-        messages = list(state["messages"])
+        messages = supersede_listings(list(state["messages"]), outcome)
         if self.s.call_id:
             messages.append(ToolMessage(content=self.s.obs_text, tool_call_id=self.s.call_id))
         key = recovery.action_key(action.tool, action.canonical_args())

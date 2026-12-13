@@ -42,7 +42,7 @@ from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
 from deskpilot.adapters.base import ToolError
 from deskpilot.adapters.browser import _VOID_TAGS, Page, UrlCheck, snapshot_page
 from deskpilot.adapters.browser_policy import ElementInfo
-from deskpilot.adapters.downloads import MAX_DOWNLOAD_BYTES, StoredFile
+from deskpilot.adapters.downloads import MAX_DOWNLOAD_BYTES, StoredFile, pdf_name
 from deskpilot.limits import (
     BROWSER_CLICK_TIMEOUT_S,
     BROWSER_DOM_CHARS,
@@ -310,13 +310,15 @@ class Target:
 
 @dataclass(frozen=True)
 class Operation:
-    kind: str  # click, type, select, fill, scroll, download, check (verify only)
+    kind: str  # click, type, select, fill, scroll, download, download_url, check (verify only)
     snapshot: int = 0
     targets: tuple[Target, ...] = ()
     submit: Target | None = None  # fill_form: the submit control
     press_enter: bool = False  # type: press Enter afterwards
     direction: str = ""
     save: Callable[[Path, str], StoredFile] | None = None
+    url: str = ""  # download_url: the checked address to fetch as an attachment
+    page_url: str = ""  # download_url: the page the approval was about ("" for a link by URL)
 
 
 @dataclass(frozen=True)
@@ -554,6 +556,7 @@ _REDIRECT_BLOCKED: Final = (
 )
 _PAGE_NOT_FILE: Final = "the link opens a page, not a file; nothing was stored"
 _HTML_TYPES: Final = ("text/html", "application/xhtml")
+_NAMED: Final = re.compile(r"filename\*?\s*=[^;]*\.[a-z0-9]{1,10}[\"']?\s*(;|$)", re.IGNORECASE)
 
 
 class _LinkNav:
@@ -569,6 +572,8 @@ class _LinkNav:
         self.net = ""
         self.url = ""  # the final URL whose response was made an attachment
         self.error = ""
+        self.pdf = False  # the response says application/pdf
+        self.named = False  # the server gave a file name with an extension
 
     def paused(self, cdp: Any, event: Mapping[str, Any], main: str) -> None:
         rid = str(event["requestId"])
@@ -623,6 +628,8 @@ class _LinkNav:
             cdp.send("Fetch.fulfillRequest", {"requestId": rid, "responseCode": 204})
             return
         self.url = str(event["request"]["url"])
+        self.pdf = kind.lstrip().startswith("application/pdf")
+        self.named = _NAMED.search(old) is not None
         rest = old[old.find(";") :] if ";" in old else ""
         kept = [h for h in headers if h["name"].lower() != "content-disposition"]
         kept.append({"name": "Content-Disposition", "value": "attachment" + rest})
@@ -728,6 +735,10 @@ class LiveDriver:
         try:
             if op.kind == "scroll":
                 return self._scroll(page, op.direction)
+            if op.kind == "download_url":
+                if op.page_url and page.url != op.page_url:
+                    raise page_changed()
+                return self._download(page, op, check)
             live = self._require(page, op)
             targets = (*op.targets, *((op.submit,) if op.submit else ()))
             handles = [live.handle(t.ref) for t in targets]
@@ -736,7 +747,7 @@ class LiveDriver:
                 return Effect()
             if op.kind == "download":
                 self._arm(op, targets, handles)
-                return self._download(page, handles[0], op, check)
+                return self._download(page, op, check, handles[0])
             if op.kind == "click":
                 self._arm(op, targets, handles)
                 return self._press(page, check, lambda: self._click(handles[0]))
@@ -881,16 +892,21 @@ class LiveDriver:
         spot = "top" if y <= 0 else "bottom" if y + height >= total - 1 else "middle"
         return Effect(detail=f"scrolled {direction}; now at the {spot} of the page")
 
-    def _download(self, page: Any, handle: Any, op: Operation, check: UrlCheck) -> Effect:
+    def _download(self, page: Any, op: Operation, check: UrlCheck, handle: Any = None) -> Effect:
         """Start the download, watch the transfer in short slices, cancel past the limits.
 
-        A link is not clicked: its verified href is navigated to, and the main-frame response is
-        turned into an attachment (viewers in installed browsers would not download it).
+        A link, or an address given by URL, is not clicked: its verified href is navigated to, and
+        the main-frame response is turned into an attachment (viewers in installed browsers
+        would not download it).
         """
         assert op.save is not None
-        expected = op.targets[0].expected
-        link = expected.tag in ("a", "area") and expected.href.lower().startswith(_HTTP)
-        nav = _LinkNav(check) if link else None
+        if handle is None:
+            href = op.url
+        else:
+            expected = op.targets[0].expected
+            link = expected.tag in ("a", "area") and expected.href.lower().startswith(_HTTP)
+            href = expected.href if link else ""
+        nav = _LinkNav(check) if href else None
         deadline = time.monotonic() + BROWSER_DOWNLOAD_TIMEOUT_S
         progress = _Progress(nav)
         cdp = page.context.new_cdp_session(page)
@@ -902,7 +918,7 @@ class LiveDriver:
             with self.guard.expect_download(match) as slot:
                 start = page.url
                 if nav:
-                    self._open_link(page, cdp, nav, expected.href)
+                    self._open_link(page, cdp, nav, href)
                 else:
                     self._click(handle)
                 self._await_start(page, slot, deadline, None if nav else start)
@@ -911,24 +927,28 @@ class LiveDriver:
                         "not_found", "the element did not start a download", retryable=False
                     )
                 download = slot[0]
-            try:
-                self._watch(page, download, progress, deadline)
-                if not nav:
-                    page.wait_for_timeout(_LATE_MS)  # a second download may be a moment behind
-                if self.guard.extra and not nav:
-                    raise ToolError(
-                        "transient",
-                        "more than one download started; nothing was stored",
-                        retryable=False,
-                    )
-                stored = op.save(Path(download.path()), str(download.suggested_filename))
-            except ToolError:
-                raise
-            except Exception:
-                raise ToolError("transient", "the download failed", retryable=False) from None
-            finally:
-                with contextlib.suppress(Exception):
-                    download.delete()
+                # The slot stays open until the end, so every other download is counted.
+                try:
+                    self._watch(page, download, progress, deadline)
+                    if not nav:
+                        page.wait_for_timeout(_LATE_MS)  # a second download may be a moment behind
+                    if self.guard.extra and not nav:
+                        raise ToolError(
+                            "transient",
+                            "more than one download started; nothing was stored",
+                            retryable=False,
+                        )
+                    name = str(download.suggested_filename)
+                    if nav is not None and nav.pdf and not nav.named:
+                        name = pdf_name(name)
+                    stored = op.save(Path(download.path()), name)
+                except ToolError:
+                    raise
+                except Exception:
+                    raise ToolError("transient", "the download failed", retryable=False) from None
+                finally:
+                    with contextlib.suppress(Exception):
+                        download.delete()
         finally:
             with contextlib.suppress(Exception):
                 cdp.detach()
@@ -1267,6 +1287,8 @@ class MockActions:
             spot = "top" if self.scroll == 0 else "bottom" if self.scroll == 5 else "middle"
             return Effect(detail=f"scrolled {op.direction}; now at the {spot} of the page")
         page = self._page()
+        if op.kind == "download_url":
+            return self._download_url(page, op)
         doc = self._document(page)
         if self._snap != (op.snapshot, page.url, id(self.layer._history)):
             raise page_changed()
@@ -1356,6 +1378,18 @@ class MockActions:
         if href not in self.downloads:
             raise ToolError("not_found", "the element did not start a download", retryable=False)
         name, data = self.downloads[href]
+        with tempfile.TemporaryDirectory() as tmp:
+            temp = Path(tmp) / "download.tmp"
+            temp.write_bytes(data)
+            return Effect(stored=op.save(temp, name))
+
+    def _download_url(self, page: Page, op: Operation) -> Effect:
+        assert op.save is not None
+        if op.page_url and page.url != op.page_url:
+            raise page_changed()
+        if op.url not in self.downloads:
+            raise ToolError("not_found", "the link did not start a download", retryable=False)
+        name, data = self.downloads[op.url]
         with tempfile.TemporaryDirectory() as tmp:
             temp = Path(tmp) / "download.tmp"
             temp.write_bytes(data)
