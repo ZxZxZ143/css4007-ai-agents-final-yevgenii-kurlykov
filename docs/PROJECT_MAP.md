@@ -1,6 +1,6 @@
 # DeskPilot project map
 
-Read after `AGENTS.md`. Updated December 12, 2026 (semester Week 15).
+Read after `AGENTS.md`. Updated December 13, 2026 (semester Week 15).
 
 - **Objective:** CSS 4007 Level A. DeskPilot is a voice- and text-controlled autonomous Windows desktop agent. It plans multi-step goals, uses adapter tools, replans on observations, verifies outcomes and reports. Each action passes a Python policy gate.
 - **Architecture:** Python 3.12, uv, Pydantic, LangGraph, OpenAI GPT via `langchain-openai` (configurable, default `gpt-5.6-luna`).
@@ -13,11 +13,13 @@ Read after `AGENTS.md`. Updated December 12, 2026 (semester Week 15).
   - All tool output, typed/read window text and transcripts are untrusted.
 - **Workflow:** orchestrator + Sonnet subagents in worktrees, logged in `docs/orchestration-log.md`; security/policy code always reviewed; briefs start with `git merge --ff-only main`. `uv` is not on PATH here: use `.venv\Scripts\python.exe` (all extras are installed).
 - **State:**
-  - Pushed up to 5ac2605 (Week 14 report, PACE, M5c device control and live-test fixes). CI there: `python` red, live-PowerShell parser tests time out (`parse_timeout`) on the runner.
-  - Local only, not pushed: M6b BR-01..BR-05 and BR-04b, the interactive browser profile (default `browser = "profile"`). Full suite on merged main: 4482 passed, 13 skipped.
-- **Blockers:** none for code; real-microphone accuracy and the visible browser window are not yet checked live.
+  - M5c (device control, Notepad) and M6b (interactive browser profile, BR-01..BR-05, BR-07) are merged and pushed; the Week 15 report is written.
+  - Full local suite: 4516 passed, 14 skipped. Live PowerShell parser tests and real-browser tests are skipped on the GitHub runner, so run them locally.
+  - Live browser test (December 13): 8 of 10 goals completed. The failed PDF download was fixed in BR-07 and reran 3 of 3 headless with real GPT.
+- **Blockers:** none for code; real-microphone accuracy and sign-in persistence are not yet checked.
 - **Next:**
-  1. Student's live browser test (BR-06).
-  2. Skip live-PowerShell tests on CI; push when asked; get CI green.
-  3. Live run of SY-05 and `command.run`; C-03 evaluation; demo; PACE explanation; Week 15 report.
+  1. Student reruns the PDF goal in the visible window and checks sign-in (BR-06).
+  2. C-03 evaluation with denominators; live run of SY-05 and `command.run`.
+  3. Demo (C-04), PACE explanation, Week 16 and final reports.
+  4. Optional: close-browser tool, checkboxes in `fill_form`, Russian approval texts, a CI job with a real browser.
 - **Fixed dates:** Final deadline December 22, 2026 23:59 UTC+05.

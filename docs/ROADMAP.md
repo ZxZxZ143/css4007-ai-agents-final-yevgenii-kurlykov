@@ -130,7 +130,8 @@ Student decisions (December 12): separate persistent DeskPilot profile in a visi
 | BR-03 | Pure download storage: file name, extension, size, destination, no overwrite, Mark of the Web | P-02 | a | Executables refused; path stays in Downloads | DONE (December 12, merged locally) |
 | BR-04 | Tools: elements, click, type, select, scroll, tabs, download; approvals bound to the element snapshot | BR-01…BR-03 | — | A changed page invalidates the approval; offline injection scenario stopped | DONE (December 12, merged locally, with BR-04b: PDF links and the download slot) |
 | BR-05 | Prompt guidance, history, settings default, docs | BR-04 | — | Offline scenarios pass | DONE (December 12, merged locally) |
-| BR-06 | Live run by the student | BR-05 | — | Search on a site, form with approval, download | TODO (student) |
+| BR-06 | Live run by the student | BR-05 | — | Search on a site, form with approval, download | IN PROGRESS (December 13: 8 of 10 browser goals completed; PDF download fixed in BR-07, rerun by the student and sign-in check pending) (student) |
+| BR-07 | Long pages: compact listings with query/offset, download by URL or open document, stale listings dropped, 200k token default | BR-06 | v | The arXiv PDF goal completes within budget | DONE (December 13; real GPT, headless, 3 of 3) |
 
 ## M7 — Voice
 
