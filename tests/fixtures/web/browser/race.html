@@ -8,9 +8,10 @@
   setTimeout(() => clearInterval(timer), 3000);
   document.getElementById('two').addEventListener('click', () => {
     clearInterval(timer);
-    for (const href of ['/files/report.pdf', '/files/second.txt']) {
+    // Apart in time, so that both downloads really start.
+    ['/files/report.pdf', '/files/second.txt'].forEach((href, i) => setTimeout(() => {
       const a = document.createElement('a'); a.href = href; a.download = ''; a.click();
-    }
+    }, i * 100));
   });
 </script>
 </body></html>

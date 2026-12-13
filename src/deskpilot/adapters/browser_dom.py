@@ -927,27 +927,28 @@ class LiveDriver:
                         "not_found", "the element did not start a download", retryable=False
                     )
                 download = slot[0]
-            try:
-                self._watch(page, download, progress, deadline)
-                if not nav:
-                    page.wait_for_timeout(_LATE_MS)  # a second download may be a moment behind
-                if self.guard.extra and not nav:
-                    raise ToolError(
-                        "transient",
-                        "more than one download started; nothing was stored",
-                        retryable=False,
-                    )
-                name = str(download.suggested_filename)
-                if nav is not None and nav.pdf and not nav.named:
-                    name = pdf_name(name)
-                stored = op.save(Path(download.path()), name)
-            except ToolError:
-                raise
-            except Exception:
-                raise ToolError("transient", "the download failed", retryable=False) from None
-            finally:
-                with contextlib.suppress(Exception):
-                    download.delete()
+                # The slot stays open until the end, so every other download is counted.
+                try:
+                    self._watch(page, download, progress, deadline)
+                    if not nav:
+                        page.wait_for_timeout(_LATE_MS)  # a second download may be a moment behind
+                    if self.guard.extra and not nav:
+                        raise ToolError(
+                            "transient",
+                            "more than one download started; nothing was stored",
+                            retryable=False,
+                        )
+                    name = str(download.suggested_filename)
+                    if nav is not None and nav.pdf and not nav.named:
+                        name = pdf_name(name)
+                    stored = op.save(Path(download.path()), name)
+                except ToolError:
+                    raise
+                except Exception:
+                    raise ToolError("transient", "the download failed", retryable=False) from None
+                finally:
+                    with contextlib.suppress(Exception):
+                        download.delete()
         finally:
             with contextlib.suppress(Exception):
                 cdp.detach()
