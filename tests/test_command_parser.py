@@ -1,5 +1,6 @@
 import base64
 import json
+import os
 import subprocess
 import threading
 from pathlib import Path
@@ -235,7 +236,12 @@ def test_concurrent_parses_only_raise_parse_failed(monkeypatch: pytest.MonkeyPat
     assert len(parser._cache) <= 4
 
 
-LIVE = pytest.mark.skipif(not Path(POWERSHELL_EXE).exists(), reason="powershell.exe 5.1 missing")
+# Not on the GitHub runner: powershell.exe there exceeds the 5 s parse limit on every call.
+# The golden fixtures, recorded from the real parser, still run everywhere.
+LIVE = pytest.mark.skipif(
+    not Path(POWERSHELL_EXE).exists() or os.environ.get("GITHUB_ACTIONS") == "true",
+    reason="needs a local powershell.exe 5.1",
+)
 
 
 @LIVE

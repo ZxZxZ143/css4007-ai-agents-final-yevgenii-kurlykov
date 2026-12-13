@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -28,7 +29,11 @@ GOLDEN = {
     for text, raw in json.loads((FIXTURES / "ast_golden.json").read_text(encoding="utf-8")).items()
 }
 SANDBOX = Path("C:\\sandbox")
-HAS_POWERSHELL = Path(POWERSHELL_EXE).exists()
+# Not on the GitHub runner: its powershell.exe is too slow and has another alias table.
+LIVE = pytest.mark.skipif(
+    not Path(POWERSHELL_EXE).exists() or os.environ.get("GITHUB_ACTIONS") == "true",
+    reason="needs a local powershell.exe 5.1",
+)
 
 
 class GatedParser(FakeParser):
@@ -455,7 +460,7 @@ def test_alias_table_shape() -> None:
     assert all(v == v.casefold() for v in T.ALIASES.values())
 
 
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="needs Windows PowerShell 5.1")
+@LIVE
 def test_alias_table_matches_live_get_alias() -> None:
     path = Path(__file__).parent / "tools" / "dump_aliases.py"
     spec = importlib.util.spec_from_file_location("dump_aliases", path)
@@ -609,7 +614,7 @@ LIVE_SEEDS = [
 ]
 
 
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="needs Windows PowerShell 5.1")
+@LIVE
 def test_live_parser_agrees_with_golden_fixtures(policy: PathPolicy) -> None:
     live = PowerShellParser()
     for text in LIVE_SEEDS:
