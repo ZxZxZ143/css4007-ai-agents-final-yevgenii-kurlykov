@@ -109,7 +109,7 @@ def build_deps(
     user: UserChannel | None = None,
 ) -> RunDeps:
     """Build everything one run needs. `extra_tools` lets tests or later adapters add tools."""
-    registry = ToolRegistry()
+    registry = ToolRegistry(settings.language)
     taint = WebTaint()
     taint.note_trusted_urls(goal_urls(goal))
     register_system_tools(registry)
@@ -148,7 +148,7 @@ def build_deps(
     trace = TraceRecorder(trace_path, run_id, listener=trace_listener)
     waits = WaitClock(clock)  # the wall-time budget does not run while the user is asked
     budgets = BudgetTracker(settings.budgets, clock=waits)
-    approvals = ApprovalStore()
+    approvals = ApprovalStore(language=settings.language)
     gate = ActionGate(
         settings,
         tool_risks=registry.tool_risks(),

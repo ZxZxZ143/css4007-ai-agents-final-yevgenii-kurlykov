@@ -19,7 +19,7 @@ from typing import Final
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from deskpilot.adapters.base import ToolContext, ToolError, ToolSpec
+from deskpilot.adapters.base import Lang, ToolContext, ToolError, ToolSpec, tr
 from deskpilot.adapters.registry import ToolRegistry
 from deskpilot.command import tables as T
 from deskpilot.command.astmodel import AstNode, ParseFailed
@@ -33,6 +33,7 @@ from deskpilot.policy.types import RiskClass
 
 TOOL_COMMAND: Final = "command.run"
 MAX_SUMMARY_CHARS: Final = 500
+_RISK_RU: Final = {"read": "ЧТЕНИЕ", "modify": "ИЗМЕНЕНИЕ", "dangerous": "ОПАСНО"}
 _CWD_CHARS: Final = 260
 _NATIVE_SUFFIXES: Final = (".exe", ".com")
 _VALUE_TYPES: Final = frozenset({"StringConstantExpressionAst", "ConstantExpressionAst"})
@@ -208,7 +209,7 @@ class CommandTools:
 
     # -- execution -------------------------------------------------------------------
 
-    def summary(self, args: CommandRunArgs) -> str:
+    def summary(self, args: CommandRunArgs, lang: Lang = "en") -> str:
         """Approval text built by code: the exact command first, then risk, cwd and exe.
 
         Refuses (ToolError) when the stored approval text could hide any of the command.
@@ -218,9 +219,15 @@ class CommandTools:
         budget = MAX_SUMMARY_CHARS - len(command) - 1
         exe = self._exe_for(found)
         for limit in range(_CONTEXT_CHARS, 7, -4):
-            context = f"{found.risk.value.upper()} in {_short(str(found.cwd), limit)}"
+            cwd = _short(str(found.cwd), limit)
+            context = tr(
+                lang,
+                f"{found.risk.value.upper()} in {cwd}",
+                f"{_RISK_RU.get(found.risk.value, found.risk.value.upper())}, папка {cwd}",
+            )
             if self._real_mode and found.cls is not None and found.cls.kind == "native":
-                context += f" (exe: {_short(exe, limit) if exe else 'unresolved'})"
+                path = _short(exe, limit) if exe else tr(lang, "unresolved", "не найден")
+                context += f" (exe: {path})"
             if len(context) <= budget:
                 break
         text = f"{command}\n{context}"[:MAX_SUMMARY_CHARS]

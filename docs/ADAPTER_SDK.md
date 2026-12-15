@@ -93,7 +93,9 @@ The call goes before `if extra_tools is not None:`.
 The rule that holds everywhere: **a tool never decides its own permission.** It declares a risk
 class and its paths; the registry builds the action, the gate allows, denies or asks, and the
 registry runs the tool only with a permit for exactly that action. Approval text is built by
-code from the validated arguments (`ToolSpec.summary`), never from model text.
+code from the validated arguments (`ToolSpec.summary(args, lang)`), never from model text.
+`lang` is `"ru"` or `"en"` (`ToolRegistry(language=...)`, the default is `"en"`); both texts must
+state the same facts. Untrusted values go through `adapters.texts.quote` and `fit`.
 
 ## Worked example
 
@@ -112,8 +114,13 @@ class FindResult(BaseModel):
 The tool function bounds what the layer returns. Its approval text and verify function:
 
 ```python
-def _find_summary(args: FindArgs) -> str:
-    return f"Run notes.find with text {args.text[:80]!r}"
+def _find_summary(args: FindArgs, lang: Lang = "en") -> str:
+    text = args.text[:80]
+    return tr(
+        lang,
+        f"Run notes.find with text {text!r}",
+        f"Выполнить notes.find с текстом {text!r}",
+    )
 
 
 def _find_verify(

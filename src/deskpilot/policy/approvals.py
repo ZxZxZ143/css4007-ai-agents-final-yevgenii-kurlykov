@@ -21,7 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import Final, Protocol
+from typing import Final, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -211,8 +211,8 @@ class _Entry:
     status: ApprovalStatus = ApprovalStatus.PENDING
 
 
-def _text_prompt(summary: str) -> str:
-    return f"Подтвердить: {summary}?"
+def _text_prompt(summary: str, language: str = "ru") -> str:
+    return f"Approve: {summary}?" if language == "en" else f"Подтвердить: {summary}?"
 
 
 _VOICE_SPOKEN: Final = "Назовите код подтверждения с экрана"
@@ -230,7 +230,9 @@ class ApprovalStore:
         *,
         clock: Callable[[], datetime] | None = None,
         rng: _Rng | None = None,
+        language: Literal["ru", "en"] = "ru",
     ) -> None:
+        self._language = language
         self._clock = clock or _utc_now
         self._rng: _Rng = rng or secrets.SystemRandom()
         self._last_seen: datetime | None = None
@@ -262,7 +264,7 @@ class ApprovalStore:
                 display = f"Скажите: подтверждаю, {code}"
             else:
                 code, ttl = None, TEXT_TTL_S
-                spoken = display = _text_prompt(text)
+                spoken = display = _text_prompt(text, self._language)
             req = ApprovalRequest(
                 run_id=action.run_id,
                 action_fingerprint=fingerprint,
@@ -361,15 +363,14 @@ class ApprovalStore:
             entry.status = ApprovalStatus.EXPIRED  # latched
         return entry.status
 
-    @staticmethod
-    def _to_text(entry: _Entry, now: datetime) -> VoiceResult:
+    def _to_text(self, entry: _Entry, now: datetime) -> VoiceResult:
         entry.request = entry.request.model_copy(
             update={
                 "channel": ApprovalChannel.TEXT,
                 "challenge_code": None,
                 "expires_at": now + timedelta(seconds=TEXT_TTL_S),
-                "spoken_prompt": _text_prompt(entry.request.summary),
-                "display_text": _text_prompt(entry.request.summary),
+                "spoken_prompt": _text_prompt(entry.request.summary, self._language),
+                "display_text": _text_prompt(entry.request.summary, self._language),
             }
         )
         return VoiceResult.FALLBACK_TO_TEXT
