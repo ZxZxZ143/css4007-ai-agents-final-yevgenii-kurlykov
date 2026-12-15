@@ -214,3 +214,28 @@ def test_local_synthesis_to_memory_plays_nothing() -> None:
         assert started == [True]
     finally:
         backend.close()
+
+
+def test_stop_while_the_worker_starts_says_nothing() -> None:
+    starting, go_on, played = threading.Event(), threading.Event(), []
+
+    class SlowStart:
+        def voices(self) -> list[VoiceInfo]:
+            starting.set()
+            go_on.wait(5)
+            return [VoiceInfo(name="Pavel", language="ru-RU")]
+
+        def play(self, text, voice, rate, on_start) -> None:  # type: ignore[no-untyped-def]
+            played.append(text)
+
+        def cancel(self) -> None: ...
+
+        def close(self) -> None: ...
+
+    speech = WindowsSpeech(SlowStart())
+    speech.speak("Привет", "ru")
+    assert starting.wait(5)
+    speech.stop()
+    go_on.set()
+    speech.close()
+    assert played == []

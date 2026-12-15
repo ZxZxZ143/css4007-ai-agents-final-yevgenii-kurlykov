@@ -247,8 +247,7 @@ class PowerShellBackend:
                 raise SpeechError("speech needs Windows")
             encoded = base64.b64encode(_WORKER_SCRIPT.encode("utf-16-le")).decode("ascii")
             argv = [
-                _powershell_exe(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                "-EncodedCommand", encoded,
+                _powershell_exe(), "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded,
             ]  # fmt: skip
             try:
                 proc = subprocess.Popen(  # noqa: S603
@@ -435,6 +434,8 @@ class WindowsSpeech:
     def _speak_one(self, text: str, language: str) -> None:
         try:
             voice = pick_voice(self._backend.voices(), language, self._voice)
+            if self._cancelled:  # stopped while the worker was starting: say nothing
+                return
             began = time.perf_counter()
             self._backend.play(text, voice, self._rate, lambda: self._mark(began))
             self._error_reported = False
