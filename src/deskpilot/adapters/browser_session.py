@@ -226,7 +226,10 @@ class ProfileSession:
         return not thread.is_alive()
 
     def peek(self, fn: Callable[[], T], default: T) -> T:
-        """Run `fn` on the owner thread if there is one; never starts a browser."""
+        """Run `fn` on the owner thread if there is one; never starts a browser.
+
+        A browser that does not answer is an error, never "no browser".
+        """
         with self._lock:
             thread, jobs = self._thread, self._jobs
         if thread is None:
@@ -239,7 +242,7 @@ class ProfileSession:
             return future.result(timeout=_CLOSE_CALL_S)
         except Exception:
             future.cancel()
-            return default
+            raise ToolError("transient", "the DeskPilot browser does not answer", False) from None
 
     def tab_count(self) -> int:
         """Open tabs, 0 when no window exists. Starts nothing."""

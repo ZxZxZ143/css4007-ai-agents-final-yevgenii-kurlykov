@@ -996,7 +996,7 @@ class BrowserTools:
             return "Close the DeskPilot browser (no browser is open, nothing will happen)"
         count = f"{tabs} open tab{'s' if tabs != 1 else ''}"
         return (
-            f"Close the DeskPilot browser window with all {count}. "
+            f"Close the DeskPilot browser window with {count}. "
             "Unsaved input on the pages is lost. Your own Chrome is not touched."
         )
 

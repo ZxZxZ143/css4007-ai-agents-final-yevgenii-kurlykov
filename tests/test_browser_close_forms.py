@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -11,7 +12,7 @@ import pytest
 from test_browser_actions import Bed, call, tools_of
 from test_browser_session import FakeLauncher, make
 
-from deskpilot.adapters import ToolError, ToolOutcome
+from deskpilot.adapters import ToolError, ToolOutcome, browser_session
 from deskpilot.adapters.base import ToolContext
 from deskpilot.adapters.browser import (
     MockBrowserLayer,
@@ -474,3 +475,18 @@ def test_pizza_form_in_the_graph_takes_exactly_one_approval(tmp_path: Path) -> N
     assert len(bed.asked) == 1 and result.outcome is Outcome.COMPLETED
     assert result.steps[-1].verified
     assert bed.submissions[-1].fields["size"] == "medium"
+
+
+def test_a_browser_that_does_not_answer_is_never_reported_as_closed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(browser_session, "_CLOSE_CALL_S", 0.05)
+    session = browser_session.ProfileSession(profile_dir=tmp_path / "profile", headless=True)
+    release = threading.Event()
+    session._thread = threading.Thread(target=release.wait, daemon=True)  # busy: takes no jobs
+    session._thread.start()
+    try:
+        with pytest.raises(ToolError, match="does not answer"):
+            session.tab_count()
+    finally:
+        release.set()
