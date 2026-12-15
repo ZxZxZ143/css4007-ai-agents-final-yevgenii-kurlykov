@@ -15,6 +15,7 @@ from deskpilot.adapters.registry import ConformanceError, ToolRegistry
 from deskpilot.adapters.search import register_search_tools
 from deskpilot.adapters.sysinfo import register_sysinfo_tools
 from deskpilot.adapters.system import register_system_tools
+from deskpilot.adapters.user import register_user_tools
 from deskpilot.adapters.window import register_window_tools
 
 __all__ = [
@@ -32,5 +33,6 @@ __all__ = [
     "register_search_tools",
     "register_sysinfo_tools",
     "register_system_tools",
+    "register_user_tools",
     "register_window_tools",
 ]

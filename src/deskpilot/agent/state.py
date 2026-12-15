@@ -56,6 +56,16 @@ class StepRecord(BaseModel):
     source: Source
 
 
+class DialogPair(BaseModel):
+    """One question to the user and what came back (the user's words, or why there are none)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    question: str
+    answer: str = ""
+    reason: str = "answered"
+
+
 class AgentState(TypedDict, total=False):
     run_id: str
     goal: str
@@ -76,6 +86,10 @@ class AgentState(TypedDict, total=False):
     outcome: str
     stop_reason: str
     final_text: str
+    speech: str
+    questions_asked: int
+    last_question: str
+    dialog: list[dict[str, Any]]
     next_node: str
 
 
@@ -101,6 +115,8 @@ class RunResult(BaseModel):
     cache: CacheStatus
     trace_path: str
     failures: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    speech: str = ""  # short spoken answer from finish; the graph never plays it
+    dialog: tuple[DialogPair, ...] = ()  # questions asked in this run
 
 
 def steps_of(state: AgentState) -> list[StepRecord]:

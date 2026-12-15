@@ -37,6 +37,9 @@ MAX_GOAL = 300
 MAX_SUMMARY = 400
 MAX_ACTIONS = 5
 MAX_ARG_VALUE = 120
+MAX_DIALOG = 3  # question/answer pairs kept per entry
+MAX_QUESTION = 150
+MAX_ANSWER = 200
 MAX_HISTORY_CHARS = 2000
 # Tools whose results carry no outside text. A run that used any other tool (file listing or
 # reading, search, process names, ...) may have a summary quoting untrusted content, so its
@@ -70,6 +73,7 @@ EFFECT_TOOLS = frozenset(
         "device.cancel_shutdown",
         "window.action",
         "window.desktop",
+        "user.say",
     }
 )
 
@@ -173,6 +177,20 @@ def _action(tool: str, args: dict[str, Any], ok: bool, *, tainted: bool = False)
     return {"tool": _text(tool, 80), "args": redact(kept), "ok": bool(ok)}
 
 
+def _dialog(pairs: Iterable[Any]) -> list[dict[str, str]]:
+    """Bounded question/answer pairs; an unanswered question keeps an empty answer."""
+    kept: list[dict[str, str]] = []
+    for pair in pairs:
+        if isinstance(pair, dict) and isinstance(pair.get("q"), str):
+            answer = pair.get("a", "")
+            kept.append(
+                {"q": _text(pair["q"], MAX_QUESTION), "a": _text(answer, MAX_ANSWER)}
+                if isinstance(answer, str)
+                else {"q": _text(pair["q"], MAX_QUESTION), "a": ""}
+            )
+    return kept[:MAX_DIALOG]
+
+
 def _clean_entry(raw: Any) -> dict[str, Any] | None:
     """Re-apply every limit to an entry read from disk (the file is not trusted)."""
     try:
@@ -190,6 +208,7 @@ def _clean_entry(raw: Any) -> dict[str, Any] | None:
             "stop_reason": _text(raw["stop_reason"], 80),
             "actions": actions,
             "summary": _text(raw["summary"], MAX_SUMMARY),
+            "dialog": _dialog(raw.get("dialog", [])),
             "target": {
                 k: _text(v, MAX_ARG_VALUE)
                 for k, v in raw.get("target", {}).items()
@@ -242,6 +261,9 @@ class SessionStore:
             "summary": TAINTED_SUMMARY
             if any(s.tainted or s.tool not in EFFECT_TOOLS for s in result.steps)
             else _text(result.summary, MAX_SUMMARY),
+            "dialog": _dialog(
+                {"q": d.question, "a": d.answer} for d in getattr(result, "dialog", ())
+            ),
             "target": _target(result.steps[:MAX_ACTIONS], browser_open=browser_open),
         }
         entries = [*self.load(), entry][-MAX_ENTRIES:]
@@ -267,9 +289,13 @@ class SessionStore:
                     f"{'' if a['ok'] else ' FAILED'}"
                     for a in e["actions"]
                 )
+                asked = "".join(
+                    f' | asked the user: "{d["q"]}" -> user answered: "{d["a"] or "(no answer)"}"'
+                    for d in e.get("dialog", [])
+                )
                 lines.append(
                     f"- request: {e['goal']} | outcome: {e['outcome']} ({e['stop_reason']})"
-                    f" | actions: {acts or 'none'} | summary: {e['summary']}"
+                    f" | actions: {acts or 'none'} | summary: {e['summary']}{asked}"
                 )
             except (KeyError, TypeError, AttributeError):
                 continue

@@ -10,7 +10,7 @@ Interface (A-05 extends it with goal-level evidence checks and the user-facing r
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Literal
+from typing import Final, Literal
 
 from deskpilot.adapters import ToolOutcome
 from deskpilot.agent.observe import _clean
@@ -36,10 +36,14 @@ def _recovered(index: int, steps: Sequence[StepRecord]) -> bool:
     )
 
 
+NON_EVIDENCE_TOOLS: Final = frozenset({"user.say"})  # talking to the user proves nothing
+
+
 def decide_outcome(
     steps: Sequence[StepRecord], finish_success: bool | None, hard_error: bool
 ) -> Outcome:
     """Never `completed` without an ok and verified step; unrecovered modify failures block it."""
+    steps = [s for s in steps if s.tool not in NON_EVIDENCE_TOOLS]
     if hard_error:
         return Outcome.FAILED
     done = [s for s in steps if s.ok]
