@@ -1,0 +1,6 @@
+{
+  "python virtual environment create venv": [
+    {"title": "Python venv: old notes [no answer]", "url": "http://FIXTURE_HOST/venv_old.html", "snippet": "Question about creating a virtual environment in Python. No accepted answer yet."},
+    {"title": "How to create a Python virtual environment on Windows [Solved]", "url": "http://FIXTURE_HOST/venv_guide.html", "snippet": "Run python -m venv .venv, then activate it with .venv\\Scripts\\activate."}
+  ]
+}
