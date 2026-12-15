@@ -13,6 +13,14 @@ from deskpilot.policy.budgets import (
     BudgetTracker,
 )
 from deskpilot.policy.gate import ActionGate, Permit, PolicyDenied
+from deskpilot.policy.grants import (
+    Grant,
+    GrantError,
+    GrantOffer,
+    GrantStore,
+    default_grants_path,
+    offer_for,
+)
 from deskpilot.policy.paths import PathCheck, PathPolicy
 from deskpilot.policy.types import (
     REASON_VERDICT,
@@ -38,6 +46,10 @@ __all__ = [
     "BudgetKind",
     "BudgetTracker",
     "Decision",
+    "Grant",
+    "GrantError",
+    "GrantOffer",
+    "GrantStore",
     "PathCheck",
     "PathPolicy",
     "Permit",
@@ -47,4 +59,6 @@ __all__ = [
     "RiskClass",
     "Verdict",
     "VoiceResult",
+    "default_grants_path",
+    "offer_for",
 ]

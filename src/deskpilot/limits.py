@@ -127,3 +127,32 @@ REVERSIBLE_SETTING_TOOLS: Final[frozenset[str]] = frozenset(
 # MODIFY tools that always need approval, even when settings.approvals.modify is "none".
 # Not configurable.
 ALWAYS_APPROVE_TOOLS: Final[frozenset[str]] = frozenset({"device.lock", "device.radio_off"})
+
+# Standing permissions (policy/grants.py). Only these tools can ever be covered by a user grant;
+# all are MODIFY both as declared and as computed, and stay on local files in the allowed roots
+# or in the Notepad text flow. Deletion, commands, device/window, browser.* and files.open are
+# absent on purpose. Not configurable.
+GRANTABLE_TOOLS: Final[frozenset[str]] = frozenset(
+    {
+        "files.create_file",  # new file, fails if it exists
+        "files.create_folder",  # new folder, fails if it exists
+        "files.write",  # MODIFY only without overwrite (overwrite=true is computed DANGEROUS)
+        "files.copy",  # never overwrites; copies into the scope
+        "files.move",  # never overwrites; source and destination both inside the scope
+        "files.rename",  # never overwrites; stays in its folder
+        "app.type_text",  # Notepad text flow, bound to one app id
+        "app.close",  # graceful close of one allowlisted app, bound to its app id
+    }
+)
+
+# Subset that can only create something new; these keep their grant after untrusted content
+# was read. files.write qualifies only while its validated args say overwrite=false.
+CREATE_ONLY_TOOLS: Final[frozenset[str]] = frozenset(
+    {"files.create_file", "files.create_folder", "files.write"}
+)
+
+# Grantable tools that act on an application id instead of a folder.
+GRANT_APP_TOOLS: Final[frozenset[str]] = frozenset({"app.type_text", "app.close"})
+
+MAX_GRANTS: Final = 50
+MAX_GRANTS_FILE_BYTES: Final = 64 * 1024
