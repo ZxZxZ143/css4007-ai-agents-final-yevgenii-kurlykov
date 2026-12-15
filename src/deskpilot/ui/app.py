@@ -441,15 +441,6 @@ class ScriptedSession:
             sink(protocol.Progress(run_id="r1", step=step, tool="files.list", status=status))
             pause(0.6)
         sink(
-            protocol.ApprovalAsk(
-                approval_id=self._approval_id,
-                run_id="r1",
-                tool="files.delete",
-                summary="Удалить old.txt в песочнице",
-                expires_at="2099-01-01T00:00:00+00:00",
-            )
-        )
-        sink(
             protocol.QuestionAsk(
                 question_id=self._question_id,
                 run_id="r1",
@@ -461,6 +452,15 @@ class ScriptedSession:
         pause(0.6)
         sink(protocol.QuestionDone(question_id=self._question_id, reason="timeout"))
         sink(protocol.Say(run_id="r1", text="Нужно подтверждение удаления."))
+        sink(
+            protocol.ApprovalAsk(
+                approval_id=self._approval_id,
+                run_id="r1",
+                tool="files.delete",
+                summary="Удалить old.txt в песочнице",
+                expires_at="2099-01-01T00:00:00+00:00",
+            )
+        )
         self._answered.wait(2.0)  # auto-deny: nobody clicks in a smoke run
         sink(protocol.ApprovalDone(approval_id=self._approval_id, approved=False, reason="timeout"))
         pause(0.5)
