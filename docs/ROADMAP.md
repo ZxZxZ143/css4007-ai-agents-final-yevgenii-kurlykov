@@ -132,6 +132,7 @@ Student decisions (December 12): separate persistent DeskPilot profile in a visi
 | BR-05 | Prompt guidance, history, settings default, docs | BR-04 | — | Offline scenarios pass | DONE (December 12, merged locally) |
 | BR-06 | Live run by the student | BR-05 | — | Search on a site, form with approval, download | IN PROGRESS (December 13: 8 of 10 browser goals completed; PDF download fixed in BR-07, rerun by the student and sign-in check pending) (student) |
 | BR-07 | Long pages: compact listings with query/offset, download by URL or open document, stale listings dropped, 200k token default | BR-06 | v | The arXiv PDF goal completes within budget | DONE (December 13; real GPT, headless, 3 of 3) |
+| BR-08 | `browser.close`; native checkboxes and radios in `browser.fill_form` | BR-07 | v | One approval for each; sign-ins survive closing | DONE locally (December 15; real GPT, headless, 3 of 3 each) |
 
 ## M7 — Voice
 
