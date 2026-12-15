@@ -1,14 +1,22 @@
 """Push-to-talk controller: microphone -> live text -> final transcript -> goal or approval answer.
 
-One capture at a time, always started by an explicit user command (no wake word, no always-on
-listening). A capture runs in a worker thread: load the engines (first use only), open the mic,
-feed the streaming engine for partial text, stop on the user's stop, on end of speech or at the
-length cap, close the mic, then transcribe the whole utterance with the final engine.
+One capture at a time, started by an explicit user command or, only when the hands-free option is
+on (see below), by the wake phrase. A capture runs in a worker thread: load the engines (first use
+only), open the mic, feed the streaming engine for partial text, stop on the user's stop, on end
+of speech or at the length cap, close the mic, then transcribe the whole utterance with the
+final engine.
 
 The transcript is untrusted text. A goal transcript becomes a `SubmitGoal` exactly like typed
 text (shown first, sent on Enter, or sent at once with `auto_submit`). An approval transcript
 goes unchanged to `host.answer_voice`, where the approval store alone decides; the controller
 never builds a decision. Engines that report no confidence pass 0.0, which always means text.
+
+Hands-free (`wake_enabled`, off by default): `start_wake()` runs a listening loop that owns the
+microphone, waits for the wake phrase with `WakeDetector` and hands the microphone to a push-to-talk
+capture on request, taking it back afterwards (one lock, never two open microphones). The phrase
+only starts listening: the goal is submitted at once through `SubmitGoal`, and nothing said
+after the phrase can answer an approval. While a run is busy only "<phrase> стоп" acts. Audio
+stays in a ring buffer of at most 10 s and the text heard while waiting is never logged or emitted.
 
 Final engine for approvals: GigaAM (`SherpaOffline`), because the Vosk digit grammar cannot hear
 the confirm word and forces digits out of any speech with high confidence.
@@ -22,7 +30,9 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections import deque
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol
@@ -40,6 +50,15 @@ from deskpilot.voice.audio import (
     save_wav,
 )
 from deskpilot.voice.stt import StreamingRecognizer, Transcriber, VoiceError
+from deskpilot.voice.wake import (
+    DEFAULT_PHRASE,
+    MAX_WAIT_UTTERANCE_S,
+    PhraseMatcher,
+    WakeDetector,
+    WakeMatch,
+    is_stop,
+    validate_phrase,
+)
 
 if TYPE_CHECKING:
     import numpy as np
@@ -48,6 +67,9 @@ log = logging.getLogger(__name__)
 
 PARTIAL_INTERVAL_S = 0.1  # at most 10 partial events per second
 NO_AUDIO_S = 3.0  # a source that delivers nothing for this long has failed
+MIC_HANDOVER_S = 3.0  # how long a push-to-talk capture waits for the hands-free loop to let go
+RETRY_DELAYS_S = (1.0, 2.0, 4.0, 8.0, 15.0, 30.0)  # back-off after a lost microphone
+MAX_MUTED_CAPTURE_S = 20.0  # a hands-free capture gives up after this long deaf to DeskPilot
 
 Purpose = Literal["goal", "approval"]
 
@@ -59,6 +81,11 @@ _TEXT = {
         "no_audio": "Микрофон не передаёт звук.",
         "failed": "Ошибка распознавания речи.",
         "no_pending": "Нет подтверждения, которое ждёт голосового ответа.",
+        "waiting": "Жду фразу «{phrase}».",
+        "run_busy": "Задача выполняется. Остановить: «{phrase}, стоп».",
+        "unheard": "После «{phrase}» ничего не расслышал.",
+        "no_goal": "Цель не услышана, снова жду «{phrase}».",
+        "mic_lost": "Микрофон недоступен, пробую снова.",
     },
     "en": {
         "busy": "The previous task is still running.",
@@ -67,6 +94,11 @@ _TEXT = {
         "no_audio": "The microphone delivers no audio.",
         "failed": "Speech recognition failed.",
         "no_pending": "No approval is waiting for a spoken answer.",
+        "waiting": 'Waiting for "{phrase}".',
+        "run_busy": 'A task is running. To stop it say "{phrase}, stop".',
+        "unheard": 'Heard nothing after "{phrase}".',
+        "no_goal": 'No goal heard, waiting for "{phrase}" again.',
+        "mic_lost": "The microphone is unavailable, retrying.",
     },
 }
 
@@ -87,6 +119,14 @@ class VoiceOptions:
     language: Literal["ru", "en"] = "ru"
     auto_submit: bool = False  # False: show the text and wait for Enter / the send button
     debug_wav: bool = False  # save each utterance as a WAV in a temp directory
+    wake_enabled: bool = False  # hands-free: listen for the wake phrase (needs `start_wake`)
+    wake_phrase: str = DEFAULT_PHRASE
+
+
+def _after(matcher: PhraseMatcher, text: str) -> str:
+    """The words after the wake phrase in a partial transcript (nothing until it is there)."""
+    hit = matcher.find(text)
+    return hit.rest if hit else ""
 
 
 def _default_streaming() -> StreamingRecognizer:
@@ -134,13 +174,24 @@ class VoiceController:
         self._stop = threading.Event()  # finish listening and transcribe
         self._cancel = threading.Event()  # finish listening and drop the audio
         self._closed = False
+        self._mic = threading.Lock()  # held by whoever has the microphone open
+        self._ptt_wanted = threading.Event()  # a push-to-talk capture waits for the microphone
+        self._load_lock = threading.Lock()
+        self._wake_thread: threading.Thread | None = None
+        self._wake_stop = threading.Event()
+        self._detector: WakeDetector | None = None
+        self._hands_free = False  # a capture started by the wake phrase is running
+        self._mute_depth = 0
+        self._ptt_requests = 0  # counts push-to-talk captures, even ones shorter than a poll
+        self._failures = 0
+        self._reported = False
 
     # -- public ---------------------------------------------------------------
 
     @property
     def active(self) -> bool:
         with self._lock:
-            return self._thread is not None
+            return self._thread is not None or self._hands_free
 
     def announce(self) -> None:
         self._emit(protocol.VoiceReady(auto_submit=self._options.auto_submit))
@@ -168,6 +219,7 @@ class VoiceController:
             self._closed = True
             thread = self._thread
         self.cancel()
+        self._join_wake(timeout_s)
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout_s)
 
@@ -180,7 +232,7 @@ class VoiceController:
         with self._lock:
             if self._closed:
                 return
-            if self._thread is not None:
+            if self._thread is not None or self._hands_free:
                 self._emit(protocol.UiError(message=self._text["again"]))
                 return
             self._stop, self._cancel = threading.Event(), threading.Event()
@@ -244,48 +296,358 @@ class VoiceController:
         if need_streaming or self._final is None:
             self._state("loading", purpose)
             if need_streaming:
-                self._streaming = self._make_streaming()
-            if self._final is None:
-                self._final = self._make_final()
+                self._load_streaming()
+            self._load_final()
         if cancel.is_set():
             return None
         streaming = self._streaming if purpose == "goal" else None
         endpointer = self._make_endpointer()
-        source = self._make_source()
         chunks: list[np.ndarray] = []
+        with self._mic_lease():
+            source = self._make_source()
+            try:
+                source.start()
+                self._state("listening", purpose)
+                self._pump(source, streaming, endpointer, stop, chunks)
+            finally:
+                source.close()
+                if streaming is not None:
+                    streaming.final()  # resets the stream for the next utterance
+        heard = endpointer.speech_seen or stop.is_set()  # an explicit stop means "use it"
+        if not heard or not chunks or cancel.is_set():
+            return None
+        return numpy.concatenate(chunks)
+
+    def _pump(
+        self,
+        source: AudioSource,
+        streaming: StreamingRecognizer | None,
+        endpointer: Endpointer,
+        stop: threading.Event,
+        chunks: list[np.ndarray],
+        show: Callable[[str], str] = lambda text: text,
+        deaf: Callable[[], bool] = lambda: False,
+    ) -> None:
+        """Read chunks into `chunks` (and the streaming engine) until stop, end of speech or cap.
+
+        While `deaf()` (DeskPilot is speaking) chunks are read and dropped; what was captured
+        before stays. Deaf for longer than `MAX_MUTED_CAPTURE_S` ends the capture.
+        """
+        last_sent, last_text, last_audio = -PARTIAL_INTERVAL_S, "", time.monotonic()
+        deaf_since: float | None = None
+        total = sum(len(c) for c in chunks)
+        while not stop.is_set() and total < MAX_UTTERANCE_S * SAMPLE_RATE:
+            chunk = source.read(CHUNK_S)
+            if chunk is None:
+                if time.monotonic() - last_audio > NO_AUDIO_S:
+                    raise AudioError(self._text["no_audio"])
+                continue
+            last_audio = time.monotonic()
+            if deaf():
+                deaf_since = deaf_since or last_audio
+                if last_audio - deaf_since > MAX_MUTED_CAPTURE_S:
+                    break
+                continue
+            deaf_since = None
+            chunks.append(chunk)
+            total += len(chunk)
+            if streaming is not None:
+                streaming.accept(chunk)
+                now = time.monotonic()
+                if now - last_sent >= PARTIAL_INTERVAL_S:
+                    last_sent = now
+                    text = show(streaming.partial())[:PARTIAL_MAX]
+                    if text != last_text:
+                        last_text = text
+                        self._emit(protocol.VoicePartial(text=text))
+            if endpointer.feed(chunk):
+                break
+
+    def _load_streaming(self) -> StreamingRecognizer:
+        with self._load_lock:
+            if self._streaming is None:
+                self._streaming = self._make_streaming()
+            return self._streaming
+
+    def _load_final(self) -> Transcriber:
+        with self._load_lock:
+            if self._final is None:
+                self._final = self._make_final()
+            return self._final
+
+    @contextmanager
+    def _mic_lease(self) -> Iterator[None]:
+        """The microphone for one push-to-talk capture: the hands-free loop lets go and returns."""
+        self._ptt_requests += 1
+        self._ptt_wanted.set()
+        try:
+            if not self._mic.acquire(timeout=MIC_HANDOVER_S):
+                raise AudioError(self._text["again"])
+            try:
+                yield
+            finally:
+                self._mic.release()
+        finally:
+            self._ptt_wanted.clear()
+
+    # -- hands-free -------------------------------------------------------------
+
+    def start_wake(self) -> None:
+        """Start the hands-free loop (needs `wake_enabled`). Idempotent; never blocks."""
+        if not self._options.wake_enabled:
+            return
+        check = validate_phrase(self._options.wake_phrase, self._options.language)
+        if not check.ok:
+            self._emit(protocol.UiError(message=check.reason))
+            return
+        with self._lock:
+            if self._closed or (self._wake_thread is not None and not self._wake_stop.is_set()):
+                return
+            self._wake_stop = threading.Event()
+            self._wake_thread = threading.Thread(
+                target=self._wake_main,
+                args=(self._wake_stop, check.phrase),
+                name="deskpilot-wake",
+                daemon=True,
+            )
+            thread = self._wake_thread
+        thread.start()
+
+    def stop_wake(self, timeout_s: float = 5.0) -> None:
+        """Stop listening for the phrase and release the microphone. Idempotent."""
+        self._join_wake(timeout_s)
+
+    def mute(self) -> None:
+        """DeskPilot starts speaking: the wake loop ignores audio until `unmute`. A counter."""
+        with self._lock:
+            self._mute_depth += 1
+        if self._detector is not None:
+            self._detector.mute()
+
+    def unmute(self) -> None:
+        """DeskPilot stopped speaking; the wake loop stays deaf for a short echo tail."""
+        with self._lock:
+            if self._mute_depth == 0:
+                return
+            self._mute_depth -= 1
+        if self._detector is not None:
+            self._detector.unmute()
+
+    def _deaf(self) -> bool:
+        return self._detector is not None and self._detector.muted
+
+    def _join_wake(self, timeout_s: float) -> None:
+        with self._lock:
+            thread, hands_free = self._wake_thread, self._hands_free
+        self._wake_stop.set()
+        if hands_free:
+            self.cancel()
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout_s)
+
+    def _wake_main(self, wake_stop: threading.Event, phrase: str) -> None:
+        try:
+            while not wake_stop.is_set():
+                if self._ptt_wanted.is_set() or not self._mic.acquire(timeout=0.1):
+                    wake_stop.wait(0.05)
+                    continue
+                delay = 0.0
+                try:
+                    self._listen_for_phrase(wake_stop, phrase)
+                except VoiceError as exc:  # models missing: retrying would not help
+                    self._emit(protocol.UiError(message=str(exc)[:500]))
+                    self._state("idle", "goal", str(exc)[:200])
+                    return
+                except Exception as exc:  # a lost device or a bug: retry with back-off
+                    if not isinstance(exc, AudioError):
+                        log.warning("hands-free listening failed")
+                    if not self._reported:
+                        self._reported = True
+                        self._emit(protocol.UiError(message=self._text["mic_lost"]))
+                    self._state("idle", "goal", self._text["mic_lost"])
+                    delay = RETRY_DELAYS_S[min(self._failures, len(RETRY_DELAYS_S) - 1)]
+                    self._failures += 1
+                finally:
+                    self._mic.release()  # before any waiting: push-to-talk must be able to start
+                if delay:
+                    self._back_off(wake_stop, delay)
+        finally:
+            with self._lock:
+                if self._wake_thread is threading.current_thread():
+                    self._wake_thread = None
+            self._state("idle", "goal")
+
+    def _back_off(self, wake_stop: threading.Event, delay_s: float) -> None:
+        """Wait before reopening the microphone; stop or a push-to-talk request ends it early."""
+        end, requests = time.monotonic() + delay_s, self._ptt_requests
+        while time.monotonic() < end and self._ptt_requests == requests:
+            if wake_stop.wait(0.05):
+                return
+
+    def _listen_for_phrase(self, wake_stop: threading.Event, phrase: str) -> None:
+        """Own the microphone until stop or a push-to-talk request; raises if the device fails."""
+        if self._detector is None:
+            self._state("loading", "goal")
+            self._detector = WakeDetector(phrase, self._load_streaming())
+            for _ in range(self._mute_depth):
+                self._detector.mute()
+        detector = self._detector
+        source = self._make_source()
+        ring: deque[tuple[int, np.ndarray]] = deque(maxlen=round(MAX_WAIT_UTTERANCE_S / CHUNK_S))
         try:
             source.start()
-            self._state("listening", purpose)
-            last_sent, last_text, last_audio = -PARTIAL_INTERVAL_S, "", time.monotonic()
-            total = 0
-            while not stop.is_set() and total < MAX_UTTERANCE_S * SAMPLE_RATE:
+            detector.reset()
+            self._state("idle", "goal", self._text["waiting"].format(phrase=phrase)[:200])
+            total, last_audio = 0, time.monotonic()
+            while not wake_stop.is_set() and not self._ptt_wanted.is_set():
                 chunk = source.read(CHUNK_S)
                 if chunk is None:
                     if time.monotonic() - last_audio > NO_AUDIO_S:
                         raise AudioError(self._text["no_audio"])
                     continue
                 last_audio = time.monotonic()
-                chunks.append(chunk)
+                self._failures, self._reported = 0, False
+                ring.append((total, chunk))
                 total += len(chunk)
-                if streaming is not None:
-                    streaming.accept(chunk)
-                    now = time.monotonic()
-                    if now - last_sent >= PARTIAL_INTERVAL_S:
-                        last_sent = now
-                        text = streaming.partial()[:PARTIAL_MAX]
-                        if text != last_text:
-                            last_text = text
-                            self._emit(protocol.VoicePartial(text=text))
-                if endpointer.feed(chunk):
-                    break
+                match = detector.feed(chunk)
+                if match is None:
+                    continue
+                self._after_phrase(source, detector, match, list(ring), phrase)
+                ring.clear()
+                total = 0
+                detector.reset()
+                self._state("idle", "goal", self._text["waiting"].format(phrase=phrase)[:200])
         finally:
             source.close()
-            if streaming is not None:
-                streaming.final()  # resets the stream for the next utterance
-        heard = endpointer.speech_seen or stop.is_set()  # an explicit stop means "use it"
-        if not heard or not chunks or cancel.is_set():
-            return None
-        return numpy.concatenate(chunks)
+            ring.clear()
+            detector.reset()  # nothing heard while waiting is kept across a handover
+
+    def _after_phrase(
+        self,
+        source: AudioSource,
+        detector: WakeDetector,
+        match: WakeMatch,
+        ring: list[tuple[int, np.ndarray]],
+        phrase: str,
+    ) -> None:
+        stop, cancel = threading.Event(), threading.Event()
+        with self._lock:
+            if self._closed:
+                return
+            self._stop, self._cancel = stop, cancel
+            self._hands_free = True
+        try:
+            self._hands_free_capture(source, detector, match, ring, phrase, stop, cancel)
+        except (AudioError, VoiceError) as exc:
+            self._state("idle", "goal", str(exc)[:200] or self._text["failed"])
+            raise
+        except Exception:
+            log.warning("hands-free capture failed")
+            self._emit(protocol.UiError(message=self._text["failed"]))
+            self._state("idle", "goal", self._text["failed"])
+        finally:
+            with self._lock:
+                self._hands_free = False
+
+    def _hands_free_capture(
+        self,
+        source: AudioSource,
+        detector: WakeDetector,
+        match: WakeMatch,
+        ring: list[tuple[int, np.ndarray]],
+        phrase: str,
+        stop: threading.Event,
+        cancel: threading.Event,
+    ) -> None:
+        """The words after the phrase (same utterance, or the next one) become the goal."""
+        import numpy
+
+        matcher = detector.matcher
+        streaming = self._load_streaming()
+        limited = bool(self._host.busy) and not self._question_pending()
+        self._state("listening", "goal")
+        chunks = [c for at, c in ring if at + len(c) > match.start_sample]
+        endpointer = self._make_endpointer()
+        if not any(endpointer.feed(c) for c in chunks):
+            self._pump(
+                source,
+                streaming,
+                endpointer,
+                stop,
+                chunks,
+                lambda t: _after(matcher, t),
+                self._deaf,
+            )
+        heard = matcher.find(streaming.final().text)  # resets the stream
+        rest = max(heard.rest if heard else "", match.rest, key=len)
+        if cancel.is_set():
+            return
+        if limited:  # a run is busy (or an approval waits): only the stop word acts
+            if is_stop(rest):
+                self._host.handle(protocol.Stop())
+            else:
+                self._state("idle", "goal", self._text["run_busy"].format(phrase=phrase)[:200])
+            return
+        self._state("transcribing", "goal")
+        final_text = self._load_final().transcribe(numpy.concatenate(chunks)).text
+        again = matcher.find(final_text)
+        rest = again.rest if again else rest
+        if cancel.is_set():
+            return
+        if not rest.strip():
+            rest = self._next_utterance(source, streaming, stop, cancel, phrase)
+        if rest and not cancel.is_set():
+            self._deliver_hands_free(rest[:GOAL_MAX], phrase)
+
+    def _next_utterance(
+        self,
+        source: AudioSource,
+        streaming: StreamingRecognizer,
+        stop: threading.Event,
+        cancel: threading.Event,
+        phrase: str,
+    ) -> str:
+        """The phrase came alone: listen for the goal; too long a silence means back to waiting."""
+        import numpy
+
+        self._state("listening", "goal")
+        endpointer, chunks = self._make_endpointer(), []
+        try:
+            self._pump(source, streaming, endpointer, stop, chunks, deaf=self._deaf)
+        finally:
+            streaming.final()
+        if cancel.is_set():
+            return ""
+        if not (endpointer.speech_seen or stop.is_set()) or not chunks:
+            self._state("idle", "goal", self._text["no_goal"].format(phrase=phrase)[:200])
+            return ""
+        self._state("transcribing", "goal")
+        text = self._load_final().transcribe(numpy.concatenate(chunks)).text.strip()
+        if not text:
+            self._state("idle", "goal", self._text["unheard"].format(phrase=phrase)[:200])
+        return text
+
+    def _deliver_hands_free(self, text: str, phrase: str) -> None:
+        """Submit at once through the normal path. Never an approval answer."""
+        if is_stop(text):
+            self._host.handle(protocol.Stop())
+        elif self._question_pending():
+            self._host.answer_question(text)  # type: ignore[attr-defined]
+            self._emit(protocol.VoiceFinal(purpose="goal", text=text, submitted=True))
+        elif self._host.busy:
+            self._state("idle", "goal", self._text["run_busy"].format(phrase=phrase)[:200])
+        else:
+            self._host.handle(protocol.SubmitGoal(text=text))
+            self._emit(protocol.VoiceFinal(purpose="goal", text=text, submitted=True))
+
+    def _question_pending(self) -> bool:
+        """Optional host hook `awaiting_answer` + `answer_question(text)`, looked up defensively."""
+        try:
+            return bool(getattr(self._host, "awaiting_answer", False)) and callable(
+                getattr(self._host, "answer_question", None)
+            )
+        except Exception:
+            return False
 
     # -- delivery -------------------------------------------------------------
 
