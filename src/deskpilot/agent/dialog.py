@@ -17,12 +17,14 @@ from __future__ import annotations
 
 import re
 import threading
+import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Final, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from deskpilot.adapters.browser_actions import goal_urls
 from deskpilot.adapters.user import MAX_SAY_CHARS, MAX_SAYS_PER_RUN
 from deskpilot.prefilter import PrefilterDecision
 from deskpilot.trace import EventKind, TraceRecorder
@@ -62,28 +64,87 @@ class UserChannel(Protocol):
 
 # -- questions that must never be asked ---------------------------------------------------------
 
-_SECRET = re.compile(
-    r"парол|пин-?код|\bпин\b|код\w*\s+(?:из|по|от)\s+(?:смс|sms|сообщени|письм|приложени)"
-    r"|(?:смс|sms)[- ]?код|код\w*\s+(?:подтвержден|безопасност|доступ)|одноразов\w*\s+(?:код|парол)"
-    r"|номер\w*\s+(?:\w+\s+)?карт|(?:срок|данные)\s+карт|cvv|cvc|секретн\w*\s+(?:ключ|слов|код)"
-    r"|сид-?фраз|кодов\w*\s+слов|api[- ]?ключ|токен\w*\s+доступ"
-    r"|password|passphrase|passcode|\bpin\b|\botp\b|one[- ]time\s+(?:code|pass)"
-    r"|(?:verification|security|2fa|sms|login)\s+code|card\s+number|(?:credit|debit)\s+card"
-    r"|secret\s+(?:key|word|code)|api[- ]?key|private\s+key|seed\s+phrase|access\s+token"
+_LOOKALIKES: Final = str.maketrans(
+    {
+        "а": "a", "в": "b", "е": "e", "к": "k", "м": "m", "н": "h", "о": "o",
+        "р": "p", "с": "c", "т": "t", "у": "y", "х": "x", "і": "i", "ј": "j", "ѕ": "s",
+    }
+)  # fmt: skip
+
+
+def _fold(text: str) -> str:
+    """Compare form: NFKC, no invisible chars, lower case, lookalike letters on one alphabet."""
+    text = unicodedata.normalize("NFKC", text)
+    text = "".join(c for c in text if unicodedata.category(c) != "Cf")
+    return text.casefold().replace("ё", "е").translate(_LOOKALIKES)
+
+
+_PATTERNS: Final = (
+    r"парол|пин-?код|\bпин\b|код\w*\s+(?:из|по|от)\s+(?:смс|sms|сообщени|письм|приложени)",
+    r"(?:смс|sms)[- ]?код|код[- ](?:смс|sms)|код\w*\s+(?:подтвержден|безопасност|доступ)",
+    r"одноразов\w*\s+(?:код|парол)|cvv|cvc|секретн\w*\s+(?:ключ|слов|код)|сид-?фраз",
+    r"кодов\w*\s+слов|api[- ]?ключ|ключ\w*\s+api|токен\w*\s+доступ",
+    r"номер\w*\s+(?:(?:ваш\w*|свое\w*|банковск\w*|кредитн\w*|дебетов\w*|платежн\w*)\s+)*карт",
+    r"(?:срок|данные)\s+карт",
+    r"password|passphrase|passcode|\bpin\b|\botp\b|one[- ]time\s+(?:code|pass)",
+    r"(?:verification|security|2fa|sms|login)[\s-]+code|card\s+number|(?:credit|debit)\s+card",
+    r"secret\s+(?:key|word|code)|api[- ]?key|private\s+key|seed\s+phrase|access[- ]token",
+    r"recovery\s+(?:phrase|key|code)",
 )
+_SECRET = re.compile("|".join(_fold(p) for p in _PATTERNS))
+# Words that are never an innocent topic of a question: also caught when spelled with separators
+# ("p a s s w o r d", "c.v.v").
+_SPACED = re.compile(
+    "|".join(
+        r"(?<![^\W\d_])" + r"[\W_]*".join(_fold(word)) + r"(?![^\W\d_])"
+        for word in ("password", "пароль", "cvv", "cvc")
+    )
+)
+_FILE_NAME = re.compile(
+    r"[\w-]+\.(?:txt|md|docx?|pdf|csv|json|xlsx?|rtf|png|jpe?g|log|zip|ini|cfg|html?|py)\b"
+)
+
+
+def asks_for_secret(question: str, options: tuple[str, ...] | list[str] = ()) -> bool:
+    """True if a question (or an option) asks for a password, a code or card data."""
+    text = " ".join(_fold(t) for t in [question, *options])
+    text = _FILE_NAME.sub(" ", text)  # a file name is a topic, not a request
+    return _SECRET.search(text) is not None or _SPACED.search(text) is not None
 
 
 def _norm(text: str) -> str:
     return " ".join(text.casefold().replace("ё", "е").split())
 
 
-def asks_for_secret(question: str, options: tuple[str, ...] | list[str] = ()) -> bool:
-    """True if a question (or an option) asks for a password, a code or card data."""
-    return _SECRET.search(_norm(" ".join([question, *options]))) is not None
-
-
 def same_question(a: str, b: str) -> bool:
     return bool(b) and _norm(a) == _norm(b)
+
+
+def _bare(url: str) -> str:
+    """Case-folded URL without scheme, `www.` and trailing slashes, for comparing."""
+    text = url.casefold().strip()
+    for prefix in ("https://", "http://"):
+        text = text.removeprefix(prefix)
+    return text.removeprefix("www.").rstrip("/")
+
+
+def typed_urls(answer: str, question: str, options: tuple[str, ...] | list[str]) -> list[str]:
+    """URLs the user wrote themselves: not the ones the question or an option already showed.
+
+    The question and options are written by the model, possibly from page text, so a URL that
+    appears there (also as a prefix or part of it, either way) is not made trusted by an answer
+    that repeats or picks it.
+    """
+    shown_text = " ".join([question, *options])
+    shown = [_bare(u) for u in goal_urls(shown_text)]
+    haystack = _bare(shown_text)
+    kept = []
+    for url in goal_urls(answer):
+        bare = _bare(url)
+        if bare in haystack or any(bare.startswith(s) or s.startswith(bare) for s in shown):
+            continue
+        kept.append(url)
+    return kept
 
 
 # -- wall time ----------------------------------------------------------------------------------

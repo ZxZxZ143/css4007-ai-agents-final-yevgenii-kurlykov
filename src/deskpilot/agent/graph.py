@@ -28,7 +28,7 @@ from pydantic import ValidationError
 from deskpilot.adapters import ToolError, ToolOutcome
 from deskpilot.adapters.base import ToolErrorInfo
 from deskpilot.adapters.browser import bind_mode
-from deskpilot.adapters.browser_actions import goal_urls, note_outcome
+from deskpilot.adapters.browser_actions import note_outcome
 from deskpilot.adapters.user import TOOL_SAY
 from deskpilot.agent import recovery
 from deskpilot.agent.deps import RunDeps
@@ -41,6 +41,7 @@ from deskpilot.agent.dialog import (
     record_prefilter,
     same_question,
     trace_dialog,
+    typed_urls,
 )
 from deskpilot.agent.observe import observation_id, render_denial, render_observation
 from deskpilot.agent.prompts import (
@@ -68,7 +69,7 @@ from deskpilot.agent.state import (
     plan_of,
     steps_of,
 )
-from deskpilot.agent.verify import decide_outcome, default_summary, step_verified
+from deskpilot.agent.verify import decide_outcome, default_summary, evidence_steps, step_verified
 from deskpilot.cache import CandidateStep, Recipe, context_fingerprint
 from deskpilot.model import ModelError, ModelResponse, ToolCallRequest
 from deskpilot.policy import (
@@ -83,7 +84,7 @@ from deskpilot.policy import (
 )
 from deskpilot.prefilter import evaluate as prefilter_evaluate
 from deskpilot.redaction import redact
-from deskpilot.router import RouteKind
+from deskpilot.router import TOOL_BROWSER_CLOSE, RouteKind
 from deskpilot.router import route as route_goal
 from deskpilot.tiers import ESCALATION_TOOL_NAME, Tier
 from deskpilot.trace import EventKind, Outcome
@@ -449,11 +450,22 @@ class AgentNodes:
 
     # -- nodes: start ----------------------------------------------------------
 
+    def _plan_tools(self) -> list[Any]:
+        return [plan_tool(), ask_tool()] if self.d.user is not None else [plan_tool()]
+
+    def _with_tool_summary(self, action: ActionRequest) -> ActionRequest:
+        """browser.close: the approval text comes from the tool (it shows the open tabs)."""
+        if action.tool != TOOL_BROWSER_CLOSE:
+            return action
+        return self.d.registry.build_action(
+            action.run_id, action.tool, action.args, action.provenance, action.summary
+        )
+
     @_guarded
     def route(self, state: AgentState) -> Update:
         decision = route_goal(state["goal"], self.d.settings, state["run_id"])
         if decision.kind is RouteKind.FAST_PATH and decision.action is not None:
-            self._begin(decision.action, "fast_path", None)
+            self._begin(self._with_tool_summary(decision.action), "fast_path", None)
             return {"route": "fast_path", "cache_status": "skipped", "next_node": "fast_path"}
         return {"route": "model", "next_node": "cache_lookup"}
 
@@ -511,7 +523,7 @@ class AgentNodes:
 
     @_guarded
     def plan(self, state: AgentState) -> Update:
-        resp, msgs = self._ask(state["messages"], [plan_tool(), ask_tool()])
+        resp, msgs = self._ask(state["messages"], self._plan_tools())
         if resp.tool_calls and resp.tool_calls[0].name == TOOL_ASK_USER:
             for i, call in enumerate(resp.tool_calls[1:], start=1):
                 skipped = "skipped: one action per step"
@@ -536,7 +548,7 @@ class AgentNodes:
         check = self.d.budgets.check_step()
         if not check.ok:
             raise RunStop(check.stop_reason or "budget_exhausted:steps")
-        base = [*self.d.registry.model_tools(), *act_control_tools()]
+        base = [*self.d.registry.model_tools(), *act_control_tools(dialog=self.d.user is not None)]
         resp, msgs = self._ask(state["messages"], base)
         if not resp.tool_calls:
             return self._text_only(state, resp, msgs)
@@ -761,7 +773,7 @@ class AgentNodes:
                 }
             if decision.verdict == "flag":
                 self.d.gate.mark_risky("prefilter:answer:" + ",".join(decision.reasons))
-            self.d.taint.note_trusted_urls(goal_urls(text))
+            self.d.taint.note_trusted_urls(typed_urls(text, asked.question, asked.options))
         messages = [
             *state["messages"],
             ToolMessage(content=_answer_text(answer, text), tool_call_id=self.s.question_call_id),
@@ -887,7 +899,9 @@ class AgentNodes:
         steps = steps_of(state)
         outcome = decide_outcome(steps, state.get("finish_success"), state.get("hard_error", False))
         if state.get("stop_reason") == STOPPED_BY_USER:
-            outcome = Outcome.PARTIAL if any(s.ok for s in steps) else Outcome.FAILED
+            outcome = (
+                Outcome.PARTIAL if any(s.ok for s in evidence_steps(steps)) else Outcome.FAILED
+            )
         upd: Update = {}
         if state.get("finish_success") and outcome is not Outcome.COMPLETED:
             upd["speech"] = ""  # never speak a success the checks did not confirm
@@ -966,7 +980,11 @@ def _history_dependent(deps: RunDeps, goal: str) -> bool:
 
 def initial_messages(deps: RunDeps, goal: str) -> list[BaseMessage]:
     messages: list[BaseMessage] = [
-        SystemMessage(content=system_prompt(deps.settings.language, deps.settings))
+        SystemMessage(
+            content=system_prompt(
+                deps.settings.language, deps.settings, dialog=deps.user is not None
+            )
+        )
     ]
     if deps.history:
         messages.append(HumanMessage(content=deps.history))

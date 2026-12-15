@@ -39,11 +39,16 @@ def _recovered(index: int, steps: Sequence[StepRecord]) -> bool:
 NON_EVIDENCE_TOOLS: Final = frozenset({"user.say"})  # talking to the user proves nothing
 
 
+def evidence_steps(steps: Sequence[StepRecord]) -> list[StepRecord]:
+    """The steps that count as work done (talking to the user does not)."""
+    return [s for s in steps if s.tool not in NON_EVIDENCE_TOOLS]
+
+
 def decide_outcome(
     steps: Sequence[StepRecord], finish_success: bool | None, hard_error: bool
 ) -> Outcome:
     """Never `completed` without an ok and verified step; unrecovered modify failures block it."""
-    steps = [s for s in steps if s.tool not in NON_EVIDENCE_TOOLS]
+    steps = evidence_steps(steps)
     if hard_error:
         return Outcome.FAILED
     done = [s for s in steps if s.ok]
@@ -65,6 +70,7 @@ def decide_outcome(
 def default_summary(
     outcome: Outcome, stop_reason: str, steps: Sequence[StepRecord], language: Literal["ru", "en"]
 ) -> str:
+    steps = evidence_steps(steps)
     ok = sum(1 for s in steps if s.ok)
     if language == "ru":
         return f"Итог: {outcome.value} ({stop_reason}); успешных шагов: {ok} из {len(steps)}."
@@ -181,12 +187,13 @@ def build_report(result: RunResult, language: Literal["ru", "en"]) -> str:
     lines = [f"{labels['result']}: {_OUTCOME_WORDS[language][result.outcome]}."]
     if result.summary:
         lines.append(_clip(result.summary, _MAX_SUMMARY))
-    if result.steps:
+    steps = evidence_steps(result.steps)
+    if steps:
         lines.append(labels["actions"])
-        lines.extend(_step_line(i, s, labels) for i, s in enumerate(result.steps, 1))
+        lines.extend(_step_line(i, s, labels) for i, s in enumerate(steps, 1))
     else:
         lines.append(labels["none"])
-    failed = [s for s in result.steps if not s.ok]
+    failed = [s for s in steps if not s.ok]
     if failed:
         names = ", ".join(sorted({s.tool for s in failed}))
         lines.append(f"{labels['not_done']} {_clip(names, 200)}")

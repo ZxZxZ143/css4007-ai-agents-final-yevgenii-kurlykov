@@ -184,11 +184,17 @@ def _dialog(pairs: Iterable[Any]) -> list[dict[str, str]]:
         if isinstance(pair, dict) and isinstance(pair.get("q"), str):
             answer = pair.get("a", "")
             kept.append(
-                {"q": _text(pair["q"], MAX_QUESTION), "a": _text(answer, MAX_ANSWER)}
-                if isinstance(answer, str)
-                else {"q": _text(pair["q"], MAX_QUESTION), "a": ""}
+                {
+                    "q": _one_line(pair["q"], MAX_QUESTION),
+                    "a": _one_line(answer, MAX_ANSWER) if isinstance(answer, str) else "",
+                }
             )
     return kept[:MAX_DIALOG]
+
+
+def _one_line(text: str, limit: int) -> str:
+    """One line without double quotes, so a stored text cannot imitate another history field."""
+    return _text(" ".join(text.split()).replace('"', "'"), limit)
 
 
 def _clean_entry(raw: Any) -> dict[str, Any] | None:
@@ -250,6 +256,7 @@ class SessionStore:
             self.path.unlink(missing_ok=True)
 
     def append(self, result: RunResult, goal: str, *, browser_open: bool = False) -> None:
+        untrusted = any(s.tainted or s.tool not in EFFECT_TOOLS for s in result.steps)
         entry = {
             "ts": self._clock(),
             "goal": _text(goal, MAX_GOAL),
@@ -258,11 +265,11 @@ class SessionStore:
             "actions": [
                 _action(s.tool, s.args, s.ok, tainted=s.tainted) for s in result.steps[:MAX_ACTIONS]
             ],
-            "summary": TAINTED_SUMMARY
-            if any(s.tainted or s.tool not in EFFECT_TOOLS for s in result.steps)
-            else _text(result.summary, MAX_SUMMARY),
+            "summary": TAINTED_SUMMARY if untrusted else _text(result.summary, MAX_SUMMARY),
+            # The question may quote page text: after untrusted content only the answer is kept.
             "dialog": _dialog(
-                {"q": d.question, "a": d.answer} for d in getattr(result, "dialog", ())
+                {"q": TAINTED_SUMMARY if untrusted else d.question, "a": d.answer}
+                for d in getattr(result, "dialog", ())
             ),
             "target": _target(result.steps[:MAX_ACTIONS], browser_open=browser_open),
         }

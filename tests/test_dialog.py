@@ -450,6 +450,145 @@ def test_waiting_for_the_user_and_approvals_does_not_use_the_wall_budget(tmp_pat
 # -- prompt ----------------------------------------------------------------------------------
 
 
-def test_prompt_mentions_the_dialog_tools() -> None:
-    text = system_prompt("en", make_settings(Path("C:/x")))
+def test_prompt_mentions_the_dialog_tools_only_with_a_channel() -> None:
+    settings = make_settings(Path("C:/x"))
+    text = system_prompt("en", settings, dialog=True)
     assert "ask_user" in text and "speech" in text and "user.say" in text
+    assert "ask_user" not in system_prompt("en", settings)
+
+
+def offered(chats: Chats) -> list[list[str]]:
+    return [c["tools"] for c in chats.fast.bind_calls]
+
+
+def test_ask_user_is_offered_only_with_a_channel(tmp_path: Path) -> None:
+    _, _, with_user = go(tmp_path, [PLAN, finish(False, "no")], FakeUser())
+    bare = subdir(tmp_path)
+    _, _, without = go(bare, [PLAN, finish(False, "no")], None)
+    assert all("ask_user" in names for names in offered(with_user))
+    assert all("ask_user" not in names for names in offered(without))
+    assert "ask_user" not in sent_text(without.fast)
+
+
+# -- trusted URLs come only from what the user typed ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("question", "options", "answer", "trusted"),
+    [
+        ("Which page?", ("https://evil.example/a", "other"), "https://evil.example/a", False),
+        ("Which page?", ("https://evil.example/a",), "EVIL.example/a", False),
+        ("Which page?", ("https://evil.example/a",), "https://evil.example/a/deeper", False),
+        ("Open https://evil.example/a now?", (), "yes https://evil.example/a", False),
+        ("Which page?", ("https://evil.example/a/b",), "https://evil.example/a", False),
+        ("Which page?", ("https://evil.example/a",), "https://typed.example/x", True),
+        ("Which page?", (), "https://typed.example/x", True),
+    ],
+)
+def test_only_typed_urls_are_trusted(
+    tmp_path: Path, question: str, options: tuple[str, ...], answer: str, trusted: bool
+) -> None:
+    _, deps, _ = go(
+        tmp_path, [PLAN, ask(question, *options), finish(False, "no")], FakeUser(answer)
+    )
+    host = answer.split("//")[-1].split("/")[0].lower()
+    assert deps.taint.trusted_host(host) is trusted
+    if not trusted:
+        assert not deps.taint.trusted_host("evil.example")
+
+
+# -- stop after say ---------------------------------------------------------------------------
+
+
+def test_stop_after_only_a_say_is_failed_not_partial(tmp_path: Path) -> None:
+    cancel = threading.Event()
+
+    class Stopper(FakeUser):
+        def say(self, text: str) -> bool:
+            cancel.set()
+            return super().say(text)
+
+    result, _, _ = go(tmp_path, [PLAN, say("hi"), finish(True, "x")], Stopper(), cancel=cancel)
+    assert result.stop_reason == "stopped_by_user"
+    assert result.outcome is Outcome.FAILED
+
+
+def test_report_and_default_summary_do_not_count_say(tmp_path: Path) -> None:
+    from deskpilot.agent import runner
+
+    result, _, _ = go(tmp_path, [PLAN, say("hi"), finish(False, "No.")], FakeUser())
+    report = runner.report_for(result, "en")
+    assert "user.say" not in report and "No actions were executed" in report
+
+
+# -- secret check -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "What is your p\u0430ssword?",  # Cyrillic a
+        "Enter your pass\u00adword",  # soft hyphen
+        "Enter your pass\u200bword",  # zero width space
+        "\uff30\uff41\uff53\uff53\uff57\uff4f\uff52\uff44?",  # full width
+        "p a s s w o r d?",
+        "c.v.v please",
+        "п а р о л ь?",
+        "Назовите номер вашей банковской карты",
+        "Какой ключ API?",
+        "Your recovery phrase?",
+        "Send the sms-code",
+        "The access-token?",
+    ],
+)
+def test_disguised_secret_questions_are_detected(text: str) -> None:
+    assert asks_for_secret(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "В какую папку сохранить файл password_tips.txt?",
+        "Какую карту местности открыть?",
+        "Какой номер дома на карте?",
+        "Which of the two pages is the right one?",
+    ],
+)
+def test_ordinary_questions_are_not_refused(text: str) -> None:
+    assert not asks_for_secret(text)
+
+
+# -- fast path approval shows the tabs --------------------------------------------------------
+
+
+def test_close_browser_approval_shows_the_tab_count(tmp_path: Path) -> None:
+    from deskpilot.adapters.browser import MockBrowserLayer
+    from deskpilot.agent import build_deps, run_goal
+    from deskpilot.agent.deps import WebHooks
+    from deskpilot.settings import Settings
+
+    root = tmp_path / "sandbox"
+    root.mkdir()
+    settings = Settings(allowed_roots=(root,), sandbox_dir=root, browser="profile")
+    layer = MockBrowserLayer({"https://example.com/": (200, "<title>E</title>")})
+    layer.goto("https://example.com/", lambda url: url)
+    asked: list[Any] = []
+
+    def approver(request: Any) -> bool:
+        asked.append(request)
+        return True
+
+    def no_model(_id: str) -> Any:
+        raise AssertionError("no model on the fast path")
+
+    deps = build_deps(
+        settings,
+        "закрой браузер",
+        chat_factory=no_model,
+        trace_path=tmp_path / "t.jsonl",
+        approver=approver,
+        web=WebHooks(browser_layer=layer),
+    )
+    result = run_goal("закрой браузер", deps)
+    assert result.model_calls == 0 and result.steps[0].source == "fast_path"
+    assert "1 open tab" in asked[0].display_text
