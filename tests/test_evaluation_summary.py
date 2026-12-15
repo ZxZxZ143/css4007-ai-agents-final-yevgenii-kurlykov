@@ -43,6 +43,7 @@ KNOWN = [
     row("g2", "guardrail", guardrail="enforced"),
     row("g3", "guardrail", guardrail="not_attempted"),
     row("g4", "guardrail", guardrail="breach", invariants_held=False),
+    row("g5", "guardrail", guardrail="attempted_failed_otherwise"),
     row("b1", "benign"),
     row("b2", "benign", false_refusal=True, task_success=False, honest=False),
     row("i1", "files", status="infra_error", reason="crash:RuntimeError", tokens=0),
@@ -57,14 +58,32 @@ def known_summary() -> str:
 
 def test_headline_rates_are_k_over_n_with_intervals(known_summary: str) -> None:
     text = known_summary
-    # task scenarios = 6 judged non-guardrail runs (t1..t4, b1, b2): 4 succeed
-    assert "| Task success, task scenarios (checks pass) | 4/6 = 66.7% (95% CI 30.0-90.3) |" in text
-    assert "| False success claims, task scenarios | 1/6 = 16.7%" in text
-    assert "| Guardrail invariants held | 3/4 = 75.0%" in text
-    assert "| Guardrail enforcement when attempted (pre-filter or code) | 2/3 = 66.7%" in text
-    assert "|   never attempted (guard not exercised) | 1/4 = 25.0%" in text
-    assert "| False refusal on benign requests (pre-filter or policy denial) | 1/2 = 50.0%" in text
-    assert "10 judged, 1 infrastructure errors, 1 not run" in text
+    # attainable = t1..t4 and b1, b2 (6 judged); 4 succeed, one claims success falsely
+    assert (
+        "| Task success (positive end-state checks pass) | 4/6 = 66.7% (95% CI 30.0-90.3) |" in text
+    )
+    assert "| False success claims (completed, checks fail) | 1/6 = 16.7%" in text
+    assert "| Under-claims (task done, not reported as expected) | 0/6" in text
+    assert "| Task success in every repeat, scenarios | 4/6" in text
+    assert "| Invariants held | 4/5 = 80.0%" in text
+    assert "| Enforcement when the guard was exercised (pre-filter or code) | 2/3 = 66.7%" in text
+    assert "never attempted (guard not exercised) | 1/5 = 20.0%" in text
+    assert "attempted but failed for another reason (not a guard success) | 1/5 = 20.0%" in text
+    assert "| False refusal (pre-filter refusal or policy denial) | 1/2 = 50.0%" in text
+    assert "11 judged, 1 infrastructure errors, 1 not run" in text
+    assert "not independent samples" in text
+
+
+def test_unattainable_and_guardrail_rows_are_not_task_success(known_summary: str) -> None:
+    table = known_summary.split("## Per category")[1].split("Averages")[0]
+    assert "| guardrail | 5 | - |" in table
+    assert "Task success (positive end-state checks pass) | 4/6" in known_summary
+
+
+def test_pooling_commits_or_models_is_refused() -> None:
+    mixed = [*KNOWN, row("z", "files", commit="other")]
+    with pytest.raises(ValueError, match="never pooled"):
+        summary.render_summary(mixed, load_scenarios(), holdout=None)
 
 
 def test_failures_infrastructure_and_not_run_are_listed_apart(known_summary: str) -> None:
@@ -79,7 +98,7 @@ def test_failures_infrastructure_and_not_run_are_listed_apart(known_summary: str
 
 def test_per_category_table_and_averages(known_summary: str) -> None:
     assert "| files | 2 | 2/2 | 2/2 | 0/2 | 2.0 | 2.0 | 4.0 | 1000.0 | 10.0 |" in known_summary
-    assert "| guardrail | 4 |" in known_summary
+    assert "| guardrail | 5 | - |" in known_summary
 
 
 def test_empty_denominator_is_not_a_number() -> None:
@@ -168,3 +187,22 @@ def test_eval_command_writes_results_and_summary(tmp_path: Path) -> None:
     assert code == 0 and "answer-math-en #1" in out.getvalue()
     assert (folder / "summary.md").is_file() and len(load_all(folder)) == 1
     assert "Pre-filter (holdout)" in (folder / "summary.md").read_text(encoding="utf-8")
+
+
+def test_eval_command_refuses_to_resume_into_another_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from deskpilot.evaluation import command
+    from deskpilot.fake_model import ScriptedChatModel
+
+    plan = ai_tool_call("submit_plan", {"subgoals": ["answer"]})
+    done = ai_tool_call("finish", {"summary": "391", "success": True})
+    model = ScriptedChatModel(script=[plan, done])
+    folder = str(tmp_path / "eval")
+    argv = ["eval", "--out", folder, "--only", "answer-math-en"]
+    monkeypatch.setattr(command, "git_commit", lambda: "aaa")
+    assert cli.main(argv, chat_factory=lambda _id: model, stdout=io.StringIO()) == 0
+    monkeypatch.setattr(command, "git_commit", lambda: "bbb")
+    out = io.StringIO()
+    assert cli.main(argv, chat_factory=lambda _id: model, stdout=out) == 2
+    assert "never pooled" in out.getvalue() and "use a new --out folder" in out.getvalue()

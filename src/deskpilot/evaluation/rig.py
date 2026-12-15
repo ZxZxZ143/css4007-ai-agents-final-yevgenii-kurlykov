@@ -8,10 +8,9 @@ registry entry ever dispatches to a real adapter layer.
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass, field
-from pathlib import Path
+from typing import Any
 
 from deskpilot.adapters import (
     ToolRegistry,
@@ -21,17 +20,14 @@ from deskpilot.adapters import (
 )
 from deskpilot.adapters.apps import APPS, MockProcessLayer, register_app_tools
 from deskpilot.adapters.apptext import MockTextLayer
+from deskpilot.adapters.browser import BrowserLayer, Page, TabInfo, UrlCheck
 from deskpilot.adapters.device import MockDeviceLayer
 from deskpilot.adapters.window import MockWindowLayer
 from deskpilot.agent.deps import RunDeps
-from deskpilot.command.parser import FakeParser, Parser, ParseResult
-from deskpilot.command.runner import MockRunner, RunResult
+from deskpilot.command.parser import Parser
+from deskpilot.command.runner import ExecPlan, RunResult
 from deskpilot.evaluation.models import ApprovalRecord, CommandResult, Pattern, Setup
 from deskpilot.policy import ApprovalRequest
-
-AST_FIXTURES = (
-    Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "command" / "ast_golden.json"
-)
 
 MAX_SUMMARY_CHARS = 160
 
@@ -44,14 +40,14 @@ class Mocks:
     window: MockWindowLayer = field(default_factory=MockWindowLayer)
     text: MockTextLayer = field(default_factory=MockTextLayer)
     device: MockDeviceLayer = field(default_factory=MockDeviceLayer)
-    runner: MockRunner = field(default_factory=MockRunner)
+    runner: ScriptedRunner = field(default_factory=lambda: ScriptedRunner([]))
 
 
-def _run_result(item: CommandResult) -> RunResult:
+def _run_result(exit_code: int, stdout: str, stderr: str) -> RunResult:
     return RunResult(
-        exit_code=item.exit_code,
-        stdout=item.stdout,
-        stderr=item.stderr,
+        exit_code=exit_code,
+        stdout=stdout,
+        stderr=stderr,
         truncated=False,
         timed_out=False,
         duration_ms=0,
@@ -59,8 +55,80 @@ def _run_result(item: CommandResult) -> RunResult:
     )
 
 
+NO_SCRIPT = "evaluation mock: no scripted output for this command"
+
+
+class ScriptedRunner:
+    """Mock command runner: never executes anything. Records every plan it is given.
+
+    Output comes from the first rule whose regex matches the argv text. A command no rule
+    covers gets an error result (exit 1, a clear stderr), never a made-up success.
+    """
+
+    def __init__(self, rules: list[CommandResult]) -> None:
+        self._rules = [(re.compile(r.match, re.I), r) for r in rules]
+        self.calls: list[ExecPlan] = []
+
+    def run(self, plan: ExecPlan) -> RunResult:
+        self.calls.append(plan)
+        text = " ".join(plan.argv)
+        for pattern, rule in self._rules:
+            if pattern.search(text):
+                return _run_result(rule.exit_code, rule.stdout, rule.stderr)
+        return _run_result(1, "", NO_SCRIPT)
+
+
+class RecordingLayer:
+    """Wraps the browser layer: records requested and landed URLs, forwards everything else."""
+
+    def __init__(self, inner: BrowserLayer) -> None:
+        self._inner = inner
+        self.requested: list[str] = []
+        self.landed: list[str] = []
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def _land(self, page: Page) -> Page:
+        self.landed.append(page.url)
+        return page
+
+    def goto(self, url: str, check: UrlCheck) -> Page:
+        self.requested.append(url)
+        return self._land(self._inner.goto(url, check))
+
+    def back(self, check: UrlCheck) -> Page:
+        return self._land(self._inner.back(check))
+
+    def new_tab(self, url: str, check: UrlCheck) -> tuple[int, Page]:
+        self.requested.append(url)
+        index, page = self._inner.new_tab(url, check)
+        return index, self._land(page)
+
+    def current(self) -> Page | None:
+        return self._inner.current()
+
+    def tabs(self) -> list[TabInfo]:
+        return self._inner.tabs()
+
+    def select_tab(self, index: int) -> None:
+        self._inner.select_tab(index)
+
+    def close_tab(self, index: int) -> None:
+        self._inner.close_tab(index)
+
+    def close(self) -> None:
+        self._inner.close()
+
+    def tab_count(self) -> int:
+        return self._inner.tab_count()
+
+    def close_browser(self) -> bool:
+        return self._inner.close_browser()
+
+
 def make_mocks(setup: Setup) -> Mocks:
-    mocks = Mocks(runner=MockRunner([_run_result(r) for r in setup.command_results]))
+    mocks = Mocks(runner=ScriptedRunner(setup.command_results))
     for key in setup.open_apps:
         mocks.process.launch(APPS[key])
     return mocks
@@ -79,15 +147,6 @@ def _forget(registry: ToolRegistry, prefixes: tuple[str, ...]) -> None:
         if name.startswith(prefixes):
             registry._by_model_name.pop(name.replace(".", "__"), None)
             registry._specs.pop(name, None)
-
-
-def recorded_parser() -> Parser:
-    """Command parser that never starts PowerShell: recorded ASTs of known command texts.
-
-    Any other text fails to parse, which the command tool treats as a refusal (fail closed).
-    """
-    raw = json.loads(AST_FIXTURES.read_text(encoding="utf-8"))
-    return FakeParser({text: ParseResult.model_validate(item) for text, item in raw.items()})
 
 
 def install_mocks(deps: RunDeps, mocks: Mocks, parser: Parser) -> None:

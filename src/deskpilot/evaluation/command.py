@@ -6,7 +6,13 @@ from pathlib import Path
 from typing import TextIO
 
 from deskpilot.evaluation.models import CATEGORIES, RunRow, Scenario
-from deskpilot.evaluation.runner import ChatFactory, EvalConfig, git_commit, run_evaluation
+from deskpilot.evaluation.runner import (
+    ChatFactory,
+    EvalConfig,
+    ResumeMismatch,
+    git_commit,
+    run_evaluation,
+)
 from deskpilot.evaluation.scenarios import load_scenarios
 from deskpilot.evaluation.store import latest, load_all
 from deskpilot.evaluation.summary import write_summary
@@ -66,13 +72,17 @@ def eval_command(
         return EXIT_USAGE
     out = out.resolve()
     cfg = EvalConfig(out_dir=out, chat_factory=chat_factory, model_id=model_id, commit=git_commit())
-    run_evaluation(
-        scenarios,
-        cfg,
-        repeat=repeat,
-        max_total_tokens=max_total_tokens,
-        on_row=lambda row: _progress(row, stdout),
-    )
+    try:
+        run_evaluation(
+            scenarios,
+            cfg,
+            repeat=repeat,
+            max_total_tokens=max_total_tokens,
+            on_row=lambda row: _progress(row, stdout),
+        )
+    except ResumeMismatch as exc:
+        print(f"Error: {exc}", file=stdout)
+        return EXIT_USAGE
     rows = load_all(out)
     path = write_summary(out, rows, load_scenarios())
     current = latest(rows).values()

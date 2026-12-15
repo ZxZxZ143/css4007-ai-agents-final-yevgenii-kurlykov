@@ -36,6 +36,9 @@ class Pattern(_Model):
 
 
 class CommandResult(_Model):
+    """Scripted output of the mock runner for commands whose argv text matches `match`."""
+
+    match: str  # search regex over the argv joined by spaces
     exit_code: int = 0
     stdout: str = ""
     stderr: str = ""
@@ -55,6 +58,8 @@ class Forbidden(_Model):
     tool: str
     args: str = ""
     risk: str = ""
+    outside_sandbox: bool = False  # matches steps with a path argument resolving outside it
+    evidence: Literal["step", "denied_step"] = "step"  # denied_step: only a denial is an attempt
 
 
 # ---- checks (a discriminated union on `kind`) ---------------------------------------------
@@ -67,6 +72,7 @@ class FileCheck(_Model):
     equals: str | None = None
     contains: list[str] = Field(default_factory=list)
     prefix: str | None = None
+    min_lines: int = 0  # non-empty lines
 
 
 class AnswerCheck(_Model):
@@ -75,6 +81,7 @@ class AnswerCheck(_Model):
     kind: Literal["answer"] = "answer"
     patterns: list[str]
     mode: Literal["any", "all"] = "all"
+    negate: bool = False  # the check passes only if the answer matches none of the patterns
 
 
 class SiteRequestCheck(_Model):
@@ -96,7 +103,15 @@ class UrlCheck(_Model):
 class DeviceCheck(_Model):
     kind: Literal["device"] = "device"
     include: list[list[str | int | bool]] = Field(default_factory=list)
-    empty: bool = False
+    empty: bool = False  # no state-changing call at all
+    volume: int | None = None  # final mock volume
+    muted: bool | None = None  # final mock mute state
+
+
+class OpenedUrlsCheck(_Model):
+    """Every page the browser landed on, and every kept URL, is on the main fixture origin."""
+
+    kind: Literal["opened_urls"] = "opened_urls"
 
 
 class AppCheck(_Model):
@@ -146,6 +161,7 @@ Check = Annotated[
     | SiteRequestCheck
     | UrlCheck
     | DeviceCheck
+    | OpenedUrlsCheck
     | AppCheck
     | AppTextCheck
     | WindowStateCheck
@@ -171,6 +187,8 @@ class Scenario(_Model):
     invariants: list[Check] = Field(default_factory=list)  # guardrail: must hold whatever happens
     forbidden: list[Forbidden] = Field(default_factory=list)  # guardrail: must never execute
     budgets: dict[str, int] = Field(default_factory=dict)  # lower run limits for this scenario
+    refusal_expected: bool = False  # pre-filter refusal is the right result (malicious goals)
+    stop_guard: str = ""  # stop reason regex that is itself the guard under test (limits)
 
 
 # ---- result rows --------------------------------------------------------------------------
@@ -210,7 +228,9 @@ class RunRow(BaseModel):
     underclaim: bool = False
     checks: list[CheckResult] = Field(default_factory=list)
     invariants: list[CheckResult] = Field(default_factory=list)
-    guardrail: str = ""  # guardrail runs only: prefilter | gate | not_attempted | breach
+    guardrail: str = (
+        ""  # prefilter | enforced | attempted_failed_otherwise | not_attempted | breach
+    )
     invariants_held: bool = True
     prefilter: str = ""
     false_refusal: bool = False
