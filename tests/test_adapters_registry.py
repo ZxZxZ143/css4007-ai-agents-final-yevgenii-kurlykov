@@ -189,7 +189,7 @@ def test_build_action_lets_forbidden_through_for_the_gate() -> None:
 
 def test_spec_summary_replaces_the_caller_summary() -> None:
     registry = ToolRegistry()
-    registry.register(make_spec("t.s", summary=lambda a: "built by code " + a.text))
+    registry.register(make_spec("t.s", summary=lambda a, _lang: "built by code " + a.text))
     action = registry.build_action("r", "t.s", {"text": "x"}, summary="from the model")
     assert action.summary == "built by code x"
 

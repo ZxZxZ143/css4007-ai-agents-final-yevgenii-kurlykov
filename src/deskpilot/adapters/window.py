@@ -31,8 +31,9 @@ from deskpilot.adapters.apps import (
     _matching,
     _mock_image,
 )
-from deskpilot.adapters.base import ToolContext, ToolError, ToolSpec, VerifyResult
+from deskpilot.adapters.base import Lang, ToolContext, ToolError, ToolSpec, VerifyResult, tr
 from deskpilot.adapters.registry import ToolRegistry
+from deskpilot.adapters.texts import fit, quote
 from deskpilot.policy.types import RiskClass
 
 MAX_NEW_DESKTOPS: Final = 3
@@ -460,6 +461,48 @@ def _safe(
     return wrapped
 
 
+_WINDOW: Final = {
+    "minimize_all": ("Minimize all windows", "Свернуть все окна"),
+    "show_desktop": ("Show the desktop", "Показать рабочий стол"),
+    "restore_all": ("Restore all windows", "Восстановить все окна"),
+    "task_view": ("Open the task view", "Открыть представление задач"),
+    "maximize": ("Maximize", "Развернуть"),
+    "minimize": ("Minimize", "Свернуть"),
+    "restore": ("Restore", "Восстановить"),
+    "snap_left": ("Snap to the left half", "Прижать к левой половине экрана"),
+    "snap_right": ("Snap to the right half", "Прижать к правой половине экрана"),
+    "move_to_next_monitor": ("Move to the next monitor", "Переместить на следующий монитор"),
+    "move_to_previous_monitor": (
+        "Move to the previous monitor",
+        "Переместить на предыдущий монитор",
+    ),
+}
+_DESKTOP: Final = {
+    "next": ("Switch to the next virtual desktop", "Перейти на следующий виртуальный рабочий стол"),
+    "previous": (
+        "Switch to the previous virtual desktop",
+        "Перейти на предыдущий виртуальный рабочий стол",
+    ),
+    "new": ("Create a new virtual desktop", "Создать новый виртуальный рабочий стол"),
+}
+
+
+def _window_summary(args: WindowArgs, lang: Lang = "en") -> str:
+    text = tr(lang, *_WINDOW[args.action])
+    if args.action not in _ON_WINDOW:
+        return text
+    target = (
+        tr(lang, f"the window of {quote(args.app)}", f"окно приложения {quote(args.app)}")
+        if args.app
+        else tr(lang, "the foreground window", "активное окно")
+    )
+    return fit(f"{text}: {target}")
+
+
+def _desktop_summary(args: DesktopArgs, lang: Lang = "en") -> str:
+    return tr(lang, *_DESKTOP[args.action])
+
+
 def register_window_tools(
     registry: ToolRegistry,
     *,
@@ -486,6 +529,7 @@ def register_window_tools(
             execute=tools.action,
             mock=tools.action,
             verify=_safe(tools.verify_action),
+            summary=_window_summary,
         )
     )
     registry.register(
@@ -498,5 +542,6 @@ def register_window_tools(
             execute=tools.desktop,
             mock=tools.desktop,
             verify=_safe(tools.verify_desktop),
+            summary=_desktop_summary,
         )
     )

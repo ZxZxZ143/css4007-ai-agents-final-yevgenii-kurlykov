@@ -24,8 +24,9 @@ from typing import TYPE_CHECKING, Any, Final, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from deskpilot.adapters.base import ToolContext, ToolError, ToolSpec, VerifyResult
+from deskpilot.adapters.base import Lang, ToolContext, ToolError, ToolSpec, VerifyResult, tr
 from deskpilot.adapters.registry import ToolRegistry
+from deskpilot.adapters.texts import fit, quote
 from deskpilot.policy.types import RiskClass
 from deskpilot.router import _DENIED_APPS, TOOL_APP_OPEN
 
@@ -641,6 +642,18 @@ def _safe(
     return wrapped
 
 
+def _close_summary(args: AppArgs, lang: Lang = "en") -> str:
+    return fit(
+        tr(
+            lang,
+            f"Close the windows of {quote(args.app)} (up to {MAX_CLOSE_WINDOWS}); "
+            "unsaved work in them may be lost",
+            f"Закрыть окна приложения {quote(args.app)} (не более {MAX_CLOSE_WINDOWS}); "
+            "несохранённая работа в них может быть потеряна",
+        )
+    )
+
+
 def register_app_tools(
     registry: ToolRegistry,
     *,
@@ -699,5 +712,6 @@ def register_app_tools(
                 execute=run,
                 mock=run,
                 verify=_safe(check),
+                summary=_close_summary if name == TOOL_APP_CLOSE else None,
             )
         )

@@ -51,6 +51,7 @@ body {
 #island[data-tone="think"] { --glow: rgba(var(--accent-rgb), .1); }
 #island[data-tone="chat"] { --glow: rgba(var(--accent-rgb), .04); }
 #island[data-tone="warn"] { --glow: rgba(var(--warn-rgb), .18); }
+#island[data-tone="ask"] { --glow: rgba(var(--accent-rgb), .12); }
 #island[data-tone="err"] { --glow: rgba(var(--err-rgb), .18); }
 
 .view {
@@ -257,3 +258,29 @@ details.steps[open] summary .chev { transform: rotate(90deg); }
 .ap-note { font-size: 12px; color: var(--muted); margin: 0 0 8px; overflow-wrap: anywhere; }
 .ap-mic { width: 34px; flex: none !important; padding: 0; background: var(--accent3); color: var(--accent-ink); border: 0; }
 .ap-mic[data-voice="listening"] { background: var(--rec); color: #fff; }
+
+/* agent question: neutral card, unlike the orange approval card */
+.ask {
+  align-self: stretch; border-radius: 10px; padding: 12px 14px; border: 1px solid rgba(var(--accent-rgb), .22);
+  background: var(--s1); animation: fadeUp .5s var(--spring-soft) both;
+}
+.ask-head { display: flex; align-items: center; gap: 9px; font-size: 13.5px; font-weight: 600; }
+.ask-head .ic { width: 22px; height: 22px; border-radius: 50%; background: var(--accent3); color: var(--accent-ink);
+  display: grid; place-items: center; font-size: 12px; font-weight: 700; }
+.ask-q { margin: 10px 0; font-size: 14px; line-height: 1.45; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask-opts { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.ask-opt { max-width: 100%; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--s2);
+  color: var(--text); font: 500 12.5px var(--font); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask-opt:hover { background: var(--s3); }
+.ask-row { display: flex; gap: 8px; }
+.ask-in { flex: 1; min-width: 0; height: 34px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--s2); color: var(--text); font: 13px var(--font); outline: 0; }
+.ask-in:focus { border-color: rgba(var(--accent-rgb), .5); }
+.ask-send { width: 34px; height: 34px; flex: none; border-radius: 8px; border: 0; background: var(--accent3);
+  color: var(--accent-ink); font: 600 15px var(--font); cursor: pointer; }
+.ask button:disabled, .ask input:disabled { opacity: .5; cursor: default; }
+.ask .ap-timer i { background: var(--accent); }
+.ask button:focus-visible, .speak-btn:focus-visible { outline: 2px solid var(--accent3); outline-offset: 2px; }
+.speak-btn { height: 30px; padding: 0 9px; border-radius: 8px; border: 0; background: rgba(var(--accent-rgb), .12);
+  color: var(--text); display: grid; place-items: center; cursor: pointer; animation: breathe 1.4s ease-in-out infinite; }
+.speak-btn[hidden] { display: none; }

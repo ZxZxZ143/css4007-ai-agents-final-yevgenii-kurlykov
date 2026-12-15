@@ -24,6 +24,7 @@ from deskpilot.ui.protocol import UiEvent
 if TYPE_CHECKING:
     from deskpilot.ui.settings_window import SettingsService
     from deskpilot.voice.controller import VoiceOptions
+    from deskpilot.voice.tts import SpeechOutput
 
 WINDOW_TITLE = "DeskPilot Island"
 WINDOW_CSS_W, WINDOW_CSS_H = 500, 660  # fits the largest state (chat panel 468 x 600)
@@ -291,12 +292,18 @@ class SessionHolder:
     the new session continues the same dialog.
     """
 
-    def __init__(self, factory: SessionFactory, sink: Callable[[UiEvent], None]) -> None:
+    def __init__(
+        self,
+        factory: SessionFactory,
+        sink: Callable[[UiEvent], None],
+        speech: SpeechOutput | None = None,
+    ) -> None:
         self._factory = factory
         self._sink = sink
+        self._speech = speech
         self._lock = threading.Lock()
         self._stale = False
-        self._current = factory(sink)
+        self._current = self._make()
 
     @property
     def busy(self) -> bool:
@@ -304,6 +311,23 @@ class SessionHolder:
 
     def start(self) -> None:
         self._current.start()
+
+    @property
+    def awaiting_answer(self) -> bool:
+        return bool(getattr(self._current, "awaiting_answer", False))
+
+    def answer_question(self, text: str) -> bool:
+        """A spoken answer to the current question only (never an approval)."""
+        with self._lock:
+            session = self._current
+        answer = getattr(session, "answer_question", None)
+        return bool(answer(text)) if answer is not None else False
+
+    def _make(self) -> SessionLike:
+        session = self._factory(self._sink)
+        if self._speech is not None and hasattr(session, "set_speech"):
+            session.set_speech(self._speech)
+        return session
 
     def settings_saved(self) -> None:
         self._stale = True
@@ -327,7 +351,7 @@ class SessionHolder:
         if self._current.busy:
             return
         try:
-            fresh = self._factory(self._sink)
+            fresh = self._make()
         except Exception:  # keep the old session; the next goal tries again
             return
         old, self._current, self._stale = self._current, fresh, False
@@ -391,6 +415,7 @@ class ScriptedSession:
         self._sink = sink
         self._answered = threading.Event()
         self._approval_id = "smoke-1"
+        self._question_id = "smoke-q1"
 
     @property
     def busy(self) -> bool:
@@ -415,6 +440,18 @@ class ScriptedSession:
         for step, status in enumerate(("thinking", "started", "ok")):
             sink(protocol.Progress(run_id="r1", step=step, tool="files.list", status=status))
             pause(0.6)
+        sink(
+            protocol.QuestionAsk(
+                question_id=self._question_id,
+                run_id="r1",
+                question="Какой файл удалить?",
+                options=("old.txt", "new.txt"),
+                expires_at="2099-01-01T00:00:00+00:00",
+            )
+        )
+        pause(0.6)
+        sink(protocol.QuestionDone(question_id=self._question_id, reason="timeout"))
+        sink(protocol.Say(run_id="r1", text="Нужно подтверждение удаления."))
         sink(
             protocol.ApprovalAsk(
                 approval_id=self._approval_id,
@@ -457,6 +494,7 @@ def run_ui(
     hotkey_spec: str = DEFAULT_HOTKEY,
     settings_service: SettingsService | None = None,
     voice: VoiceOptions | None = None,
+    speech: SpeechOutput | None = None,
 ) -> int:
     """Open the island and block until it closes. `smoke` seconds: scripted session, then exit."""
     import webview  # lazy: the `ui` extra is optional
@@ -470,7 +508,7 @@ def run_ui(
     if smoke:
         session = ScriptedSession(pump.push)
     else:
-        session = holder = SessionHolder(session_factory, pump.push)
+        session = holder = SessionHolder(session_factory, pump.push, speech)
     shell = WindowShell()
     controller: VoiceLike | None = None
     if voice is not None and not smoke:
@@ -554,4 +592,6 @@ def run_ui(
     finally:
         lifecycle.cleanup()
         pump.detach()
+        if speech is not None:
+            speech.close()  # the session stopped it already; this releases the engine
     return 0

@@ -13,6 +13,7 @@ from pydantic import BaseModel, ValidationError
 from deskpilot.adapters.base import (
     MAX_ERROR_CHARS,
     TOOL_NAME_PATTERN,
+    Lang,
     ToolContext,
     ToolError,
     ToolErrorInfo,
@@ -66,7 +67,8 @@ def _to_tool_error(exc: Exception) -> ToolError:
 
 
 class ToolRegistry:
-    def __init__(self) -> None:
+    def __init__(self, language: Lang = "en") -> None:
+        self.language: Lang = language  # the language of the approval texts built by the tools
         self._specs: dict[str, ToolSpec] = {}
         self._by_model_name: dict[str, str] = {}
 
@@ -171,7 +173,7 @@ class ToolRegistry:
         ):
             raise ToolError("internal", "tool risk exceeds its declared maximum")
         if spec.summary is not None:
-            summary = spec.summary(args)
+            summary = spec.summary(args, self.language)
         return ActionRequest(
             run_id=run_id,
             tool=spec.name,

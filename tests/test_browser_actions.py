@@ -170,7 +170,7 @@ def test_contact_form_needs_approval_and_shows_everything(tmp_path: Path) -> Non
     for part in ("shop.example", "label on the page", "Your name", '"Ann"', '"Hello there"'):
         assert part in text
     assert "Send message" in text and "Billing" in text
-    assert "Подтвердить:" in bed.asked[0].display_text and text in bed.asked[0].display_text
+    assert "Approve:" in bed.asked[0].display_text and text in bed.asked[0].display_text
     assert bed.submissions == [
         Submission("POST", SHOP + "thanks", {"name": "Ann", "message": "Hello there", "topic": "b"})
     ]

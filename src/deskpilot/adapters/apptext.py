@@ -27,8 +27,9 @@ from deskpilot.adapters.apps import (
     _app_spec,
     _matching,
 )
-from deskpilot.adapters.base import ToolContext, ToolError, ToolSpec, VerifyResult
+from deskpilot.adapters.base import Lang, ToolContext, ToolError, ToolSpec, VerifyResult, tr
 from deskpilot.adapters.registry import ToolRegistry
+from deskpilot.adapters.texts import fit, quote
 from deskpilot.policy.types import RiskClass
 
 TOOL_APP_TYPE_TEXT: Final = "app.type_text"
@@ -429,10 +430,17 @@ class TextTools:
         return VerifyResult(ok=ok, detail="typed text is in the document" if ok else "text differs")
 
 
-def _summary(args: TypeTextArgs) -> str:
-    shown = args.text[:_SUMMARY_CHARS]
-    more = "..." if len(args.text) > _SUMMARY_CHARS else ""
-    return f"Type into {args.app} ({args.mode}, {len(args.text)} chars): {shown}{more}"
+def _summary(args: TypeTextArgs, lang: Lang = "en") -> str:
+    more = "\u2026" if len(args.text) > _SUMMARY_CHARS else ""
+    shown = quote(args.text[:_SUMMARY_CHARS] + more, _SUMMARY_CHARS + 1)
+    mode = tr(lang, args.mode, {"append": "в конец", "replace": "заменить всё"}[args.mode])
+    return fit(
+        tr(
+            lang,
+            f"Type into {quote(args.app)} ({mode}, {len(args.text)} chars): {shown}",
+            f"Ввести в {quote(args.app)} ({mode}, символов: {len(args.text)}): {shown}",
+        )
+    )
 
 
 def _safe(check: Callable[[Any, Any, ToolContext], VerifyResult]) -> Callable[..., VerifyResult]:

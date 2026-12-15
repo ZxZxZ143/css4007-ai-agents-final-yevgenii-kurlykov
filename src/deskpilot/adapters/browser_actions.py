@@ -22,7 +22,15 @@ from typing import Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from deskpilot.adapters.base import ToolContext, ToolError, ToolOutcome, ToolSpec, VerifyResult
+from deskpilot.adapters.base import (
+    Lang,
+    ToolContext,
+    ToolError,
+    ToolOutcome,
+    ToolSpec,
+    VerifyResult,
+    tr,
+)
 from deskpilot.adapters.browser import (
     LISTING_CHARS,
     TOOL_LINKS,
@@ -88,6 +96,17 @@ _NOT_TEXT_KINDS: Final = frozenset(
     {"link", "button", "select", "checkbox", "radio", "tab", "summary", "menuitem"}
 )
 _SUMMARY_MAX: Final = 500
+_KIND_RU: Final = {
+    "link": "ссылку",
+    "button": "кнопку",
+    "checkbox": "флажок",
+    "radio": "переключатель",
+    "select": "список",
+    "tab": "вкладку",
+    "menuitem": "пункт меню",
+    "summary": "раскрывающийся блок",
+}
+_KIND_RU_NOM: Final = {"checkbox": "флажок", "radio": "переключатель"}
 _LABEL_IN_SUMMARY: Final = 60
 
 
@@ -348,10 +367,10 @@ class InteractiveTools:
     # -- approval text -----------------------------------------------------------------------
 
     @staticmethod
-    def _label(el: Element) -> str:
+    def _label(el: Element, lang: Lang) -> str:
         shown = page_label(el.label or el.info.text or el.info.placeholder, _LABEL_IN_SUMMARY)
-        shown = shown.replace("«", "'").replace("»", "'")
-        return f"label on the page: «{shown}»"
+        shown = shown.replace("\u00ab", "'").replace("\u00bb", "'")
+        return tr(lang, "label on the page: ", "подпись на странице: ") + f"\u00ab{shown}\u00bb"
 
     @staticmethod
     def _full_label(el: Element) -> str:
@@ -361,22 +380,42 @@ class InteractiveTools:
         return f"\u00ab{plain}\u00bb"
 
     @staticmethod
-    def _where(el: Element) -> str:
+    def _where(el: Element, lang: Lang) -> str:
         """Where the action sends the user, when that is another site or window than the page."""
         info = el.info
         page = host_of(info.page_url)
         parts = []
         if info.href and host_of(info.href) != page:
-            parts.append(f"Link goes to {host_of(info.href)}.")
+            parts.append(
+                tr(
+                    lang,
+                    f"Link goes to {host_of(info.href)}.",
+                    f"Ссылка ведёт на {host_of(info.href)}.",
+                )
+            )
         if info.in_form or info.formaction:
             actions = (info.formaction, info.default_button_formaction, info.form_action)
             hosts = list(dict.fromkeys(host_of(a) for a in actions if a))
-            method = info.formmethod or info.default_button_formmethod or info.form_method or "get"
+            method = (
+                info.formmethod or info.default_button_formmethod or info.form_method or "get"
+            ).upper()
             for host in hosts:
                 if host != page:
-                    parts.append(f"Form goes to {host} ({method.upper()}).")
+                    parts.append(
+                        tr(
+                            lang,
+                            f"Form goes to {host} ({method}).",
+                            f"Форма отправляется на {host} ({method}).",
+                        )
+                    )
         if info.formtarget.strip().lower() not in ("", "_self"):
-            parts.append("The result opens in another window or frame.")
+            parts.append(
+                tr(
+                    lang,
+                    "The result opens in another window or frame.",
+                    "Результат откроется в другом окне или фрейме.",
+                )
+            )
         return " ".join(parts)
 
     @staticmethod
@@ -385,81 +424,98 @@ class InteractiveTools:
             raise ToolError("invalid_args", "too long to show in the approval; use shorter input")
         return text
 
-    def click_summary(self, args: RefArgs) -> str:
+    def click_summary(self, args: RefArgs, lang: Lang = "en") -> str:
         el = self._lookup(args.ref)
         host = host_of(el.info.page_url)
+        what = tr(lang, el.kind, _KIND_RU.get(el.kind, f"элемент «{el.kind}»"))
+        head = tr(lang, f"Click {what} on {host}", f"Нажать {what} на {host}")
         if self._click_verdict(el).risk is not RiskClass.DANGEROUS:
-            return f"Click {el.kind} on {host}"
-        return self._fit(f"Click {el.kind} on {host}. {self._label(el)}. {self._where(el)}".strip())
+            return head
+        return self._fit(f"{head}. {self._label(el, lang)}. {self._where(el, lang)}".strip())
 
-    def type_summary(self, args: TypeArgs) -> str:
+    def type_summary(self, args: TypeArgs, lang: Lang = "en") -> str:
         el = self._text_element(args.ref)
         host = host_of(el.info.page_url)
+        head = tr(lang, f"Type into {el.kind} on {host}", f"Ввести текст в поле на {host}")
         if self.type_risk(args) is not RiskClass.DANGEROUS:
-            return f"Type into {el.kind} on {host}"
-        enter = " Then press Enter." if args.submit else ""
+            return head
+        enter = tr(lang, " Then press Enter.", " Затем нажать Enter.") if args.submit else ""
         text = (
-            f"Type into {el.kind} on {host}. {self._label(el)}. Exact text: "
-            f"{literal(args.text)}.{enter} {self._where(el)}"
+            f"{head}. {self._label(el, lang)}. "
+            + tr(lang, "Exact text: ", "Точный текст: ")
+            + f"{literal(args.text)}.{enter} {self._where(el, lang)}"
         )
         return self._fit(text.strip())
 
-    def select_summary(self, args: SelectArgs) -> str:
+    def select_summary(self, args: SelectArgs, lang: Lang = "en") -> str:
         el = self._select_element(args.ref, args.option)
         host = host_of(el.info.page_url)
         if classify_select(el.info).risk is not RiskClass.DANGEROUS:
-            return f"Select an option on {host}"
-        return self._fit(
-            f"Select {literal(args.option)} in a list on {host}. {self._label(el)}. "
-            f"{self._where(el)}".strip()
+            return tr(lang, f"Select an option on {host}", f"Выбрать пункт списка на {host}")
+        head = tr(
+            lang,
+            f"Select {literal(args.option)} in a list on {host}",
+            f"Выбрать {literal(args.option)} в списке на {host}",
         )
+        return self._fit(f"{head}. {self._label(el, lang)}. {self._where(el, lang)}".strip())
 
-    def fill_summary(self, args: FillFormArgs) -> str:
+    def fill_summary(self, args: FillFormArgs, lang: Lang = "en") -> str:
         risk = _worst(self._fill_verdicts(args)).risk
         first = self._lookup(args.fields[0].ref)
         host = host_of(first.info.page_url)
         if risk is RiskClass.FORBIDDEN:
-            return f"Fill a form on {host}"
+            return tr(lang, f"Fill a form on {host}", f"Заполнить форму на {host}")
         parts = []
         for field in args.fields:
             el = self._lookup(field.ref)
             if el.kind in ("checkbox", "radio") and el.info.tag == "input":
-                parts.append(f"{el.kind} {self._full_label(el)} = {field.value}")
+                kind = tr(lang, el.kind, _KIND_RU_NOM.get(el.kind, el.kind))
+                parts.append(f"{kind} {self._full_label(el)} = {field.value}")
             else:
-                parts.append(f"{self._label(el)} = {literal(field.value)}")
+                parts.append(f"{self._label(el, lang)} = {literal(field.value)}")
         tail = ""
         if args.submit_ref:
             submit = self._lookup(args.submit_ref)
-            tail = f" Then click: {self._label(submit)}. {self._where(submit)}"
+            then = tr(lang, "Then click: ", "Затем нажать: ")
+            tail = f" {then}{self._label(submit, lang)}. {self._where(submit, lang)}"
         elif first.info.in_form:
-            tail = f" {self._where(first)}"
-        return self._fit(f"Fill a form on {host}: {'; '.join(parts)}.{tail}".strip())
+            tail = f" {self._where(first, lang)}"
+        head = tr(lang, f"Fill a form on {host}: ", f"Заполнить форму на {host}: ")
+        return self._fit(f"{head}{'; '.join(parts)}.{tail}".strip())
 
-    def download_summary(self, args: DownloadArgs) -> str:
+    def _saved_into(self, lang: Lang) -> str:
+        folder = _folder_label(download_dir(self._b.settings))
+        return tr(
+            lang,
+            f"It is saved into the folder \u00ab{folder}\u00bb.",
+            f"Файл сохраняется в папку \u00ab{folder}\u00bb.",
+        )
+
+    def download_summary(self, args: DownloadArgs, lang: Lang = "en") -> str:
         if args.ref is None:
-            return self._download_url_summary(args)
+            return self._download_url_summary(args, lang)
         el = self._lookup(args.ref)
         host = host_of(el.info.page_url)
         if self.download_risk(args) is RiskClass.FORBIDDEN:
-            return f"Download from {host}"
-        folder = _folder_label(download_dir(self._b.settings))
-        return self._fit(
-            f"Download a file from {host}. {self._label(el)}. {self._where(el)} "
-            f"It is saved into the folder \u00ab{folder}\u00bb.".replace("  ", " ")
-        )
+            return tr(lang, f"Download from {host}", f"Скачать с {host}")
+        head = tr(lang, f"Download a file from {host}", f"Скачать файл с {host}")
+        where = self._where(el, lang)
+        text = f"{head}. {self._label(el, lang)}. {where} {self._saved_into(lang)}"
+        return self._fit(text.replace("  ", " "))
 
-    def _download_url_summary(self, args: DownloadArgs) -> str:
+    def _download_url_summary(self, args: DownloadArgs, lang: Lang) -> str:
         url, _ = self._address(args)
         host = host_of(url)
         verdict = self._download_verdict(args)
         if verdict.risk is RiskClass.FORBIDDEN:
-            return f"Download from {host}"
-        what = "the document open in the current tab" if args.url is None else "a file"
+            return tr(lang, f"Download from {host}", f"Скачать с {host}")
+        if args.url is None:
+            what = tr(lang, "the document open in the current tab", "документ из текущей вкладки")
+        else:
+            what = tr(lang, "a file", "файл")
         exact = f": {literal(url)}" if verdict.risk is RiskClass.DANGEROUS else ""
-        folder = _folder_label(download_dir(self._b.settings))
-        return self._fit(
-            f"Download {what} from {host}{exact}. It is saved into the folder \u00ab{folder}\u00bb."
-        )
+        head = tr(lang, f"Download {what} from {host}", f"Скачать {what} с {host}")
+        return self._fit(f"{head}{exact}. {self._saved_into(lang)}")
 
     # -- tools -------------------------------------------------------------------------------
 

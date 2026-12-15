@@ -569,7 +569,7 @@ def test_close_browser_approval_shows_the_tab_count(tmp_path: Path) -> None:
 
     root = tmp_path / "sandbox"
     root.mkdir()
-    settings = Settings(allowed_roots=(root,), sandbox_dir=root, browser="profile")
+    settings = Settings(allowed_roots=(root,), sandbox_dir=root, browser="profile", language="en")
     layer = MockBrowserLayer({"https://example.com/": (200, "<title>E</title>")})
     layer.goto("https://example.com/", lambda url: url)
     asked: list[Any] = []

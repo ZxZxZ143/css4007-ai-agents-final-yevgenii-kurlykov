@@ -15,6 +15,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from deskpilot import __version__
 from deskpilot.agent import RunResult, build_deps, run_goal
 from deskpilot.agent.deps import WebHooks
+from deskpilot.agent.dialog import MAX_ANSWER_CHARS, UserAnswer, UserQuestion
 from deskpilot.agent.runner import PREFILTER_REFUSED, report_for
 from deskpilot.agent.session import SessionStore
 from deskpilot.cache import RecipeCache
@@ -43,6 +44,7 @@ _TEXT = {
         "no_key": "Ошибка: не задан OPENAI_API_KEY. Добавьте его в файл .env или в окружение.",
         "interrupted": "Остановлено пользователем",
         "trace": "Трассировка",
+        "answer": "Ответ (номер или текст, пустая строка: без ответа): ",
     },
     "en": {
         "approve": "Approve? [y/N] ",
@@ -51,6 +53,7 @@ _TEXT = {
         "no_key": "Error: OPENAI_API_KEY is not set. Put it in your .env file or the environment.",
         "interrupted": "Stopped by the user",
         "trace": "Trace",
+        "answer": "Answer (number or text, empty line: no answer): ",
     },
 }
 
@@ -195,6 +198,31 @@ def console_approver(
     return approve
 
 
+class ConsoleChannel:
+    """Questions and messages of the agent on a terminal. An empty line or EOF is no answer."""
+
+    def __init__(self, stdin: TextIO, stdout: TextIO, language: Literal["ru", "en"]) -> None:
+        self._stdin = stdin
+        self._stdout = stdout
+        self._prompt = _TEXT[language]["answer"]
+
+    def ask(self, question: UserQuestion) -> UserAnswer:
+        print(question.question, file=self._stdout)
+        for number, option in enumerate(question.options, 1):
+            print(f"  {number}. {option}", file=self._stdout)
+        print(self._prompt, end="", file=self._stdout, flush=True)
+        line = self._stdin.readline().strip()
+        if not line:
+            return UserAnswer(reason="timeout")
+        if line.isdecimal() and 1 <= int(line) <= len(question.options):
+            line = question.options[int(line) - 1]
+        return UserAnswer(reason="answered", text=line[:MAX_ANSWER_CHARS])
+
+    def say(self, text: str) -> bool:
+        print(text, file=self._stdout)
+        return True
+
+
 def _chat_factory(missing_key: list[bool]) -> ChatFactory:
     def make(model_id: str) -> BaseChatModel:
         try:
@@ -270,6 +298,7 @@ def _run_with(
         trace_path=trace_path,
         cache=cache,
         approver=console_approver(stdin, stdout, settings.language, tty=tty),
+        user=ConsoleChannel(stdin, stdout, settings.language) if tty else None,
         history="" if web is not None else session.history_text(),  # fixture runs stay apart
         web=web,
     )
@@ -282,7 +311,10 @@ def _run_with(
     if args.json:
         print(result.model_dump_json(indent=2), file=stdout)
     else:
-        print(_report(result, settings.language), file=stdout)
+        report = _report(result, settings.language)
+        print(report, file=stdout)
+        if result.speech and result.speech.strip() != report.strip():
+            print(result.speech, file=stdout)
         print(_summary_line(result), file=stdout)
         print(f"{_TEXT[settings.language]['trace']}: {result.trace_path}", file=stdout)
         for url in kept:

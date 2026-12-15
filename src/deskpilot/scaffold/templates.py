@@ -24,7 +24,7 @@ from typing import Final, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from deskpilot.adapters.base import ToolContext, ToolError, ToolSpec, VerifyResult
+from deskpilot.adapters.base import Lang, ToolContext, ToolError, ToolSpec, VerifyResult, tr
 from deskpilot.adapters.registry import ToolRegistry
 from deskpilot.policy.types import RiskClass
 
@@ -87,8 +87,13 @@ $result_call        )
     return run
 
 
-def _${verb}_summary(args: ${Verb}Args) -> str:
-    return f"Run $name.$verb with text {args.text[:80]!r}"
+def _${verb}_summary(args: ${Verb}Args, lang: Lang = "en") -> str:
+    text = args.text[:80]
+    return tr(
+        lang,
+        f"Run $name.$verb with text {text!r}",
+        f"Выполнить $name.$verb с текстом {text!r}",
+    )
 
 
 def _${verb}_verify(
