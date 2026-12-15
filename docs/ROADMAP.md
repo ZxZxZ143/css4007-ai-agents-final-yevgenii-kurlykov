@@ -154,6 +154,27 @@ Student decisions (December 12): separate persistent DeskPilot profile in a visi
 | U-04 | Approval UI (expand, summary, approve/deny, voice) | U-03, V-04 | — | Approval only for the displayed action; timeout denies | PARTIAL (December 3: text approve/deny bound to approval_id, trusted clicks only, timeout and Stop deny; voice pending V-04) |
 | U-05 | Global hotkey and emergency stop | U-03 | — | Stop halts dispatch within one step and is traced | PARTIAL (December 3: Ctrl+Shift+Space / `--hotkey`, Stop cancels before the next model call or tool step with `stopped_by_user`; emergency stop hotkey TODO) |
 
+## M11 — Assistant features (requested by the student, December 16)
+
+Scope decided with the student. Contracts shared by the tasks:
+
+- **Standing permission (grant).** A saved rule "this tool, in this folder tree, without asking". Only the user creates it: the "always allow" button on an approval card, or a typed or spoken phrase that code (never the model) recognizes and that the user confirms once on a card showing the exact scope. Only tools in the code constant `GRANTABLE_TOOLS` (all MODIFY) qualify. Deletion, commands, power, radios, browser actions and every DANGEROUS action still ask each time. A goal flagged by the pre-filter suspends all grants. Once untrusted content was read, only create-only tools (new file, new folder, no overwrite) keep their grant. Rules are stored in the protected DeskPilot folder and can be removed in the settings.
+- **Question to the user.** `ask_user(question, options?)` pauses the run like an approval and returns the user's text to the model. An answer is the user's words, but it never approves an action. It passes the pre-filter.
+- **Speech.** `user.say(text)` shows a bubble and speaks it. `finish` takes an optional short `speech`, apart from the written summary. The model decides. Speech is local (Windows voices) and can be switched off.
+- **Wake phrase.** Default "Джарвис", editable in the settings, recognized locally. Audio is never stored or sent. It starts listening; it never approves anything.
+
+| ID | Task | Depends on | Wave | Review | Acceptance | Status |
+|---|---|---|---|---|---|---|
+| FX-01 | Grants core: store, gate rule, phrase parser | — | 1 | yes | Never covers a dangerous or non-listed tool; unreadable store means no grants; every use traced | IN PROGRESS |
+| FX-02 | Agent dialog: `ask_user`, `user.say`, `finish.speech` | — | 1 | yes | Answer returns to the model; bounded; speech is no evidence of success | IN PROGRESS |
+| FX-03 | Local speech output engine | — | 1 | no | Russian and English offline; interruptible; nothing plays in tests | IN PROGRESS |
+| FX-04 | Wake phrase detector and hands-free capture | — | 1 | yes | False activations measured; ignores DeskPilot's own speech | IN PROGRESS |
+| FX-05 | Adapter generator `deskpilot adapter new`, `docs/ADAPTER_SDK.md` (S-01, S-03); fast path "закрой браузер" | — | 1 | no | Generated adapter passes the conformance kit unchanged; 0 model calls for the close command, approval kept | IN PROGRESS |
+| FX-06 | Island: question card, speech bubble, "always allow" button, grant confirmation; console equivalents | FX-01..FX-04 | 2 | yes | Trusted clicks only; text content only | TODO |
+| FX-07 | Settings and wiring: wake phrase, speech, grants list, emergency stop hotkey | FX-06 | 3 | yes | Stop works while another app has focus | TODO |
+| FX-08 | Approval texts in Russian | FX-05 | 2 | no | Text follows `settings.language`; still built by code from validated args | TODO |
+| FX-09 | Live check with the real model and the student's microphone | FX-07 | 4 | — | Student confirms | TODO |
+
 ## M9 — Additional adapters (on demand, one at a time)
 
 | ID | Task | Depends on | Acceptance | Status |

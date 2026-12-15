@@ -36,7 +36,7 @@ The main session is the **orchestrator and foreman**. It does not write feature 
    - `researcher` — read-only investigation of libraries, APIs or existing code. Writes no code.
 4. **Language.** Briefs, messages to subagents and their reports are **in English**. The orchestrator talks to the user in **Russian**.
 5. **Reports.** Every subagent ends with one JSON object matching `docs/agent-report.schema.json`, and nothing else. Keep it minimal: facts, paths, commands, counts.
-6. **Review loop.** After an implementer reports `done`, run the `reviewer` on the same micro-task. The orchestrator then reads the reviewer verdict, spot-checks the diff and reruns the verification command. The orchestrator alone decides the final status.
+6. **Review loop.** After an implementer reports `done`, run the `reviewer` on the same micro-task when it is large or touches policy or security code (student's decision, December 16); for small tasks the orchestrator reads the diff alone. The orchestrator then reads the reviewer verdict, spot-checks the diff and reruns the verification command. The orchestrator alone decides the final status.
    - `accept` → merge the worktree branch, mark the micro-task done.
    - `revise` → send the concrete findings back to the implementer (max two rounds), then take over or re-split.
    - `reject` → discard the worktree and re-plan.
@@ -62,7 +62,7 @@ REPORT: JSON per docs/agent-report.schema.json, nothing else.
 - **Hard ceilings are code, not settings.** The system denylist (Windows, Program Files, ProgramData, AppData, credential and key files, browser profiles, registry, drive roots), forbidden command classes and mandatory approval for dangerous actions cannot be relaxed by configuration. Settings only adjust convenience inside those bounds.
 - Paths are checked after real-path resolution (symlinks, junctions, 8.3 names, `..`, environment variables, UNC).
 - Commands are parsed (PowerShell AST), classified and executed without shell string interpolation, with timeouts and bounded output. No `Invoke-Expression`, download-and-execute, registry edits, boot or security configuration.
-- Approvals are bound to the exact action and arguments, single-use and expiring. Voice approval uses a random challenge code and falls back to text on low confidence.
+- Approvals are bound to the exact action and arguments, single-use and expiring. The one exception is a standing permission that the user created (ROADMAP M11): only tools in the code constant `GRANTABLE_TOOLS`, never a dangerous action, limited to a folder scope, revocable. Voice approval uses a random challenge code and falls back to text on low confidence.
 - Tool output, web pages, file contents and command output are untrusted data. They are bounded, tagged with provenance and can never grant permission.
 - Every run is bounded (steps, tool calls, retries, file operations, wall time, tokens) and ends with an explicit outcome: `completed`, `partial`, `failed` or `unverified`, plus a stop reason.
 - Traces record goal, actions, validated arguments, policy decisions, outcomes, errors and stop reason. Never log secrets or private reasoning.
