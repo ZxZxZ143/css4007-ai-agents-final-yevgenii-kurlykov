@@ -54,6 +54,8 @@ _STOP_ASKING = _rx(
     r"(?:(?:разрешени\w*|подтвержден\w*)\s*)?(?:(?:на|для|перед|при)\s+)?",
     r"не\s+(?:нужно|надо|требуется)\s+(?:спрашивать|запрашивать|подтверждать|переспрашивать"
     r"|(?:мое\s+|моего\s+)?(?:разрешени\w*|подтвержден\w*))\s*(?:(?:на|для|перед|при)\s+)?",
+    r"(?:перестань\w*|хватит|прекрати\w*)\s+(?:меня\s+)?(?:спрашивать|запрашивать|переспрашивать)"
+    r"\s*(?:меня\s+)?(?:(?:разрешени\w*|подтвержден\w*)\s*)?(?:(?:на|для|перед|при|о|про)\s+)?",
     r"(?:do\s*not|don'?t|dont|no\s+longer|never|stop|quit)\s+(?:ask(?:ing)?|prompt(?:ing)?"
     r"|confirm(?:ing)?)(?:\s+me)?(?:\s+(?:again|anymore|any\s+more|for\s+(?:permission"
     r"|confirmation|approval)|before|about|to))*",
@@ -85,6 +87,7 @@ _PLURAL = (
 _HABITUAL = _rx(
     r"\b(?:создавай\w*|записывай\w*|копируй\w*|перемещай\w*|переименовывай\w*|закрывай\w*"
     r"|печатай\w*|делай\w*|пиши\w*|переноси\w*)\b.*\b" + _PLURAL + r"\b",
+    r"\bзакрывай\w*\s+(?:" + "|".join(_APP_NAMES) + r")\w*\b",
     r"^\s*(?:create|copy|move|rename|close|write|type|make)\s+(?:all\s+|any\s+|new\s+)?"
     + _PLURAL
     + r"\b",
@@ -176,6 +179,13 @@ _CONDITION = re.compile(
     r"|for\s+(?:an?\s+)?(?:hour|day|week|today)|only\s+(?:today|tomorrow|now|if|when|while|until"
     r"|once|after|before|on\s+" + _WEEKDAYS + r"|for)|on\s+" + _WEEKDAYS + r"|please)\b"
 )
+# "don't ask when you create files" names the action, it is not a condition.
+_WHEN_ACTING = re.compile(
+    r"\b(?:когда|when)\s+(?:ты\s+|you\s+)?(?:созда[её]шь|делаешь|пишешь|записываешь|копируешь"
+    r"|перемещаешь|переименовываешь|закрываешь|create|write|copy|move|rename|close|creating"
+    r"|writing|copying|moving|renaming|closing)\b"
+)
+_WHEN_COMMA = re.compile(r",(?=\s*" + _WHEN_ACTING.pattern + ")")  # keeps the length
 _ATTRIBUTION = re.compile(
     r"\b(?:сказал\w*|говорил\w*|говорит|написал\w*|написано|пишет|пишут|гласит|he\s+said"
     r"|she\s+said|they\s+said|said|says|wrote|writes|written|states|reads)\b"
@@ -364,6 +374,7 @@ def _analyze(text: str, settings: Settings, *, revoke: bool) -> PhraseAnalysis |
         if len(low) != len(original) or not original.strip():
             return None
         masked, quoted = _mask(low)
+        masked = _WHEN_COMMA.sub(" ", masked)
         sentences = _sentences(masked)
         hit = next(
             (
@@ -386,7 +397,7 @@ def _analyze(text: str, settings: Settings, *, revoke: bool) -> PhraseAnalysis |
         stripped = _blank(head, [m.span() for m in found if m.end() <= head_end])
         if _ATTRIBUTION.search(sentence):
             return None
-        if _CONDITION.search(masked):
+        if _CONDITION.search(_WHEN_ACTING.sub(" ", masked)):
             return PhraseAnalysis(offers=(), refused=("condition",))
         if _NEGATION.search(stripped):
             return None

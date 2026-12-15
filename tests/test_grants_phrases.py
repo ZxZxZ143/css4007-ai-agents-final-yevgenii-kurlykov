@@ -341,3 +341,34 @@ def test_overlong_input_is_ignored(settings: Settings) -> None:
     text = "файлы можно создавать без запроса " + "а" * 2000
     assert analyze_grant_phrase(text, settings) is None
     assert analyze_revoke_phrase("снова спрашивай " + "я" * 2000, settings) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "не спрашивай меня, когда создаёшь файлы",
+        "не спрашивай меня когда ты создаешь файлы",
+        "перестань спрашивать про создание файлов",
+        "хватит спрашивать разрешение на создание файлов",
+        "don't ask me when you create files",
+    ],
+)
+def test_natural_wordings_about_creating_files(settings: Settings, text: str) -> None:
+    offers = parse_grant_phrase(text, settings)
+    assert tools(offers) == {"files.create_file", "files.write"}
+    assert scopes(offers) == {str(r) for r in settings.allowed_roots}
+
+
+def test_when_with_anything_else_is_still_a_condition(settings: Settings) -> None:
+    for text in (
+        "не спрашивай меня о создании файлов, когда я работаю",
+        "создавай файлы без запроса, когда меня нет дома",
+        "не спрашивай, когда создаёшь файлы, но только сегодня",
+    ):
+        assert parse_grant_phrase(text, settings) is None
+
+
+def test_close_one_named_app_in_the_habitual_form(settings: Settings) -> None:
+    offers = parse_grant_phrase("закрывай блокнот без запроса", settings)
+    assert [(o.tool, o.app) for o in offers or ()] == [("app.close", "notepad")]
+    assert parse_grant_phrase("закрой блокнот без запроса", settings) is None  # one-off
