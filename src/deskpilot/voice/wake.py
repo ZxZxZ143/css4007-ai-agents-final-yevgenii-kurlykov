@@ -60,6 +60,11 @@ _COMMON = frozenset(
         "пожалуйста", "спасибо", "cancel",
     }
 )  # fmt: skip
+# Words that may come before the phrase ("эй, Джарвис"); any 1-2 letter fragment does too, because
+# recognizers often put noise there. Anything longer ("открой Джарвис") is not a call.
+_FILLERS = frozenset(
+    {"эй", "ну", "а", "так", "слушай", "привет", "окей", "ок", "ok", "okay", "hey", "hi"}
+)
 STOP_WORDS = frozenset({"стоп", "отмена"})  # after translit: "stop" -> "стоп"
 
 _REASONS = {
@@ -136,7 +141,7 @@ def validate_phrase(text: str, language: Literal["ru", "en"] = "ru") -> PhraseCh
     phrase = " ".join(words)
     if not words or len(words) > MAX_PHRASE_WORDS:
         return PhraseCheck(ok=False, phrase=phrase, reason=why["words"])
-    if len(words) == 1 and words[0] in _COMMON:
+    if all(w in _COMMON for w in words):
         return PhraseCheck(ok=False, phrase=phrase, reason=why["common"])
     if sum(len(w) for w in words) < MIN_PHRASE_LETTERS or any(len(w) < 2 for w in words):
         return PhraseCheck(ok=False, phrase=phrase, reason=why["short"])
@@ -160,12 +165,15 @@ class PhraseMatcher:
         self.words = len(check.phrase.split())
         self._key = "".join(sound_key(w) for w in check.phrase.split())
         self._allowed = allowed_errors(len(self._key))
+        self._filler_keys = frozenset(sound_key(w) for w in _FILLERS)
 
     def find(self, text: str) -> PhraseHit | None:
         spans = [(m.group(0), m.end()) for m in _WORD.finditer(text)]
         keys = [sound_key(w) for w, _ in spans]
         best: tuple[int, int] | None = None  # (errors, words consumed)
         for first in (0, 1):
+            if first and len(keys) and not self._is_filler(keys[0]):
+                break
             for count in range(max(1, self.words - 1), self.words + 2):
                 if first + count > len(keys):
                     break
@@ -176,6 +184,9 @@ class PhraseMatcher:
         if best is None:
             return None
         return PhraseHit(errors=best[0], rest=text[spans[best[1] - 1][1] :].strip(_TRIM))
+
+    def _is_filler(self, key: str) -> bool:
+        return len(key) <= 2 or key in self._filler_keys
 
     def too_late(self, text: str) -> bool:
         """The text has more words than the phrase could still start in."""
@@ -213,7 +224,7 @@ class WakeDetector:
         self.matcher = PhraseMatcher(phrase)
         self._recognizer = recognizer
         self._clock = clock
-        self._muted = False
+        self._mute_depth = 0
         self._mute_until = 0.0
         self._floor = 0.0
         self._preroll: deque[tuple[int, np.ndarray]] = deque(maxlen=round(PREROLL_S / CHUNK_S))
@@ -233,16 +244,23 @@ class WakeDetector:
     # -- mute -----------------------------------------------------------------
 
     def mute(self) -> None:
-        """DeskPilot starts speaking: ignore everything until `unmute` plus the echo tail."""
-        self._muted = True
+        """DeskPilot starts speaking: ignore everything until `unmute` plus the echo tail.
+
+        A counter, so overlapping speech from two sources needs two unmutes.
+        """
+        self._mute_depth += 1
 
     def unmute(self) -> None:
-        self._mute_until = self._clock() + MUTE_TAIL_S
-        self._muted = False
+        """One mute ends; the echo tail starts when the last one does. Never below zero."""
+        if self._mute_depth == 0:
+            return
+        self._mute_depth -= 1
+        if self._mute_depth == 0:
+            self._mute_until = self._clock() + MUTE_TAIL_S
 
     @property
     def muted(self) -> bool:
-        return self._muted or self._clock() < self._mute_until
+        return self._mute_depth > 0 or self._clock() < self._mute_until
 
     # -- audio ----------------------------------------------------------------
 

@@ -34,6 +34,7 @@ class Room:
         self.opened = 0
         self.fail_starts = 0  # the next N opens raise AudioError
         self.dead = False  # opened sources deliver nothing
+        self.hold = False  # once the pushed audio is used up, deliver nothing instead of silence
 
     def play(self, samples: np.ndarray) -> None:
         with self._lock:
@@ -69,7 +70,9 @@ class RoomSource:
         if self._room.dead:
             return None
         with self._room._lock:
-            return self._room._audio.popleft() if self._room._audio else SILENCE
+            if self._room._audio:
+                return self._room._audio.popleft()
+            return None if self._room.hold else SILENCE
 
     def close(self) -> None:
         if self._open:
@@ -457,3 +460,101 @@ def test_real_engines_wake_on_synthetic_speech(text: str, goal: str | None, tmp_
         assert got == ([goal] if goal else [])
     finally:
         controller.close()
+
+
+def last_state(r: Rig) -> protocol.VoiceState:
+    return [e for e in r.events if isinstance(e, protocol.VoiceState)][-1]
+
+
+def test_push_to_talk_works_during_the_back_off_after_a_lost_device(
+    rig: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(controller_module, "RETRY_DELAYS_S", (30.0,))
+    r = rig()
+    r.room.fail_starts = 1
+    r.controller.start_wake()
+    r.wait_for(lambda: r.errors())
+    r.wait_for(lambda: not r.controller._mic.locked())  # released while backing off
+    r.controller.handle(protocol.VoiceStart())
+    r.room.play(say("открой", "блокнот"))
+    assert next_event(r, protocol.VoiceFinal).text == "открой блокнот"
+    r.wait_for(lambda: r.room.open_now == 1)  # the loop retried at once, not after 30 s
+    assert "Микрофон уже занят." not in r.errors()
+
+
+def test_every_exit_leaves_the_ui_idle_with_a_message(rig: Any) -> None:
+    from deskpilot.voice.stt import VoiceError
+
+    def broken() -> FakeStream:
+        raise VoiceError("model missing")
+
+    r = rig(make_streaming=broken)
+    r.controller.start_wake()
+    r.wait_for(lambda: r.errors())
+    r.wait_for(lambda: not r.controller._wake_thread)
+    assert last_state(r).state == "idle"
+    ok = rig()
+    ok.ready()
+    ok.controller.stop_wake()
+    assert last_state(ok).state == "idle"
+
+
+def test_a_device_error_in_a_capture_ends_in_idle(rig: Any) -> None:
+    r = rig()
+    r.ready()
+    r.room.play(say("джарвис", "открой", tail_s=0.0))
+    r.wait_for(lambda: r.controller.active)
+    r.room.dead = True
+    r.wait_for(lambda: r.errors(), timeout_s=15)
+    assert last_state(r).state == "idle"
+
+
+def test_speech_captured_before_a_mute_is_still_used(rig: Any) -> None:
+    r = rig()
+    r.ready()
+    r.room.hold = True
+    r.room.play(say("джарвис", "стоп", tail_s=0.0))
+    r.wait_for(lambda: r.room.pending() == 0 and r.controller.active)
+    r.controller.mute()  # DeskPilot starts talking: whatever it says is dropped
+    r.room.hold = False
+    r.room.play(say("открой", "блокнот", tail_s=0.5))
+    r.wait_for(lambda: r.room.pending() == 0)
+    r.controller.unmute()  # the room is quiet from here on: the echo tail passes, then silence
+    r.wait_for(lambda: r.stops() == 1)
+    assert r.goals() == []
+
+
+def test_a_long_mute_ends_the_capture_without_an_error(
+    rig: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(controller_module, "MAX_MUTED_CAPTURE_S", 0.3)
+    r = rig()
+    r.ready()
+    r.room.play(say("джарвис", "открой", tail_s=0.0))
+    r.wait_for(lambda: r.controller.active)
+    r.controller.mute()
+    r.wait_for(lambda: not r.controller.active)
+    assert r.errors() == []
+    r.controller.unmute()
+
+
+def test_mute_does_not_touch_push_to_talk(rig: Any) -> None:
+    r = rig()
+    r.ready()
+    r.controller.mute()
+    r.controller.handle(protocol.VoiceStart())
+    r.room.play(say("открой", "блокнот"))
+    assert next_event(r, protocol.VoiceFinal).text == "открой блокнот"
+    r.controller.unmute()
+
+
+def test_start_wake_after_a_timed_out_stop_starts_a_new_loop(rig: Any) -> None:
+    r = rig()
+    r.ready()
+    r.controller.stop_wake(timeout_s=0)
+    r.controller.start_wake()
+    r.wait_for(lambda: r.room.open_now == 1)
+    time.sleep(0.2)
+    assert r.controller._wake_thread is not None and r.controller._wake_thread.is_alive()
+    r.room.play(say("джарвис", "открой"))
+    r.wait_for(lambda: r.goals())

@@ -87,6 +87,8 @@ def test_good_phrases_are_accepted_and_normalized(text: str) -> None:
         ("джарвис 2", "букв"),
         ("jar$vis", "букв"),
         ("стоп", "обычное"),
+        ("да да да", "обычное"),
+        ("стоп стоп", "обычное"),
         ("привет", "обычное"),
     ],
 )
@@ -136,6 +138,16 @@ def test_phrase_is_found_with_small_recognition_errors(heard: str, rest: str) ->
     ],
 )  # fmt: skip
 def test_similar_and_common_words_do_not_match(heard: str) -> None:
+    assert PhraseMatcher("Джарвис").find(heard) is None
+
+
+@pytest.mark.parametrize("heard", ["эй джарвис", "ну, Джарвис", "а джарвис открой", "и джарвис"])
+def test_a_short_filler_or_fragment_before_the_phrase_is_allowed(heard: str) -> None:
+    assert PhraseMatcher("Джарвис").find(heard) is not None
+
+
+@pytest.mark.parametrize("heard", ["открой джарвис", "вчера джарвис", "сервис джарвис"])
+def test_a_real_word_before_the_phrase_is_not_a_call(heard: str) -> None:
     assert PhraseMatcher("Джарвис").find(heard) is None
 
 
@@ -235,3 +247,19 @@ def test_steady_noise_does_not_keep_the_recognizer_running_forever() -> None:
 
 def test_waiting_audio_window_is_at_most_ten_seconds() -> None:
     assert MAX_WAIT_UTTERANCE_S <= 10.0
+
+
+def test_mute_is_a_counter_that_never_goes_below_zero() -> None:
+    now = [100.0]
+    detector = WakeDetector("Джарвис", FakeStream(), clock=lambda: now[0])
+    detector.unmute()  # nothing to undo
+    assert not detector.muted
+    detector.mute()
+    detector.mute()
+    detector.unmute()
+    now[0] += 5
+    assert detector.muted  # one speaker is still talking
+    detector.unmute()
+    assert detector.muted  # the echo tail starts only now
+    now[0] += MUTE_TAIL_S + 0.1
+    assert not detector.muted

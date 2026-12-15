@@ -69,6 +69,7 @@ PARTIAL_INTERVAL_S = 0.1  # at most 10 partial events per second
 NO_AUDIO_S = 3.0  # a source that delivers nothing for this long has failed
 MIC_HANDOVER_S = 3.0  # how long a push-to-talk capture waits for the hands-free loop to let go
 RETRY_DELAYS_S = (1.0, 2.0, 4.0, 8.0, 15.0, 30.0)  # back-off after a lost microphone
+MAX_MUTED_CAPTURE_S = 20.0  # a hands-free capture gives up after this long deaf to DeskPilot
 
 Purpose = Literal["goal", "approval"]
 
@@ -180,7 +181,8 @@ class VoiceController:
         self._wake_stop = threading.Event()
         self._detector: WakeDetector | None = None
         self._hands_free = False  # a capture started by the wake phrase is running
-        self._muted = False
+        self._mute_depth = 0
+        self._ptt_requests = 0  # counts push-to-talk captures, even ones shorter than a poll
         self._failures = 0
         self._reported = False
 
@@ -324,9 +326,15 @@ class VoiceController:
         stop: threading.Event,
         chunks: list[np.ndarray],
         show: Callable[[str], str] = lambda text: text,
+        deaf: Callable[[], bool] = lambda: False,
     ) -> None:
-        """Read chunks into `chunks` (and the streaming engine) until stop, end of speech or cap."""
+        """Read chunks into `chunks` (and the streaming engine) until stop, end of speech or cap.
+
+        While `deaf()` (DeskPilot is speaking) chunks are read and dropped; what was captured
+        before stays. Deaf for longer than `MAX_MUTED_CAPTURE_S` ends the capture.
+        """
         last_sent, last_text, last_audio = -PARTIAL_INTERVAL_S, "", time.monotonic()
+        deaf_since: float | None = None
         total = sum(len(c) for c in chunks)
         while not stop.is_set() and total < MAX_UTTERANCE_S * SAMPLE_RATE:
             chunk = source.read(CHUNK_S)
@@ -335,6 +343,12 @@ class VoiceController:
                     raise AudioError(self._text["no_audio"])
                 continue
             last_audio = time.monotonic()
+            if deaf():
+                deaf_since = deaf_since or last_audio
+                if last_audio - deaf_since > MAX_MUTED_CAPTURE_S:
+                    break
+                continue
+            deaf_since = None
             chunks.append(chunk)
             total += len(chunk)
             if streaming is not None:
@@ -364,6 +378,7 @@ class VoiceController:
     @contextmanager
     def _mic_lease(self) -> Iterator[None]:
         """The microphone for one push-to-talk capture: the hands-free loop lets go and returns."""
+        self._ptt_requests += 1
         self._ptt_wanted.set()
         try:
             if not self._mic.acquire(timeout=MIC_HANDOVER_S):
@@ -386,7 +401,7 @@ class VoiceController:
             self._emit(protocol.UiError(message=check.reason))
             return
         with self._lock:
-            if self._closed or self._wake_thread is not None:
+            if self._closed or (self._wake_thread is not None and not self._wake_stop.is_set()):
                 return
             self._wake_stop = threading.Event()
             self._wake_thread = threading.Thread(
@@ -403,16 +418,23 @@ class VoiceController:
         self._join_wake(timeout_s)
 
     def mute(self) -> None:
-        """DeskPilot starts speaking: the detector ignores audio until `unmute`."""
-        self._muted = True
+        """DeskPilot starts speaking: the wake loop ignores audio until `unmute`. A counter."""
+        with self._lock:
+            self._mute_depth += 1
         if self._detector is not None:
             self._detector.mute()
 
     def unmute(self) -> None:
-        """DeskPilot stopped speaking; the detector stays deaf for a short echo tail."""
-        self._muted = False
+        """DeskPilot stopped speaking; the wake loop stays deaf for a short echo tail."""
+        with self._lock:
+            if self._mute_depth == 0:
+                return
+            self._mute_depth -= 1
         if self._detector is not None:
             self._detector.unmute()
+
+    def _deaf(self) -> bool:
+        return self._detector is not None and self._detector.muted
 
     def _join_wake(self, timeout_s: float) -> None:
         with self._lock:
@@ -429,10 +451,12 @@ class VoiceController:
                 if self._ptt_wanted.is_set() or not self._mic.acquire(timeout=0.1):
                     wake_stop.wait(0.05)
                     continue
+                delay = 0.0
                 try:
                     self._listen_for_phrase(wake_stop, phrase)
                 except VoiceError as exc:  # models missing: retrying would not help
                     self._emit(protocol.UiError(message=str(exc)[:500]))
+                    self._state("idle", "goal", str(exc)[:200])
                     return
                 except Exception as exc:  # a lost device or a bug: retry with back-off
                     if not isinstance(exc, AudioError):
@@ -440,31 +464,40 @@ class VoiceController:
                     if not self._reported:
                         self._reported = True
                         self._emit(protocol.UiError(message=self._text["mic_lost"]))
+                    self._state("idle", "goal", self._text["mic_lost"])
                     delay = RETRY_DELAYS_S[min(self._failures, len(RETRY_DELAYS_S) - 1)]
                     self._failures += 1
-                    wake_stop.wait(delay)
                 finally:
-                    self._mic.release()
+                    self._mic.release()  # before any waiting: push-to-talk must be able to start
+                if delay:
+                    self._back_off(wake_stop, delay)
         finally:
             with self._lock:
-                self._wake_thread = None
+                if self._wake_thread is threading.current_thread():
+                    self._wake_thread = None
+            self._state("idle", "goal")
+
+    def _back_off(self, wake_stop: threading.Event, delay_s: float) -> None:
+        """Wait before reopening the microphone; stop or a push-to-talk request ends it early."""
+        end, requests = time.monotonic() + delay_s, self._ptt_requests
+        while time.monotonic() < end and self._ptt_requests == requests:
+            if wake_stop.wait(0.05):
+                return
 
     def _listen_for_phrase(self, wake_stop: threading.Event, phrase: str) -> None:
         """Own the microphone until stop or a push-to-talk request; raises if the device fails."""
         if self._detector is None:
             self._state("loading", "goal")
             self._detector = WakeDetector(phrase, self._load_streaming())
-            if self._muted:
+            for _ in range(self._mute_depth):
                 self._detector.mute()
         detector = self._detector
         source = self._make_source()
+        ring: deque[tuple[int, np.ndarray]] = deque(maxlen=round(MAX_WAIT_UTTERANCE_S / CHUNK_S))
         try:
             source.start()
             detector.reset()
             self._state("idle", "goal", self._text["waiting"].format(phrase=phrase)[:200])
-            ring: deque[tuple[int, np.ndarray]] = deque(
-                maxlen=round(MAX_WAIT_UTTERANCE_S / CHUNK_S)
-            )
             total, last_audio = 0, time.monotonic()
             while not wake_stop.is_set() and not self._ptt_wanted.is_set():
                 chunk = source.read(CHUNK_S)
@@ -486,6 +519,8 @@ class VoiceController:
                 self._state("idle", "goal", self._text["waiting"].format(phrase=phrase)[:200])
         finally:
             source.close()
+            ring.clear()
+            detector.reset()  # nothing heard while waiting is kept across a handover
 
     def _after_phrase(
         self,
@@ -503,11 +538,13 @@ class VoiceController:
             self._hands_free = True
         try:
             self._hands_free_capture(source, detector, match, ring, phrase, stop, cancel)
-        except (AudioError, VoiceError):
+        except (AudioError, VoiceError) as exc:
+            self._state("idle", "goal", str(exc)[:200] or self._text["failed"])
             raise
         except Exception:
             log.warning("hands-free capture failed")
             self._emit(protocol.UiError(message=self._text["failed"]))
+            self._state("idle", "goal", self._text["failed"])
         finally:
             with self._lock:
                 self._hands_free = False
@@ -532,7 +569,15 @@ class VoiceController:
         chunks = [c for at, c in ring if at + len(c) > match.start_sample]
         endpointer = self._make_endpointer()
         if not any(endpointer.feed(c) for c in chunks):
-            self._pump(source, streaming, endpointer, stop, chunks, lambda t: _after(matcher, t))
+            self._pump(
+                source,
+                streaming,
+                endpointer,
+                stop,
+                chunks,
+                lambda t: _after(matcher, t),
+                self._deaf,
+            )
         heard = matcher.find(streaming.final().text)  # resets the stream
         rest = max(heard.rest if heard else "", match.rest, key=len)
         if cancel.is_set():
@@ -568,7 +613,7 @@ class VoiceController:
         self._state("listening", "goal")
         endpointer, chunks = self._make_endpointer(), []
         try:
-            self._pump(source, streaming, endpointer, stop, chunks)
+            self._pump(source, streaming, endpointer, stop, chunks, deaf=self._deaf)
         finally:
             streaming.final()
         if cancel.is_set():
