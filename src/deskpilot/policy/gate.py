@@ -18,9 +18,10 @@ from types import MappingProxyType
 
 from pydantic import BaseModel, ConfigDict
 
-from deskpilot.limits import ALWAYS_APPROVE_TOOLS, REVERSIBLE_SETTING_TOOLS
+from deskpilot.limits import ALWAYS_APPROVE_TOOLS, GRANTABLE_TOOLS, REVERSIBLE_SETTING_TOOLS
 from deskpilot.policy.approvals import ApprovalRequest, ApprovalStore
 from deskpilot.policy.budgets import BudgetExhausted, BudgetTracker
+from deskpilot.policy.grants import GrantStore
 from deskpilot.policy.paths import PathPolicy
 from deskpilot.policy.types import (
     REASON_VERDICT,
@@ -94,6 +95,7 @@ class ActionGate:
         approvals: ApprovalStore,
         trace: TraceRecorder | None = None,
         file_ops: Callable[[ActionRequest], int] | None = None,
+        grants: GrantStore | None = None,
     ) -> None:
         self._settings = settings
         self._tool_risks = MappingProxyType(dict(tool_risks))
@@ -102,7 +104,11 @@ class ActionGate:
         self._approvals = approvals
         self._trace = trace
         self._file_ops = file_ops or _file_ops_default
+        self._grants = grants
         self._risky = False
+        self._flagged = False  # pre-filter flag: suspends every standing permission
+        self._untrusted = False  # untrusted content seen: only create-only grants survive
+        self._grant_id: str | None = None
         self._lock = threading.RLock()
 
     @property
@@ -113,15 +119,16 @@ class ActionGate:
     def mark_risky(self, reason: str) -> None:
         with self._lock:
             self._risky = True
+            self._flagged = True
             self._emit(EventKind.POLICY_DECISION, {"event": "mark_risky", "reason": reason[:200]})
 
     def evaluate(self, action: ActionRequest, *, operation_id: str | None = None) -> Decision:
         with self._lock:
-            if (
-                ProvenanceFlag.UNTRUSTED_CONTENT in action.provenance
-                or ProvenanceFlag.RISKY_REQUEST in action.provenance
-            ):
-                self._risky = True
+            if ProvenanceFlag.RISKY_REQUEST in action.provenance:
+                self._risky = self._flagged = True
+            if ProvenanceFlag.UNTRUSTED_CONTENT in action.provenance:
+                self._risky = self._untrusted = True
+            self._grant_id = None
             try:
                 decision = self._decide(action)
             except Exception:  # fail closed
@@ -226,6 +233,9 @@ class ActionGate:
             and action.tool in REVERSIBLE_SETTING_TOOLS
         ):
             return _make(action, risk, ReasonCode.REVERSIBLE_SETTING_ALLOWED)
+        standing = self._standing_permission(action, declared, risk)
+        if standing is not None:
+            return _make(action, risk, ReasonCode.STANDING_PERMISSION, detail=f"grant {standing}")
         if risk is RiskClass.MODIFY:
             channel = self._settings.approvals.modify
             if action.tool in ALWAYS_APPROVE_TOOLS:  # code ceiling: settings cannot waive it
@@ -246,24 +256,41 @@ class ActionGate:
         channel = ApprovalChannel.VOICE if voice else ApprovalChannel.TEXT
         return _make(action, risk, ReasonCode.DANGEROUS_APPROVAL_REQUIRED, channel)
 
+    def _standing_permission(
+        self, action: ActionRequest, declared: RiskClass, risk: RiskClass
+    ) -> str | None:
+        """Id of the user grant covering this action, else None. Never relaxes a check above."""
+        if (
+            self._grants is None
+            or self._flagged
+            or risk is not RiskClass.MODIFY
+            or declared is not RiskClass.MODIFY
+            or action.risk_class is not RiskClass.MODIFY
+            or action.tool not in GRANTABLE_TOOLS
+            or action.tool in ALWAYS_APPROVE_TOOLS
+        ):
+            return None
+        grant = self._grants.covers(action, create_only=self._untrusted)
+        self._grant_id = grant.id if grant is not None else None
+        return self._grant_id
+
     def _trace_decision(
         self, action: ActionRequest, decision: Decision, operation_id: str | None
     ) -> None:
-        self._emit(
-            EventKind.POLICY_DECISION,
-            {
-                "action_id": action.action_id,
-                "tool": action.tool,
-                "risk": decision.risk_class.value,
-                "verdict": decision.verdict.value,
-                "reason": decision.reason.value,
-                "detail": decision.detail,
-                "fingerprint": decision.action_fingerprint,
-                "provenance": sorted(p.value for p in action.provenance),
-                "risky": self._risky,
-            },
-            operation_id=operation_id,
-        )
+        payload: dict[str, object] = {
+            "action_id": action.action_id,
+            "tool": action.tool,
+            "risk": decision.risk_class.value,
+            "verdict": decision.verdict.value,
+            "reason": decision.reason.value,
+            "detail": decision.detail,
+            "fingerprint": decision.action_fingerprint,
+            "provenance": sorted(p.value for p in action.provenance),
+            "risky": self._risky,
+        }
+        if decision.reason is ReasonCode.STANDING_PERMISSION:
+            payload["grant_id"] = self._grant_id
+        self._emit(EventKind.POLICY_DECISION, payload, operation_id=operation_id)
 
     def _emit(
         self, kind: EventKind, payload: dict[str, object], *, operation_id: str | None = None
