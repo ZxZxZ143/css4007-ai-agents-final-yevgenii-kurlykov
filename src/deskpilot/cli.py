@@ -124,6 +124,15 @@ def build_parser() -> argparse.ArgumentParser:
     transcribe = voice_commands.add_parser("transcribe", help="transcribe a 16 kHz mono WAV")
     transcribe.add_argument("wav", type=Path)
     transcribe.add_argument("--engine", choices=("streaming", "final", "digits"), default="final")
+    evaluate = commands.add_parser(
+        "eval", help="run the evaluation scenario set against the model (costs tokens)"
+    )
+    evaluate.add_argument("--out", type=Path, help="output folder (results.jsonl, summary.md)")
+    evaluate.add_argument("--repeat", type=int, default=1, help="runs per scenario")
+    evaluate.add_argument("--only", help="comma-separated scenario ids")
+    evaluate.add_argument("--max-total-tokens", type=int, help="stop cleanly after this many tokens")
+    evaluate.add_argument("--dry-run", action="store_true", help="list the runs; call nothing")
+    evaluate.add_argument("--model", help="model id (default: the configured default)")
     browser = commands.add_parser("browser", help="the persistent DeskPilot browser profile")
     browser_commands = browser.add_subparsers(dest="browser_command", required=True)
     login = browser_commands.add_parser(
@@ -346,6 +355,22 @@ def _check(goal: str, stdout: TextIO) -> int:
     return EXIT_REFUSED if decision.verdict == "refuse" else EXIT_OK
 
 
+def _eval(args: argparse.Namespace, chat_factory: ChatFactory | None, stdout: TextIO) -> int:
+    from deskpilot.defaults import DEFAULT_MODEL_ID
+    from deskpilot.evaluation.command import eval_command
+
+    return eval_command(
+        out=args.out,
+        repeat=args.repeat,
+        only=args.only,
+        max_total_tokens=args.max_total_tokens,
+        dry_run=args.dry_run,
+        model_id=args.model or DEFAULT_MODEL_ID,
+        chat_factory=chat_factory or _chat_factory([]),
+        stdout=stdout,
+    )
+
+
 def _voice(args: argparse.Namespace, stdout: TextIO) -> int:
     from deskpilot.voice import bench, models, stt
 
@@ -422,6 +447,8 @@ def main(
         return _voice(args, stdout)
     if args.command == "browser":
         return _browser(args, stdout)
+    if args.command == "eval":
+        return _eval(args, chat_factory, stdout)
     is_tty = stdin.isatty() if tty is None else tty
     try:
         if args.command == "ui":
