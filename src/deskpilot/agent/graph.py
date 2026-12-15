@@ -27,6 +27,7 @@ from pydantic import ValidationError
 
 from deskpilot.adapters import ToolError, ToolOutcome
 from deskpilot.adapters.base import ToolErrorInfo
+from deskpilot.adapters.browser import bind_mode
 from deskpilot.adapters.browser_actions import note_outcome
 from deskpilot.agent import recovery
 from deskpilot.agent.deps import RunDeps
@@ -101,6 +102,7 @@ _NAVIGATIONS: Final = frozenset(
         "browser.new_tab",
         "browser.select_tab",
         "browser.close_tab",
+        "browser.close",
     }
 )
 _LISTING_HEAD: Final = re.compile(r"\[observation_id=(obs_[0-9]+) tool=(browser\.[a-z_]+)\] OK\n")
@@ -204,6 +206,7 @@ class AgentNodes:
     def __init__(self, deps: RunDeps) -> None:
         self.d = deps
         self.s = _Scratch()
+        bind_mode(deps.registry, deps.mode)
 
     # -- helpers ---------------------------------------------------------------
 

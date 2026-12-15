@@ -305,7 +305,7 @@ class Snapshot:
 class Target:
     ref: str
     expected: ElementInfo
-    value: str = ""  # text to type, or the option to select
+    value: str = ""  # text to type, the option to select, or "on" / "off" for a checkbox or radio
 
 
 @dataclass(frozen=True)
@@ -676,6 +676,11 @@ def _rows(text: Any) -> list[dict[str, Any]]:
     return rows
 
 
+def is_check(row: Mapping[str, Any]) -> bool:
+    """A native checkbox or radio button."""
+    return row.get("tag") == "input" and row.get("type") in ("checkbox", "radio")
+
+
 def _unchanged(expected: ElementInfo, row: Mapping[str, Any], may_enable: bool) -> bool:
     """Same node facts as the policy saw. A submit control may have become enabled meanwhile."""
     if not (row.get("connected") is True and row.get("visible") is True):
@@ -808,6 +813,8 @@ class LiveDriver:
 
     @staticmethod
     def _value_ok(handle: Any, row: Mapping[str, Any], target: Target, picked: int | None) -> bool:
+        if is_check(row):
+            return row.get("checked") is (target.value == "on")
         if row.get("tag") == "select":
             return picked is None or row.get("selected") == picked
         editable = row.get("editable") is True
@@ -851,6 +858,8 @@ class LiveDriver:
         for i, (target, handle, row) in enumerate(zip(op.targets, handles, rows, strict=False)):
             if row.get("tag") == "select":
                 picked[i] = self._choose(handle, row, target)
+            elif is_check(row):
+                self._check(handle, target)
             else:
                 self._type(handle, row, target)
         count = len(op.targets)
@@ -876,6 +885,14 @@ class LiveDriver:
         raw = handle.inner_text() if editable else handle.input_value()
         if not _same_text(target.value, raw, editable):
             raise ToolError("transient", "the typed text could not be verified in the field", False)
+
+    def _check(self, handle: Any, target: Target) -> None:
+        """Bring a checkbox or radio to the approved state; a state that is right is not toggled."""
+        want = target.value == "on"
+        if self._describe([handle])[0].get("checked") is not want:
+            handle.set_checked(want, timeout=BROWSER_CLICK_TIMEOUT_S * 1000)
+        if self._describe([handle])[0].get("checked") is not want:
+            raise ToolError("transient", "the checked state could not be verified", False)
 
     def _choose(self, handle: Any, row: Mapping[str, Any], target: Target) -> int:
         options = [o for o in row.get("options") or () if isinstance(o, list) and len(o) > 2]
@@ -1064,11 +1081,18 @@ class _Builder(HTMLParser):
 class MockDocument:
     """An HTML string as a DOM: the same raw facts as the JS reader gives for a live page."""
 
-    def __init__(self, url: str, html: str, values: Mapping[tuple[str, int], str]) -> None:
+    def __init__(
+        self,
+        url: str,
+        html: str,
+        values: Mapping[tuple[str, int], str],
+        checks: Mapping[tuple[str, int], bool] | None = None,
+    ) -> None:
         builder = _Builder()
         builder.feed(html)
         builder.close()
         self.url, self.nodes, self._values = url, builder.nodes, values
+        self._checks = checks if checks is not None else {}
         self.candidates = [n for n in self.nodes if not n.hidden and self._interactive(n)]
 
     @staticmethod
@@ -1093,6 +1117,9 @@ class MockDocument:
         if n.tag == "button":
             return kind if kind in ("submit", "reset", "button") else "submit"
         return (kind or "text") if n.tag == "input" else ""
+
+    def is_check(self, n: _MNode) -> bool:
+        return n.tag == "input" and self.control_type(n) in ("checkbox", "radio")
 
     def form_of(self, n: _MNode) -> _MNode | None:
         if n.tag not in _MOCK_CONTROLS:
@@ -1201,7 +1228,7 @@ class MockDocument:
             "visible": not n.hidden,
             "connected": True,
             "editable": editable,
-            "checked": "checked" in a,
+            "checked": self._checks.get((self.url, n.index), "checked" in a),
             "readonly": "readonly" in a,
             "required": "required" in a,
             "options": [],
@@ -1252,6 +1279,7 @@ class MockActions:
 
     layer: Any
     values: dict[tuple[str, int], str] = field(default_factory=dict)
+    checks: dict[tuple[str, int], bool] = field(default_factory=dict)  # checkbox and radio state
     submissions: list[Submission] = field(default_factory=list)
     downloads: dict[str, tuple[str, bytes]] = field(default_factory=dict)  # href -> (name, data)
     cancelled_downloads: int = 0
@@ -1268,7 +1296,7 @@ class MockActions:
 
     def _document(self, page: Page) -> MockDocument:
         html = self.layer.pages.get(page.url, (0, ""))[1]
-        return MockDocument(page.url, html, self.values)
+        return MockDocument(page.url, html, self.values, self.checks)
 
     def elements(self, limit: int) -> Snapshot:
         number = self._count = self._count + 1
@@ -1315,7 +1343,9 @@ class MockActions:
         self, doc: MockDocument, op: Operation, nodes: list[_MNode], check: UrlCheck, dialogs: Any
     ) -> Effect:
         for target, node in zip(op.targets, nodes, strict=False):
-            if node.tag == "select":
+            if doc.is_check(node):
+                self._set_checked(doc, node, target.value == "on")
+            elif node.tag == "select":
                 options = doc.options_of(node)
                 hit = next((o for o in options if target.value in (o[0], o[1]) and not o[2]), None)
                 if hit is None:
@@ -1331,7 +1361,25 @@ class MockActions:
                 return self._submit(doc, form, check, dialogs)
         return Effect(dialogs=dialogs, detail="values set and read back")
 
+    def _set_checked(self, doc: MockDocument, node: _MNode, want: bool) -> None:
+        """Set a checkbox or radio; checking a radio unchecks the others of its group."""
+        if want and doc.control_type(node) == "radio" and node.attrs.get("name"):
+            for other in doc.nodes:
+                if (
+                    other is not node
+                    and doc.is_check(other)
+                    and doc.control_type(other) == "radio"
+                    and other.attrs.get("name") == node.attrs["name"]
+                    and doc.form_of(other) is doc.form_of(node)
+                ):
+                    self.checks[(doc.url, other.index)] = False
+        self.checks[(doc.url, node.index)] = want
+
     def _click(self, doc: MockDocument, node: _MNode, check: UrlCheck, dialogs: Any) -> Effect:
+        if doc.is_check(node):
+            now = bool(doc.describe(node)["checked"])
+            self._set_checked(doc, node, True if doc.control_type(node) == "radio" else not now)
+            return Effect(page=self._page(), dialogs=dialogs)
         if node.tag in ("a", "area") and "href" in node.attrs:
             href = urljoin(doc.url, node.attrs["href"].strip())
             if href in self.downloads:
@@ -1356,7 +1404,11 @@ class MockActions:
                 row = doc.describe(n)
                 if row["type"] in ("submit", "button", "image", "reset", "file"):
                     continue
-                if n.tag == "select" and row["options"]:
+                if doc.is_check(n):
+                    if not row["checked"]:
+                        continue
+                    value = n.attrs.get("value", "on")
+                elif n.tag == "select" and row["options"]:
                     value = str(row["options"][max(row["selected"], 0)][0])
                 else:
                     value = row["value"]

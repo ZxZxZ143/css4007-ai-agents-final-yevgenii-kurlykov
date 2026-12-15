@@ -280,14 +280,38 @@ class InteractiveTools:
     def select_risk(self, args: SelectArgs) -> RiskClass:
         return classify_select(self._select_element(args.ref, args.option).info).risk
 
+    @staticmethod
+    def _check_verdict(el: Element, value: str) -> Verdict:
+        """A native checkbox or radio in a form: its value is on/off, the verdict a click's."""
+        allowed = ("on", "off") if el.kind == "checkbox" else ("on",)
+        if value not in allowed:
+            raise ToolError(
+                "invalid_args", f"a {el.kind} takes only {' or '.join(repr(v) for v in allowed)}"
+            )
+        if el.info.disabled:
+            raise ToolError("invalid_args", f"that {el.kind} is disabled")
+        return classify_click(el.info)
+
+    @staticmethod
+    def _radio_group(el: Element) -> tuple[str, bool, str] | None:
+        info = el.info
+        return (info.name_attr, info.in_form, info.form_action) if info.name_attr else None
+
     def _fill_verdicts(self, args: FillFormArgs) -> list[Verdict]:
         refs = [f.ref for f in args.fields] + ([args.submit_ref] if args.submit_ref else [])
         if len(set(refs)) != len(refs):
             raise ToolError("invalid_args", "each element may appear only once")
         verdicts = []
+        groups: set[tuple[str, bool, str]] = set()
         for field in args.fields:
             el = self._lookup(field.ref)
-            if el.kind == "select":
+            if el.kind in ("checkbox", "radio") and el.info.tag == "input":
+                group = self._radio_group(el) if el.kind == "radio" else None
+                if group is not None and group in groups:
+                    raise ToolError("invalid_args", "two radio buttons of one group in one form")
+                groups.update({group} if group else ())
+                verdicts.append(self._check_verdict(el, field.value))
+            elif el.kind == "select":
                 verdicts.append(classify_select(self._select_element(field.ref, field.value).info))
             else:
                 self._text_element(field.ref)
@@ -328,6 +352,13 @@ class InteractiveTools:
         shown = page_label(el.label or el.info.text or el.info.placeholder, _LABEL_IN_SUMMARY)
         shown = shown.replace("«", "'").replace("»", "'")
         return f"label on the page: «{shown}»"
+
+    @staticmethod
+    def _full_label(el: Element) -> str:
+        """The whole label of a control (consent wording must not be cut): too long is refused."""
+        text = el.info.label or el.label or el.info.text or el.info.placeholder
+        plain = page_label(text, 10_000).replace("\u00ab", "'").replace("\u00bb", "'")
+        return f"\u00ab{plain}\u00bb"
 
     @staticmethod
     def _where(el: Element) -> str:
@@ -392,7 +423,10 @@ class InteractiveTools:
         parts = []
         for field in args.fields:
             el = self._lookup(field.ref)
-            parts.append(f"{self._label(el)} = {literal(field.value)}")
+            if el.kind in ("checkbox", "radio") and el.info.tag == "input":
+                parts.append(f"{el.kind} {self._full_label(el)} = {field.value}")
+            else:
+                parts.append(f"{self._label(el)} = {literal(field.value)}")
         tail = ""
         if args.submit_ref:
             submit = self._lookup(args.submit_ref)
@@ -682,7 +716,8 @@ def register_interactive_tools(registry: ToolRegistry, tools: BrowserTools) -> I
         (
             TOOL_FILL_FORM,
             "Fill up to 10 fields (refs and values) in one step and optionally click a submit "
-            "button by submit_ref. Always needs approval; all fields are shown in it.",
+            "button by submit_ref. A native checkbox takes value on or off, a radio button on "
+            "(one radio per group). Always needs approval; all fields are shown in it.",
             FillFormArgs,
             ActionResult,
             it.fill_form,
