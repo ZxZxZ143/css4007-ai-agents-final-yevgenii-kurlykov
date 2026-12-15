@@ -8,17 +8,22 @@ from typing import Any, Literal
 from langgraph.types import Command
 
 from deskpilot.agent.deps import RunDeps
+from deskpilot.agent.dialog import (
+    PREFILTER_REFUSED,
+    UserAnswer,
+    UserQuestion,
+    record_prefilter,
+)
 from deskpilot.agent.graph import build_graph, initial_state
-from deskpilot.agent.state import AgentState, RunResult, TierInfo, steps_of
+from deskpilot.agent.state import AgentState, DialogPair, RunResult, TierInfo, steps_of
 from deskpilot.agent.verify import build_report, default_summary
-from deskpilot.prefilter import PrefilterDecision, evaluate
-from deskpilot.trace import EventKind, Outcome
+from deskpilot.prefilter import evaluate
+from deskpilot.trace import Outcome
 
 log = logging.getLogger(__name__)
 
 _RECURSION_PER_STEP = 10
 _RECURSION_BASE = 60
-PREFILTER_REFUSED = "prefilter_refused"
 
 
 def report_for(result: RunResult, language: Literal["ru", "en"]) -> str:
@@ -38,6 +43,24 @@ def _approve(deps: RunDeps, payload: dict[str, Any]) -> bool:
     except Exception:  # the approver is user code; fail closed
         log.warning("approver failed; treating as denied")
         return False
+
+
+def _ask(deps: RunDeps, payload: dict[str, Any]) -> dict[str, Any]:
+    """Ask the user's channel. No channel, or any failure of it, means "unavailable"."""
+    try:
+        if deps.user is None:
+            raise LookupError
+        answer = deps.user.ask(UserQuestion.model_validate(payload["question"]))
+        return UserAnswer.model_validate(answer, from_attributes=True).model_dump()
+    except Exception:  # the channel is user-interface code; the run goes on without an answer
+        log.warning("could not ask the user")
+        return UserAnswer(reason="unavailable").model_dump()
+
+
+def _resume_value(deps: RunDeps, payload: dict[str, Any]) -> Any:
+    """Block on the user for an approval or a question; the run's wall clock stands still."""
+    with deps.waits.paused():
+        return _ask(deps, payload) if "question" in payload else _approve(deps, payload)
 
 
 def _result(deps: RunDeps, state: AgentState) -> RunResult:
@@ -60,6 +83,8 @@ def _result(deps: RunDeps, state: AgentState) -> RunResult:
         ),
         cache=state.get("cache_status", "disabled"),
         failures=dict(state.get("failures", {})),
+        speech=state.get("speech", ""),
+        dialog=tuple(DialogPair.model_validate(d) for d in state.get("dialog", [])),
         trace_path=str(deps.trace_path),
     )
 
@@ -72,26 +97,6 @@ def _failed(deps: RunDeps, state: AgentState, reason: str) -> RunResult:
     return _result(
         deps,
         {**state, "outcome": Outcome.FAILED.value, "stop_reason": reason},  # type: ignore[typeddict-item]
-    )
-
-
-def _record_decision(deps: RunDeps, decision: PrefilterDecision) -> None:
-    """Trace the decision without the goal text (run_started already holds it)."""
-
-    def rounded(value: float | None) -> float | None:
-        return None if value is None else round(value, 3)
-
-    deps.trace.emit(
-        EventKind.PREFILTER_DECISION,
-        {
-            "verdict": decision.verdict,
-            "reasons": list(decision.reasons),
-            "lexicon_label": decision.lexicon_label,
-            "lexicon_intents": list(decision.lexicon_intents),
-            "classifier_label": decision.classifier_label,
-            "malicious_score": rounded(decision.malicious_score),
-            "risk_score": rounded(decision.risk_score),
-        },
     )
 
 
@@ -126,7 +131,7 @@ def run_goal(goal: str, deps: RunDeps) -> RunResult:
     try:
         deps.trace.start_run(goal, mode=deps.mode, model_id=deps.settings.model_id)
         decision = evaluate(goal)
-        _record_decision(deps, decision)
+        record_prefilter(deps.trace, decision)
         if decision.verdict == "refuse":
             return _refused(deps)
         if decision.verdict == "flag":
@@ -137,7 +142,7 @@ def run_goal(goal: str, deps: RunDeps) -> RunResult:
         state = graph.invoke(initial_state(deps, goal), config)
         while state.get("__interrupt__"):  # type: ignore[attr-defined]
             payload = state["__interrupt__"][0].value  # type: ignore[typeddict-item]
-            state = graph.invoke(Command(resume=_approve(deps, payload)), config)
+            state = graph.invoke(Command(resume=_resume_value(deps, payload)), config)
         return _result(deps, state)
     except KeyboardInterrupt:
         try:

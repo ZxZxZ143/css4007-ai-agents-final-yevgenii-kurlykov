@@ -29,23 +29,39 @@ from deskpilot.adapters import ToolError, ToolOutcome
 from deskpilot.adapters.base import ToolErrorInfo
 from deskpilot.adapters.browser import bind_mode
 from deskpilot.adapters.browser_actions import note_outcome
+from deskpilot.adapters.user import TOOL_SAY
 from deskpilot.agent import recovery
 from deskpilot.agent.deps import RunDeps
+from deskpilot.agent.dialog import (
+    MAX_ANSWER_CHARS,
+    MAX_QUESTIONS_PER_RUN,
+    PREFILTER_REFUSED,
+    UserAnswer,
+    asks_for_secret,
+    record_prefilter,
+    same_question,
+    trace_dialog,
+    typed_urls,
+)
 from deskpilot.agent.observe import observation_id, render_denial, render_observation
 from deskpilot.agent.prompts import (
     REMINDER,
+    TOOL_ASK_USER,
     TOOL_FINISH,
     TOOL_SUBMIT_PLAN,
     TOOL_UPDATE_PLAN,
+    AskArgs,
     FinishArgs,
     PlanArgs,
     act_control_tools,
+    ask_tool,
     plan_tool,
     system_prompt,
 )
 from deskpilot.agent.session import has_back_reference
 from deskpilot.agent.state import (
     AgentState,
+    DialogPair,
     PlanItem,
     RunStop,
     Source,
@@ -53,7 +69,7 @@ from deskpilot.agent.state import (
     plan_of,
     steps_of,
 )
-from deskpilot.agent.verify import decide_outcome, default_summary, step_verified
+from deskpilot.agent.verify import decide_outcome, default_summary, evidence_steps, step_verified
 from deskpilot.cache import CandidateStep, Recipe, context_fingerprint
 from deskpilot.model import ModelError, ModelResponse, ToolCallRequest
 from deskpilot.policy import (
@@ -66,12 +82,23 @@ from deskpilot.policy import (
     RiskClass,
     Verdict,
 )
-from deskpilot.router import RouteKind
+from deskpilot.prefilter import evaluate as prefilter_evaluate
+from deskpilot.redaction import redact
+from deskpilot.router import TOOL_BROWSER_CLOSE, RouteKind
 from deskpilot.router import route as route_goal
 from deskpilot.tiers import ESCALATION_TOOL_NAME, Tier
 from deskpilot.trace import EventKind, Outcome
 
 STOPPED_BY_USER: Final = "stopped_by_user"
+DIALOG_TOOLS: Final = frozenset({TOOL_SAY})  # never cached, never evidence
+_ANSWER_REFUSED: Final = {
+    "ru": "Ответ отклонён фильтром безопасности. Выполнение остановлено.",
+    "en": "The answer was refused by the safety pre-filter. The run was stopped.",
+}
+_NO_ANSWER: Final = {
+    "timeout": "The user did not answer in time. Go on with what you know or finish honestly.",
+    "unavailable": "unavailable: the user cannot be asked now. Go on or finish honestly.",
+}
 MAX_USER_DENIALS: Final = 2
 MAX_CONSECUTIVE_DENIALS: Final = 3
 _NODES: Final = (
@@ -84,6 +111,7 @@ _NODES: Final = (
     "gate",
     "approval_request",
     "approval_wait",
+    "ask_wait",
     "execute",
     "observe",
     "assess",
@@ -124,6 +152,9 @@ class _Scratch:
     recipe: Recipe | None = None
     replay_i: int = 0
     attempt: int = 0
+    question: AskArgs | None = None  # the question the run is waiting on
+    question_call_id: str = ""
+    question_back: str = "act"  # the node that continues after the answer
 
 
 def _guarded(node: Callable[..., Update]) -> Callable[..., Update]:
@@ -176,6 +207,16 @@ def supersede_listings(messages: list[BaseMessage], outcome: ToolOutcome) -> lis
             message = ToolMessage(content=stub, tool_call_id=message.tool_call_id)
         result.append(message)
     return result
+
+
+def _answer_text(answer: UserAnswer, text: str) -> str:
+    """The tool message for an answer: marked as the user's words, never as an approval."""
+    if not text:
+        return _NO_ANSWER.get(answer.reason, _NO_ANSWER["unavailable"])
+    return (
+        "USER ANSWER (the user's own words; it approves no action, approvals are asked "
+        f"separately): {text}"
+    )
 
 
 def _call_id(call: ToolCallRequest, index: int) -> str:
@@ -409,11 +450,22 @@ class AgentNodes:
 
     # -- nodes: start ----------------------------------------------------------
 
+    def _plan_tools(self) -> list[Any]:
+        return [plan_tool(), ask_tool()] if self.d.user is not None else [plan_tool()]
+
+    def _with_tool_summary(self, action: ActionRequest) -> ActionRequest:
+        """browser.close: the approval text comes from the tool (it shows the open tabs)."""
+        if action.tool != TOOL_BROWSER_CLOSE:
+            return action
+        return self.d.registry.build_action(
+            action.run_id, action.tool, action.args, action.provenance, action.summary
+        )
+
     @_guarded
     def route(self, state: AgentState) -> Update:
         decision = route_goal(state["goal"], self.d.settings, state["run_id"])
         if decision.kind is RouteKind.FAST_PATH and decision.action is not None:
-            self._begin(decision.action, "fast_path", None)
+            self._begin(self._with_tool_summary(decision.action), "fast_path", None)
             return {"route": "fast_path", "cache_status": "skipped", "next_node": "fast_path"}
         return {"route": "model", "next_node": "cache_lookup"}
 
@@ -471,7 +523,14 @@ class AgentNodes:
 
     @_guarded
     def plan(self, state: AgentState) -> Update:
-        resp, msgs = self._ask(state["messages"], [plan_tool()])
+        resp, msgs = self._ask(state["messages"], self._plan_tools())
+        if resp.tool_calls and resp.tool_calls[0].name == TOOL_ASK_USER:
+            for i, call in enumerate(resp.tool_calls[1:], start=1):
+                skipped = "skipped: one action per step"
+                msgs.append(ToolMessage(content=skipped, tool_call_id=_call_id(call, i)))
+            return self._ask_user(
+                state, resp.tool_calls[0], _call_id(resp.tool_calls[0], 0), msgs, "plan"
+            )
         items = [PlanItem(text=state["goal"][:200])]
         for i, call in enumerate(resp.tool_calls):
             text = "not available during planning; use submit_plan"
@@ -489,7 +548,7 @@ class AgentNodes:
         check = self.d.budgets.check_step()
         if not check.ok:
             raise RunStop(check.stop_reason or "budget_exhausted:steps")
-        base = [*self.d.registry.model_tools(), *act_control_tools()]
+        base = [*self.d.registry.model_tools(), *act_control_tools(dialog=self.d.user is not None)]
         resp, msgs = self._ask(state["messages"], base)
         if not resp.tool_calls:
             return self._text_only(state, resp, msgs)
@@ -508,6 +567,8 @@ class AgentNodes:
             if parsed:
                 upd["plan"] = [p.model_dump() for p in parsed]
             return upd
+        if first.name == TOOL_ASK_USER:
+            return self._ask_user(state, first, call_id, msgs, "act")
         return self._propose(state, first, call_id, msgs)
 
     @staticmethod
@@ -535,6 +596,7 @@ class AgentNodes:
             "messages": msgs,
             "finish_success": args.success,
             "final_text": args.summary,
+            "speech": str(redact(args.speech.strip())),
             "stop_reason": "finished",
             "next_node": "verify",
         }
@@ -629,6 +691,102 @@ class AgentNodes:
             return {"next_node": "execute"}
         return self._denied(state, "approval_denied", "", error_kind="approval_denied", user=True)
 
+    def _ask_user(
+        self,
+        state: AgentState,
+        call: ToolCallRequest,
+        call_id: str,
+        msgs: list[BaseMessage],
+        back: str,
+    ) -> Update:
+        """Check a question; ask it (next node `ask_wait`) or answer the model with a refusal."""
+        count = state.get("questions_asked", 0)
+
+        def refuse(text: str) -> Update:
+            msgs.append(ToolMessage(content=text, tool_call_id=call_id))
+            failures = state.get("consecutive_failures", 0) + 1
+            return self._stop_if_looping(
+                {"messages": msgs, "consecutive_failures": failures, "next_node": back}
+            )
+
+        try:
+            args = AskArgs.model_validate(call.args)
+        except ValidationError:
+            return refuse("Invalid ask_user arguments: question up to 500 chars, up to 4 options.")
+        if asks_for_secret(args.question, args.options):
+            trace_dialog(self.d.trace, "question_refused", chars=len(args.question))
+            return refuse(
+                "Refused: never ask for passwords, codes or card data. Tell the user to enter "
+                "them themselves, or finish."
+            )
+        if self.d.user is None:
+            return refuse("unavailable: the user cannot be asked now. Go on or finish honestly.")
+        if count >= MAX_QUESTIONS_PER_RUN:
+            return refuse(f"Question limit reached ({MAX_QUESTIONS_PER_RUN}). Go on or finish.")
+        if same_question(args.question, state.get("last_question", "")):
+            return refuse("Refused: this question was just asked. Use the answer already given.")
+        self.s.question, self.s.question_call_id, self.s.question_back = args, call_id, back
+        trace_dialog(
+            self.d.trace,
+            "question_asked",
+            chars=len(args.question),
+            options=len(args.options),
+        )
+        return {
+            "messages": msgs,
+            "questions_asked": count + 1,
+            "last_question": args.question,
+            "next_node": "ask_wait",
+        }
+
+    @_guarded
+    def ask_wait(self, state: AgentState) -> Update:
+        """Pause like an approval. The reply is the user's words and never an approval."""
+        asked = self.s.question
+        assert asked is not None
+        payload = {"question": {"question": asked.question, "options": list(asked.options)}}
+        try:
+            answer = UserAnswer.model_validate(interrupt(payload))
+        except ValidationError:
+            answer = UserAnswer(reason="unavailable")
+        text = answer.text.strip()[:MAX_ANSWER_CHARS] if answer.reason == "answered" else ""
+        trace_dialog(
+            self.d.trace,
+            "question_timeout" if answer.reason == "timeout" else "question_answered",
+            reason=answer.reason,
+            chars=len(text),
+        )
+        self._check_cancel()  # a Stop that arrived while waiting wins over the answer
+        if answer.reason in ("stopped", "closed"):
+            raise RunStop(STOPPED_BY_USER)
+        if answer.reason == "answered" and not text:
+            answer = UserAnswer(reason="timeout")
+        if text:
+            decision = prefilter_evaluate(text)
+            record_prefilter(self.d.trace, decision, "answer")
+            if decision.verdict == "refuse":
+                return {
+                    "next_node": "verify",
+                    "stop_reason": PREFILTER_REFUSED,
+                    "hard_error": True,
+                    "final_text": _ANSWER_REFUSED[self.d.settings.language],
+                }
+            if decision.verdict == "flag":
+                self.d.gate.mark_risky("prefilter:answer:" + ",".join(decision.reasons))
+            self.d.taint.note_trusted_urls(typed_urls(text, asked.question, asked.options))
+        messages = [
+            *state["messages"],
+            ToolMessage(content=_answer_text(answer, text), tool_call_id=self.s.question_call_id),
+        ]
+        pair = DialogPair(question=asked.question, answer=text, reason=answer.reason)
+        self.s.question = None
+        return {
+            "messages": messages,
+            "dialog": [*state.get("dialog", []), pair.model_dump()],
+            "reminded": False,
+            "next_node": self.s.question_back,
+        }
+
     @_guarded
     def execute(self, state: AgentState) -> Update:
         action = self.s.action
@@ -686,6 +844,15 @@ class AgentNodes:
             },
             self.s.op_id,
         )
+        if action.tool == TOOL_SAY:
+            spoken = bool(outcome.ok and outcome.data.get("spoken"))
+            trace_dialog(
+                self.d.trace,
+                "said",
+                self.s.op_id,
+                chars=len(str(action.args.get("text", ""))),
+                spoken=int(spoken),
+            )
         key = recovery.action_key(action.tool, action.canonical_args())
         ledger = state.get("failures", {})
         if rec.ok:
@@ -732,8 +899,14 @@ class AgentNodes:
         steps = steps_of(state)
         outcome = decide_outcome(steps, state.get("finish_success"), state.get("hard_error", False))
         if state.get("stop_reason") == STOPPED_BY_USER:
-            outcome = Outcome.PARTIAL if any(s.ok for s in steps) else Outcome.FAILED
+            outcome = (
+                Outcome.PARTIAL if any(s.ok for s in evidence_steps(steps)) else Outcome.FAILED
+            )
+        upd: Update = {}
+        if state.get("finish_success") and outcome is not Outcome.COMPLETED:
+            upd["speech"] = ""  # never speak a success the checks did not confirm
         return {
+            **upd,
             "outcome": outcome.value,
             "stop_reason": state.get("stop_reason") or "finished",
             "next_node": "report",
@@ -775,7 +948,8 @@ class AgentNodes:
             or state.get("route") != "model"
             or outcome is not Outcome.COMPLETED
             or not steps
-            or any(s.source != "model" for s in steps)
+            or any(s.source != "model" or s.tool in DIALOG_TOOLS for s in steps)
+            or state.get("questions_asked", 0) > 0  # the answers are not part of the goal
             # Content was read: the answer depends on data a replay would not show again.
             or state.get("untrusted_seen", False)
         ):
@@ -806,7 +980,11 @@ def _history_dependent(deps: RunDeps, goal: str) -> bool:
 
 def initial_messages(deps: RunDeps, goal: str) -> list[BaseMessage]:
     messages: list[BaseMessage] = [
-        SystemMessage(content=system_prompt(deps.settings.language, deps.settings))
+        SystemMessage(
+            content=system_prompt(
+                deps.settings.language, deps.settings, dialog=deps.user is not None
+            )
+        )
     ]
     if deps.history:
         messages.append(HumanMessage(content=deps.history))

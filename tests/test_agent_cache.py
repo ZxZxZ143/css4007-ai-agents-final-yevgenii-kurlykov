@@ -26,6 +26,7 @@ from deskpilot.adapters import (
     register_search_tools,
     register_sysinfo_tools,
     register_system_tools,
+    register_user_tools,
     register_window_tools,
 )
 from deskpilot.cache import CandidateStep, RecipeCache, context_fingerprint
@@ -126,6 +127,7 @@ def test_tampered_recipe_cannot_bypass_the_gate(tmp_path: Path) -> None:
     register_file_tools(registry)
     register_sysinfo_tools(registry)
     register_device_tools(registry)
+    register_user_tools(registry)
     register_window_tools(registry)
     register_browser_tools(registry)
     register_search_tools(registry)
@@ -198,6 +200,7 @@ def test_user_denial_during_replay_stops_without_invalidating(tmp_path: Path) ->
     register_file_tools(registry)
     register_sysinfo_tools(registry)
     register_device_tools(registry)
+    register_user_tools(registry)
     register_window_tools(registry)
     register_browser_tools(registry)
     register_search_tools(registry)

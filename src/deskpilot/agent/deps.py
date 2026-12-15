@@ -22,6 +22,7 @@ from deskpilot.adapters import (
     register_search_tools,
     register_sysinfo_tools,
     register_system_tools,
+    register_user_tools,
     register_window_tools,
 )
 from deskpilot.adapters.browser import BrowserLayer, KeepOpenPolicy
@@ -29,6 +30,8 @@ from deskpilot.adapters.browser_actions import goal_urls
 from deskpilot.adapters.browser_policy import WebTaint
 from deskpilot.adapters.search import SearchProvider
 from deskpilot.adapters.system import bind_url_taint
+from deskpilot.adapters.user import bind_user_channel
+from deskpilot.agent.dialog import UserChannel, WaitClock
 from deskpilot.cache import RecipeCache
 from deskpilot.command.parser import PowerShellParser
 from deskpilot.model import ModelClient, ModelConfig
@@ -80,6 +83,8 @@ class RunDeps:
     history: str = ""  # untrusted prior-session context for the model; never read by the gate
     cancel: threading.Event | None = None  # cooperative stop, checked before model calls and steps
     taint: WebTaint = field(default_factory=WebTaint)  # what this run has seen (egress rule)
+    user: UserChannel | None = None  # asks questions and speaks; None: the user is unavailable
+    waits: WaitClock = field(default_factory=lambda: WaitClock(time.monotonic))
 
     @property
     def run_id(self) -> str:
@@ -101,6 +106,7 @@ def build_deps(
     web: WebHooks | None = None,
     trace_listener: Callable[[TraceEvent], None] | None = None,
     cancel: threading.Event | None = None,
+    user: UserChannel | None = None,
 ) -> RunDeps:
     """Build everything one run needs. `extra_tools` lets tests or later adapters add tools."""
     registry = ToolRegistry()
@@ -112,6 +118,8 @@ def build_deps(
     register_sysinfo_tools(registry)
     register_device_tools(registry)
     register_window_tools(registry)
+    register_user_tools(registry)
+    bind_user_channel(registry, user)
     web = web or WebHooks()
     browser_args: dict[str, Any] = {
         "mock_layer": web.browser_layer,
@@ -138,7 +146,8 @@ def build_deps(
         extra_tools(registry)
     run_id = uuid.uuid4().hex
     trace = TraceRecorder(trace_path, run_id, listener=trace_listener)
-    budgets = BudgetTracker(settings.budgets, clock=clock)
+    waits = WaitClock(clock)  # the wall-time budget does not run while the user is asked
+    budgets = BudgetTracker(settings.budgets, clock=waits)
     approvals = ApprovalStore()
     gate = ActionGate(
         settings,
@@ -180,4 +189,6 @@ def build_deps(
         history=history,
         cancel=cancel,
         taint=taint,
+        user=user,
+        waits=waits,
     )
