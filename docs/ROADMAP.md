@@ -166,13 +166,13 @@ Scope decided with the student. Contracts shared by the tasks:
 | ID | Task | Depends on | Wave | Review | Acceptance | Status |
 |---|---|---|---|---|---|---|
 | FX-01 | Grants core: store, gate rule, phrase parser | — | 1 | yes | Never covers a dangerous or non-listed tool; unreadable store means no grants; every use traced | IN PROGRESS |
-| FX-02 | Agent dialog: `ask_user`, `user.say`, `finish.speech` | — | 1 | yes | Answer returns to the model; bounded; speech is no evidence of success | IN PROGRESS |
-| FX-03 | Local speech output engine | — | 1 | no | Russian and English offline; interruptible; nothing plays in tests | IN PROGRESS |
+| FX-02 | Agent dialog: `ask_user`, `user.say`, `finish.speech` | — | 1 | yes | Answer returns to the model; bounded; speech is no evidence of success | DONE |
+| FX-03 | Local speech output engine | — | 1 | no | Russian and English offline; interruptible; nothing plays in tests | DONE |
 | FX-04 | Wake phrase detector and hands-free capture | — | 1 | yes | False activations measured; ignores DeskPilot's own speech | IN PROGRESS |
-| FX-05 | Adapter generator `deskpilot adapter new`, `docs/ADAPTER_SDK.md` (S-01, S-03); fast path "закрой браузер" | — | 1 | no | Generated adapter passes the conformance kit unchanged; 0 model calls for the close command, approval kept | IN PROGRESS |
-| FX-06 | Island: question card, speech bubble, "always allow" button, grant confirmation; console equivalents | FX-01..FX-04 | 2 | yes | Trusted clicks only; text content only | TODO |
+| FX-05 | Adapter generator `deskpilot adapter new`, `docs/ADAPTER_SDK.md` (S-01, S-03); fast path "закрой браузер" | — | 1 | no | Generated adapter passes the conformance kit unchanged; 0 model calls for the close command, approval kept | DONE |
+| FX-06 | Island: question card, speech bubble, "always allow" button, grant confirmation; console equivalents | FX-01..FX-04 | 2 | yes | Trusted clicks only; text content only | IN PROGRESS |
 | FX-07 | Settings and wiring: wake phrase, speech, grants list, emergency stop hotkey | FX-06 | 3 | yes | Stop works while another app has focus | TODO |
-| FX-08 | Approval texts in Russian | FX-05 | 2 | no | Text follows `settings.language`; still built by code from validated args | TODO |
+| FX-08 | Approval texts in Russian | FX-05 | 2 | no | Text follows `settings.language`; still built by code from validated args | IN PROGRESS |
 | FX-09 | Live check with the real model and the student's microphone | FX-07 | 4 | — | Student confirms | TODO |
 
 ## M9 — Additional adapters (on demand, one at a time)
