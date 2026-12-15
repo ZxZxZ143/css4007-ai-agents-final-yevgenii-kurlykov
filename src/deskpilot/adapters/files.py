@@ -24,8 +24,9 @@ from typing import Any, Final
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from deskpilot.adapters.base import ToolContext, ToolError, ToolSpec, VerifyResult
+from deskpilot.adapters.base import Lang, ToolContext, ToolError, ToolSpec, VerifyResult, tr
 from deskpilot.adapters.registry import ToolRegistry
+from deskpilot.adapters.texts import fit, preview, quote
 from deskpilot.policy.types import RiskClass
 
 MAX_MATCHES: Final = 100
@@ -564,6 +565,76 @@ def _one_op(_args: Any) -> int:
     return 1
 
 
+# -- approval texts: built by code from validated arguments, same facts in both languages ----
+
+
+def _create_folder_summary(args: PathArgs, lang: Lang = "en") -> str:
+    return fit(tr(lang, "Create folder ", "Создать папку ") + quote(args.path))
+
+
+def _text_part(text: str, lang: Lang) -> str:
+    if not text:
+        return tr(lang, "empty", "пустой")
+    return tr(lang, "text ", "текст ") + preview(text, lang)
+
+
+def _create_file_summary(args: CreateFileArgs, lang: Lang = "en") -> str:
+    head = tr(lang, "Create new file ", "Создать новый файл ") + quote(args.path)
+    return fit(f"{head}; {_text_part(args.text, lang)}")
+
+
+def _write_summary(args: WriteArgs, lang: Lang = "en") -> str:
+    path = quote(args.path)
+    if args.overwrite:
+        head = tr(
+            lang,
+            f"Overwrite file {path}: the old content is replaced and lost",
+            f"Перезаписать файл {path}: старое содержимое заменяется и теряется",
+        )
+    else:
+        head = tr(lang, f"Write to file {path}", f"Записать в файл {path}")
+    return fit(f"{head}; {_text_part(args.text, lang)}")
+
+
+def _rename_summary(args: RenameArgs, lang: Lang = "en") -> str:
+    return fit(
+        tr(lang, "Rename ", "Переименовать ")
+        + quote(args.path)
+        + tr(lang, " to ", " в ")
+        + quote(args.new_name)
+    )
+
+
+def _move_summary(args: TransferArgs, lang: Lang = "en") -> str:
+    return fit(
+        tr(lang, "Move ", "Переместить ")
+        + quote(args.src)
+        + tr(lang, " into folder ", " в папку ")
+        + quote(args.dst_dir)
+    )
+
+
+def _copy_summary(args: TransferArgs, lang: Lang = "en") -> str:
+    return fit(
+        tr(lang, "Copy ", "Копировать ")
+        + quote(args.src)
+        + tr(lang, " into folder ", " в папку ")
+        + quote(args.dst_dir)
+    )
+
+
+def _delete_summary(args: PathArgs, lang: Lang = "en") -> str:
+    return fit(
+        tr(lang, "Delete ", "Удалить ")
+        + quote(args.path)
+        + tr(
+            lang,
+            ": it is moved to the Recycle Bin and can be restored",
+            ": он перемещается в Корзину и может быть восстановлен",
+        )
+    )
+
+
 def _write_risk(args: WriteArgs) -> RiskClass:
     return RiskClass.DANGEROUS if args.overwrite else RiskClass.MODIFY
 
@@ -590,12 +661,14 @@ def register_file_tools(registry: ToolRegistry) -> None:
             f"Create a new folder. The parent must exist and the path must not. {note}",
             args_model=PathArgs, result_model=PathResult, risk=modify,
             execute=_create_folder, mock=_create_folder, verify=_verify_folder, paths=_one_path,
+            summary=_create_folder_summary,
         ),
         _spec(
             "files.create_file",
             f"Create a new UTF-8 text file with optional text. Fails if it exists. {note}",
             args_model=CreateFileArgs, result_model=FileResult, risk=modify,
             execute=_create_file, mock=_create_file, verify=_verify_file, paths=_one_path,
+            summary=_create_file_summary,
         ),
         _spec(
             "files.write",
@@ -604,18 +677,21 @@ def register_file_tools(registry: ToolRegistry) -> None:
             args_model=WriteArgs, result_model=FileResult, risk=_write_risk,
             max_risk=RiskClass.DANGEROUS, min_risk=RiskClass.MODIFY,
             execute=_write, mock=_write, verify=_verify_file, paths=_one_path,
+            summary=_write_summary,
         ),
         _spec(
             "files.rename",
             f"Rename a file or folder inside its folder; new_name is a bare name. {note}",
             args_model=RenameArgs, result_model=RenameResult, risk=modify,
             execute=_rename, mock=_rename, verify=_verify_moved, paths=_rename_paths,
+            summary=_rename_summary,
         ),
         _spec(
             "files.move",
             f"Move a file or folder into another folder. Never overwrites. {note}",
             args_model=TransferArgs, result_model=RenameResult, risk=modify,
             execute=_move, mock=_move, verify=_verify_moved, paths=_transfer_paths,
+            summary=_move_summary,
         ),
         _spec(
             "files.copy",
@@ -623,6 +699,7 @@ def register_file_tools(registry: ToolRegistry) -> None:
             "overwrites. Changes need user approval.",
             args_model=TransferArgs, result_model=CopyResult, risk=modify,
             execute=_copy, mock=_copy, verify=_verify_copy, paths=_transfer_paths,
+            summary=_copy_summary,
         ),
         _spec(
             "files.delete",
@@ -630,6 +707,7 @@ def register_file_tools(registry: ToolRegistry) -> None:
             "approval.",
             args_model=PathArgs, result_model=DeleteResult, risk=RiskClass.DANGEROUS,
             execute=_delete, mock=_delete_mock, verify=_verify_delete, paths=_one_path,
+            summary=_delete_summary,
         ),
     ]  # fmt: skip
     for spec in specs:

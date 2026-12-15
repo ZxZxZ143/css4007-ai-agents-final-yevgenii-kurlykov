@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from deskpilot.adapters.apps import ProcessLayer, register_app_tools
 from deskpilot.adapters.base import (
     MAX_LIST_ITEMS,
+    Lang,
     ToolContext,
     ToolError,
     ToolSpec,
@@ -162,10 +163,10 @@ class _UrlOpen:
 
         return classify_url(args.url, self.taint).risk
 
-    def summary(self, args: UrlArgs) -> str:
+    def summary(self, args: UrlArgs, lang: Lang = "en") -> str:
         from deskpilot.adapters.browser import BrowserTools
 
-        return BrowserTools._open_summary(args.url, self.risk(args))
+        return BrowserTools._open_summary(args.url, self.risk(args), lang=lang)
 
     def mock(self, args: UrlArgs, _ctx: ToolContext) -> UrlResult:
         url = checked_http_url(args.url)

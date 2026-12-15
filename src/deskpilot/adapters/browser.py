@@ -31,7 +31,7 @@ from urllib.parse import urljoin, urlparse
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from deskpilot.adapters.base import ToolContext, ToolError, ToolSpec, VerifyResult
+from deskpilot.adapters.base import Lang, ToolContext, ToolError, ToolSpec, VerifyResult, tr
 from deskpilot.adapters.browser_policy import (
     WebTaint,
     classify_link,
@@ -39,6 +39,7 @@ from deskpilot.adapters.browser_policy import (
 )
 from deskpilot.adapters.registry import ToolRegistry
 from deskpilot.adapters.system import checked_http_url, open_in_default_browser
+from deskpilot.adapters.texts import one_line
 from deskpilot.limits import (
     BROWSER_EXCERPT_CHARS,
     BROWSER_LINK_TEXT_CHARS,
@@ -699,11 +700,7 @@ def _cut(text: str, limit: int) -> tuple[str, bool]:
 
 def page_label(text: str, limit: int) -> str:
     """One line of page text for display: control, bidi and space-like characters become spaces."""
-    flat = "".join(
-        " " if unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp", "Zs") else c for c in text
-    )
-    clean = " ".join(flat.split())
-    return clean if len(clean) <= limit else clean[: limit - 1] + "\u2026"
+    return one_line(text, limit)
 
 
 def literal(text: str) -> str:
@@ -835,11 +832,12 @@ class BrowserTools:
     def navigate_risk(self, args: NavigateArgs) -> RiskClass:
         return classify_url(args.url, self.taint).risk
 
-    def navigate_summary(self, args: NavigateArgs) -> str:
-        return self._open_summary(args.url, self.navigate_risk(args))
+    def navigate_summary(self, args: NavigateArgs, lang: Lang = "en") -> str:
+        return self._open_summary(args.url, self.navigate_risk(args), lang=lang)
 
-    def new_tab_summary(self, args: NavigateArgs) -> str:
-        return self._open_summary(args.url, self.navigate_risk(args), "in a new tab ")
+    def new_tab_summary(self, args: NavigateArgs, lang: Lang = "en") -> str:
+        how = tr(lang, "in a new tab ", "в новой вкладке ")
+        return self._open_summary(args.url, self.navigate_risk(args), how, lang)
 
     def _link(self, index: int) -> Link | None:
         if self._links is None or index >= min(len(self._links), BROWSER_MAX_LINKS):
@@ -852,17 +850,23 @@ class BrowserTools:
             return RiskClass.READ
         return classify_link(link.text, link.href, self._links_url, self.taint).risk
 
-    def follow_summary(self, args: FollowArgs) -> str:
+    def follow_summary(self, args: FollowArgs, lang: Lang = "en") -> str:
         link = self._link(args.index)
         if link is None:
-            return f"Follow link {args.index}"
-        return self._open_summary(link.href, self.follow_risk(args), f"(link {args.index}) ")
+            return tr(lang, f"Follow link {args.index}", f"Перейти по ссылке {args.index}")
+        how = tr(lang, f"(link {args.index}) ", f"(ссылка {args.index}) ")
+        return self._open_summary(link.href, self.follow_risk(args), how, lang)
 
     @staticmethod
-    def _open_summary(url: str, risk: RiskClass, how: str = "") -> str:
+    def _open_summary(url: str, risk: RiskClass, how: str = "", lang: Lang = "en") -> str:
+        host = host_of(url)
         if risk is not RiskClass.DANGEROUS:
-            return f"Open a page on {host_of(url)}"
-        text = f"Open a page {how}on {host_of(url)}: {literal(url)}"
+            return tr(lang, f"Open a page on {host}", f"Открыть страницу на {host}")
+        text = tr(
+            lang,
+            f"Open a page {how}on {host}: {literal(url)}",
+            f"Открыть страницу {how}на {host}: {literal(url)}",
+        )
         if len(text) > 500:
             raise ToolError("invalid_args", "the URL is too long to show in the approval")
         return text
@@ -990,10 +994,20 @@ class BrowserTools:
     def _open_tabs(self) -> int:
         return self._pick(self.mode, self.settings).tab_count()
 
-    def close_summary(self, _args: NoArgs) -> str:
+    def close_summary(self, _args: NoArgs, lang: Lang = "en") -> str:
         tabs = self._open_tabs()
         if tabs == 0:
-            return "Close the DeskPilot browser (no browser is open, nothing will happen)"
+            return tr(
+                lang,
+                "Close the DeskPilot browser (no browser is open, nothing will happen)",
+                "Закрыть браузер DeskPilot (браузер не открыт, ничего не произойдёт)",
+            )
+        if lang == "ru":
+            return (
+                f"Закрыть окно браузера DeskPilot, открыто вкладок: {tabs}. "
+                "Несохранённый ввод на страницах будет потерян. "
+                "Ваш собственный Chrome не затрагивается."
+            )
         count = f"{tabs} open tab{'s' if tabs != 1 else ''}"
         return (
             f"Close the DeskPilot browser window with {count}. "

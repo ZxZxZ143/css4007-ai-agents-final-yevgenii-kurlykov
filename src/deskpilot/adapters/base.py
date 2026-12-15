@@ -29,6 +29,13 @@ ToolErrorKind = Literal[
 ]
 _RETRYABLE: Final = frozenset({"transient", "timeout"})
 
+Lang = Literal["ru", "en"]
+
+
+def tr(lang: Lang, en: str, ru: str) -> str:
+    """Pick the wording for the approval text; English is the default everywhere."""
+    return ru if lang == "ru" else en
+
 
 class ToolError(Exception):
     """Typed tool failure. The message must be short and safe to show to the model."""
@@ -102,7 +109,7 @@ class ToolSpec:
     untrusted_fields: frozenset[str] = frozenset()
     max_risk: RiskClass | None = None  # required when `risk` is a callable
     min_risk: RiskClass | None = None  # optional gate floor for a callable `risk`
-    summary: Callable[[Any], str] | None = None  # approval text built by code from valid args
+    summary: Callable[[Any, Lang], str] | None = None  # approval text built by code, per language
 
     def risk_for(self, args: Any) -> RiskClass:
         return self.risk if isinstance(self.risk, RiskClass) else self.risk(args)

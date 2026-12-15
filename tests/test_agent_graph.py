@@ -157,7 +157,7 @@ def touch_tools(
 
 
 def make_settings(root: Path, **kw: Any) -> Settings:
-    return Settings(allowed_roots=(root,), **kw)
+    return Settings(allowed_roots=(root,), **{"language": "en", **kw})
 
 
 def sandbox(tmp_path: Path) -> Path:

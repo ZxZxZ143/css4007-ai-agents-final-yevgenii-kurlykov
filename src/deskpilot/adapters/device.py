@@ -21,7 +21,7 @@ from typing import Any, Final, Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from deskpilot.adapters.apps import _GUID, _windows_dir
-from deskpilot.adapters.base import ToolContext, ToolError, ToolSpec, VerifyResult
+from deskpilot.adapters.base import Lang, ToolContext, ToolError, ToolSpec, VerifyResult, tr
 from deskpilot.adapters.registry import ToolRegistry
 from deskpilot.policy.types import RiskClass
 
@@ -586,6 +586,99 @@ def _safe(
     return wrapped
 
 
+_VOLUME: Final = {
+    "mute": ("Mute the sound", "Выключить звук"),
+    "unmute": ("Unmute the sound", "Включить звук"),
+    "toggle_mute": ("Toggle the mute of the sound", "Переключить режим без звука"),
+}
+_MEDIA: Final = {
+    "play_pause": ("Press the media key play/pause", "Нажать медиаклавишу «пауза/воспроизведение»"),
+    "next": ("Press the media key next track", "Нажать медиаклавишу «следующий трек»"),
+    "previous": ("Press the media key previous track", "Нажать медиаклавишу «предыдущий трек»"),
+    "stop": ("Press the media key stop", "Нажать медиаклавишу «стоп»"),
+}
+_PLANS: Final = {
+    "balanced": ("balanced", "сбалансированная"),
+    "power_saver": ("power saver", "экономия энергии"),
+    "high_performance": ("high performance", "высокая производительность"),
+}
+_RADIOS: Final = {
+    "wifi": ("wifi", "Wi-Fi"),
+    "bluetooth": ("bluetooth", "Bluetooth"),
+    "all": ("all radios (wifi and bluetooth)", "все радиомодули (Wi-Fi и Bluetooth)"),
+}
+
+
+def _level_summary(args: Any, what: tuple[str, str], lang: Lang) -> str:
+    en, ru = what
+    if args.action == "set":
+        return tr(lang, f"Set the {en} to {args.level}%", f"Установить {ru} на {args.level}%")
+    sign = "+" if args.action == "up" else "-"
+    return tr(
+        lang,
+        f"Change the {en} by {sign}{args.step}%",
+        f"Изменить {ru} на {sign}{args.step}%",
+    )
+
+
+def _volume_summary(args: VolumeArgs, lang: Lang = "en") -> str:
+    if args.action in _VOLUME:
+        return tr(lang, *_VOLUME[args.action])
+    return _level_summary(args, ("volume", "громкость"), lang)
+
+
+def _brightness_summary(args: BrightnessArgs, lang: Lang = "en") -> str:
+    return _level_summary(args, ("screen brightness", "яркость экрана"), lang)
+
+
+def _media_summary(args: MediaArgs, lang: Lang = "en") -> str:
+    return tr(lang, *_MEDIA[args.action])
+
+
+def _power_plan_summary(args: PowerPlanArgs, lang: Lang = "en") -> str:
+    en, ru = _PLANS[args.plan]
+    return tr(lang, f"Switch the power plan to {en}", f"Переключить схему питания: {ru}")
+
+
+def _radio_summary(state: str) -> Callable[[RadioArgs, Lang], str]:
+    def summary(args: RadioArgs, lang: Lang = "en") -> str:
+        en, ru = _RADIOS[args.radio]
+        on = state == "on"
+        return tr(
+            lang,
+            f"Turn {en} {'on' if on else 'off'}",
+            f"{'Включить' if on else 'Выключить'} {ru}",
+        )
+
+    return summary
+
+
+def _lock_summary(_args: EmptyArgs, lang: Lang = "en") -> str:
+    return tr(lang, "Lock the computer", "Заблокировать компьютер")
+
+
+def _sleep_summary(_args: EmptyArgs, lang: Lang = "en") -> str:
+    return tr(lang, "Put the computer to sleep", "Перевести компьютер в спящий режим")
+
+
+def _shutdown_summary(args: ShutdownArgs, lang: Lang = "en") -> str:
+    mode = {"shutdown": ("Shut down", "Выключить"), "restart": ("Restart", "Перезагрузить")}
+    en, ru = mode[args.mode]
+    return tr(
+        lang,
+        f"{en} the computer in {args.delay_s} seconds",
+        f"{ru} компьютер через {args.delay_s} сек.",
+    )
+
+
+def _cancel_shutdown_summary(_args: EmptyArgs, lang: Lang = "en") -> str:
+    return tr(
+        lang,
+        "Cancel the pending shutdown or restart",
+        "Отменить ожидающее выключение или перезагрузку",
+    )
+
+
 def register_device_tools(
     registry: ToolRegistry,
     *,
@@ -604,7 +697,7 @@ def register_device_tools(
         risk: RiskClass,
         run: Callable[[Any, ToolContext], BaseModel],
         verify: Callable[[Any, Any, ToolContext], VerifyResult] | None = None,
-        summary: Callable[[Any], str] | None = None,
+        summary: Callable[[Any, Lang], str] | None = None,
     ) -> None:
         registry.register(
             ToolSpec(
@@ -628,6 +721,7 @@ def register_device_tools(
         modify,
         t.volume,
         t.verify_volume,
+        _volume_summary,
     )
     add(
         "device.brightness",
@@ -637,6 +731,7 @@ def register_device_tools(
         modify,
         t.brightness,
         t.verify_brightness,
+        _brightness_summary,
     )
     add(
         "device.media",
@@ -645,6 +740,7 @@ def register_device_tools(
         MediaResult,
         modify,
         t.media,
+        summary=_media_summary,
     )
     add(
         "device.power_plan",
@@ -654,6 +750,7 @@ def register_device_tools(
         modify,
         t.power_plan,
         t.verify_power_plan,
+        _power_plan_summary,
     )
     add(
         "device.radio_on",
@@ -663,6 +760,7 @@ def register_device_tools(
         modify,
         lambda a, c: t.radio(a, "On", c),
         lambda a, _r, c: t.verify_radio(a, "on", c),
+        _radio_summary("on"),
     )
     add(
         "device.radio_off",
@@ -672,9 +770,17 @@ def register_device_tools(
         modify,
         lambda a, c: t.radio(a, "Off", c),
         lambda a, _r, c: t.verify_radio(a, "off", c),
-        lambda a: f"Turn {a.radio} radio off",
+        _radio_summary("off"),
     )
-    add("device.lock", "Lock the workstation.", EmptyArgs, DoneResult, modify, t.lock)
+    add(
+        "device.lock",
+        "Lock the workstation.",
+        EmptyArgs,
+        DoneResult,
+        modify,
+        t.lock,
+        summary=_lock_summary,
+    )
     add(
         "device.sleep",
         "Put the computer to sleep. Needs user approval.",
@@ -682,7 +788,7 @@ def register_device_tools(
         DoneResult,
         dangerous,
         t.sleep,
-        summary=lambda _a: "Put the computer to sleep",
+        summary=_sleep_summary,
     )
     add(
         "device.shutdown",
@@ -691,7 +797,7 @@ def register_device_tools(
         ShutdownResult,
         dangerous,
         t.shutdown,
-        summary=lambda a: f"{a.mode.capitalize()} the computer in {a.delay_s} seconds",
+        summary=_shutdown_summary,
     )
     add(
         "device.cancel_shutdown",
@@ -700,4 +806,5 @@ def register_device_tools(
         DoneResult,
         modify,
         t.cancel_shutdown,
+        summary=_cancel_shutdown_summary,
     )

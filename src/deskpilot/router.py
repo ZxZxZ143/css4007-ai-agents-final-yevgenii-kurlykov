@@ -176,10 +176,19 @@ _PATH_BAD_CHARS: Final = frozenset('<>"|?*%:')
 
 
 _INTENT_ACTIONS: Final = {
-    "open_app": (TOOL_APP_OPEN, RiskClass.READ, "Открыть приложение"),
-    "focus_app": (TOOL_APP_FOCUS, RiskClass.READ, "Переключиться на приложение"),
-    "close_app": (TOOL_APP_CLOSE, RiskClass.MODIFY, "Закрыть приложение"),
+    "open_app": (TOOL_APP_OPEN, RiskClass.READ, ("Открыть приложение", "Open the app")),
+    "focus_app": (
+        TOOL_APP_FOCUS,
+        RiskClass.READ,
+        ("Переключиться на приложение", "Switch to the app"),
+    ),
+    "close_app": (TOOL_APP_CLOSE, RiskClass.MODIFY, ("Закрыть приложение", "Close the app")),
 }
+
+
+def _words(language: str, ru: str, en: str) -> str:
+    """Fixed wording of a fast-path approval text in the user's language."""
+    return en if language == "en" else ru
 
 
 class RouteKind(StrEnum):
@@ -226,9 +235,19 @@ def _fold(text: str) -> str:
 
 
 _APP_ACTIONS: Final = {
-    "open": ("open_app", TOOL_APP_OPEN, RiskClass.READ, "Открыть приложение"),
-    "focus": ("focus_app", TOOL_APP_FOCUS, RiskClass.READ, "Переключиться на приложение"),
-    "close": ("close_app", TOOL_APP_CLOSE, RiskClass.MODIFY, "Закрыть приложение"),
+    "open": ("open_app", TOOL_APP_OPEN, RiskClass.READ, ("Открыть приложение", "Open the app")),
+    "focus": (
+        "focus_app",
+        TOOL_APP_FOCUS,
+        RiskClass.READ,
+        ("Переключиться на приложение", "Switch to the app"),
+    ),
+    "close": (
+        "close_app",
+        TOOL_APP_CLOSE,
+        RiskClass.MODIFY,
+        ("Закрыть приложение", "Close the app"),
+    ),
 }
 
 
@@ -240,9 +259,8 @@ def _resolve_app(obj: str, settings: Settings, action: str = "open") -> _Target 
         return None
     app = allowed[app_id]
     intent, tool, risk, label = _APP_ACTIONS[action]
-    return _Target(
-        intent=intent, tool=tool, risk=risk, args={"app": app}, summary=f"{label}: {app}"
-    )
+    text = _words(settings.language, *label)
+    return _Target(intent=intent, tool=tool, risk=risk, args={"app": app}, summary=f"{text}: {app}")
 
 
 def _resolve_browser_close(obj: str, settings: Settings) -> _Target | None:
@@ -254,7 +272,9 @@ def _resolve_browser_close(obj: str, settings: Settings) -> _Target | None:
         risk=RiskClass.MODIFY,
         tool=TOOL_BROWSER_CLOSE,
         args={},
-        summary="Закрыть браузер DeskPilot",
+        summary=_words(
+            settings.language, "Закрыть браузер DeskPilot", "Close the DeskPilot browser"
+        ),
     )
 
 
@@ -276,11 +296,11 @@ def _resolve_folder(obj: str, settings: Settings) -> _Target | None:
         tool=TOOL_FILES_OPEN,
         args={"path": path},
         paths=(path,),
-        summary=f"Открыть папку: {path}",
+        summary=f"{_words(settings.language, 'Открыть папку', 'Open the folder')}: {path}",
     )
 
 
-def _resolve_path(obj: str, quoted: bool) -> _Target | None:
+def _resolve_path(obj: str, quoted: bool, language: str = "ru") -> _Target | None:
     if not _DRIVE_PATH.match(obj) or (not quoted and any(c.isspace() for c in obj)):
         return None
     if any(c in _PATH_BAD_CHARS for c in obj[2:]) or any(ord(c) < 32 for c in obj):
@@ -296,17 +316,18 @@ def _resolve_path(obj: str, quoted: bool) -> _Target | None:
     suffix = PureWindowsPath(obj).suffix.lower()
     if suffix and suffix not in SAFE_OPEN_SUFFIXES:
         return None
-    label = "файл" if suffix else "папку"
+    label = _words(language, "файл" if suffix else "папку", "file" if suffix else "folder")
+    verb = _words(language, "Открыть", "Open")
     return _Target(
         intent="open_path",
         tool=TOOL_FILES_OPEN,
         args={"path": obj},
         paths=(obj,),
-        summary=f"Открыть {label}: {obj}",
+        summary=f"{verb} {label}: {obj}",
     )
 
 
-def _resolve_url(obj: str) -> _Target | None:
+def _resolve_url(obj: str, language: str = "ru") -> _Target | None:
     if len(obj) > MAX_URL_LENGTH or any(c.isspace() or c == "\\" or ord(c) < 32 for c in obj):
         return None
     if re.match(r"^https?://", obj, re.I):
@@ -345,7 +366,7 @@ def _resolve_url(obj: str) -> _Target | None:
         intent="open_url",
         tool=TOOL_URL_OPEN,
         args={"url": url},
-        summary=f"Открыть ссылку: {url}",
+        summary=f"{_words(language, 'Открыть ссылку', 'Open the link')}: {url}",
     )
 
 
@@ -376,7 +397,8 @@ def _intent_route(rest: str, settings: Settings, run_id: str) -> RouteDecision:
     result = classifier.classify(mention.masked)
     if not result.accepted():
         return _model("intent: not confident")
-    tool, risk, verb = _INTENT_ACTIONS[result.label]
+    tool, risk, labels = _INTENT_ACTIONS[result.label]
+    verb = _words(settings.language, *labels)
     app = allowed[mention.app]
     action = ActionRequest(
         run_id=run_id,
@@ -440,13 +462,21 @@ def route(goal: str, settings: Settings, run_id: str) -> RouteDecision:
     if target is None and verb in _CLOSE_VERBS:
         target = _resolve_browser_close(obj, settings)
     if target is None and verb in _OPEN_VERBS:
-        target = _resolve_folder(obj, settings) or _resolve_path(obj, quoted) or _resolve_url(obj)
+        lang = settings.language
+        target = (
+            _resolve_folder(obj, settings)
+            or _resolve_path(obj, quoted, lang)
+            or _resolve_url(obj, lang)
+        )
         if target is not None and target.tool == TOOL_URL_OPEN and settings.browser == "profile":
             # the DeskPilot window: the agent can continue on the page
             target = target.model_copy(
                 update={
                     "tool": TOOL_NAVIGATE,
-                    "summary": target.summary.replace("Открыть ссылку", "Открыть в DeskPilot"),
+                    "summary": target.summary.replace(
+                        _words(lang, "Открыть ссылку", "Open the link"),
+                        _words(lang, "Открыть в DeskPilot", "Open in DeskPilot"),
+                    ),
                 }
             )
     if target is None:

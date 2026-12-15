@@ -60,7 +60,7 @@ class Rig:
     def __init__(self, tmp_path: Path, *, approve: bool = True, settings: Settings | None = None):
         root = tmp_path / "sandbox"
         root.mkdir()
-        self.settings = settings or Settings(allowed_roots=(root,), sandbox_dir=root)
+        self.settings = settings or Settings(allowed_roots=(root,), sandbox_dir=root, language="en")
         self.layer = MockBrowserLayer(
             {PIZZA: (200, PIZZA_HTML), SHOP: (200, "<title>Shop</title>")}
         )
