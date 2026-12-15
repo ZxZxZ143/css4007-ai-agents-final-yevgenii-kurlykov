@@ -17,6 +17,17 @@ const OUTCOME_RU = { completed: "выполнено", partial: "частично
 let state = "idle";
 let running = false;
 let approval = null; // { id, card } while the user is asked
+let question = null; // { id, card } while the agent waits for an answer (never an approval)
+let lang = "ru";
+const T = {
+  ru: { ask: "Вопрос агента", ph: "Ваш ответ…", send: "Отправить ответ", waiting: "Жду ответа…", sub: "ждёт ответа",
+        think: "Думаю…", sent: "Ответ отправлен", late: "Вопрос закрыт: время вышло", closed: "Вопрос закрыт",
+        stop: "Остановить озвучивание", field: "Ответ на вопрос агента" },
+  en: { ask: "Agent question", ph: "Your answer…", send: "Send answer", waiting: "Waiting for your answer…", sub: "waiting for an answer",
+        think: "Thinking…", sent: "Answer sent", late: "Question closed: time ran out", closed: "Question closed",
+        stop: "Stop speaking", field: "Answer to the agent's question" },
+};
+const tr = k => (T[lang] || T.ru)[k];
 let epoch = 0;       // bumped on "new dialog" to cancel running text streams
 const voice = { on: false, state: "idle", purpose: "goal" }; // mirrors the Python controller
 const VOICE_PLACEHOLDER = { loading: "Загружаю голосовую модель…", listening: "Слушаю…", transcribing: "Распознаю…" };
@@ -66,7 +77,7 @@ function setSub(text, color) {
 function refreshInput() {
   const busy = voice.state !== "idle";
   input.readOnly = busy;
-  input.placeholder = VOICE_PLACEHOLDER[voice.state] || (running ? "Агент работает…" : "Напишите, что сделать");
+  input.placeholder = VOICE_PLACEHOLDER[voice.state] || (question ? tr("ph") : running ? "Агент работает…" : "Напишите, что сделать");
   document.querySelectorAll(".mic-btn, .ap-mic").forEach(b => { b.dataset.voice = voice.state; });
 }
 function setRunning(on) {
@@ -75,12 +86,12 @@ function setRunning(on) {
   refreshInput();
 }
 function openChat(userInitiated) {
-  setState("chat", approval ? "warn" : undefined);
+  setState("chat", approval ? "warn" : question ? "ask" : undefined);
   if (userInitiated) callApi("activate").then(() => setTimeout(() => input.focus(), 60));
 }
 function collapse() {
   if (voice.state !== "idle") send({ type: "voice_cancel" }); // Esc / collapse stop listening
-  if (approval) return; // the question stays visible until answered
+  if (approval || question) return; // an open request stays visible until answered
   setState(running ? "thinking" : "idle");
 }
 
@@ -190,6 +201,52 @@ function resolveApproval(d) {
   if (running) setState("thinking");
 }
 
+/* ---------- question card (the user's own words; never an approval) ---------- */
+function showQuestion(q) {
+  openChat(false);
+  island.dataset.tone = "ask"; setSub(tr("sub"), "var(--accent)"); setThinking(tr("waiting"), "");
+  const card = el("div", "ask"); card.setAttribute("role", "group"); card.setAttribute("aria-label", tr("ask"));
+  const head = el("div", "ask-head"); head.append(el("div", "ic", "?"), tr("ask"));
+  const body = el("div", "ask-q", q.question);
+  const opts = el("div", "ask-opts");
+  const field = el("input", "ask-in"); field.maxLength = 1000; field.placeholder = tr("ph");
+  field.setAttribute("aria-label", tr("field")); field.autocomplete = "off";
+  const go = el("button", "ask-send", "\u2192"); go.title = tr("send"); go.setAttribute("aria-label", tr("send"));
+  const row = el("div", "ask-row"); row.append(field, go);
+  const timer = el("div", "ap-timer"); const bar = el("i");
+  const left = Math.max(1, (Date.parse(q.expires_at) - Date.now()) / 1000);
+  if (isFinite(left)) bar.style.setProperty("--ap-s", Math.min(left, 3600) + "s");
+  timer.appendChild(bar);
+  card.append(head, body);
+  q.options.forEach(o => {
+    const b = el("button", "ask-opt", o); b.type = "button"; b.setAttribute("aria-label", o);
+    b.onclick = e => answerQuestion(e, q.question_id, o);
+    opts.appendChild(b);
+  });
+  if (q.options.length) card.append(opts);
+  card.append(row, timer);
+  history.appendChild(card); scrollDown();
+  question = { id: q.question_id, card };
+  go.onclick = e => answerQuestion(e, q.question_id, field.value);
+  field.addEventListener("keydown", e => { if (e.key === "Enter" && !e.isComposing) answerQuestion(e, q.question_id, field.value); });
+  refreshInput();
+}
+function answerQuestion(e, id, text) {
+  text = String(text).trim();
+  if (!e.isTrusted || !question || question.id !== id || !text) return;
+  question.card.querySelectorAll("button, input").forEach(c => { c.disabled = true; });
+  send({ type: "answer_question", question_id: id, text: text.slice(0, 1000) });
+}
+function resolveQuestion(d) {
+  if (!question || question.id !== d.question_id) return;
+  const { card } = question; question = null;
+  const done = el("div", "ap-done", d.reason === "answered" ? tr("sent") : d.reason === "timeout" ? tr("late") : tr("closed"));
+  card.replaceChildren(done);
+  setSub(running ? "работает…" : "готов", running ? "var(--accent)" : undefined);
+  refreshInput();
+  if (running) { setThinking(tr("think"), ""); setState("thinking"); }
+}
+
 /* ---------- voice (push-to-talk; the transcript is plain untrusted text) ---------- */
 function toggleMic(e) {
   if (!e.isTrusted || !voice.on) return;
@@ -206,6 +263,10 @@ function approvalNote(text) {
 }
 function submitInput() {
   const text = input.value.trim();
+  if (question) { // while the agent waits, the main input is the answer
+    if (text && voice.state === "idle") { answerQuestion({ isTrusted: true }, question.id, text); input.value = ""; }
+    return;
+  }
   if (!text || running || voice.state !== "idle") return;
   send({ type: "submit_goal", text }).then(err => { if (err) setSub("ошибка команды", "var(--err)"); });
   input.value = ""; input.classList.remove("partial");
@@ -213,7 +274,7 @@ function submitInput() {
 
 /* ---------- events from Python ---------- */
 const handlers = {
-  ready(e) { setSub(e.mode === "mock" ? "готов · mock" : "готов"); if (!running) setState("idle"); },
+  ready(e) { lang = e.language === "en" ? "en" : "ru"; setSub(e.mode === "mock" ? "готов · mock" : "готов"); if (!running) setState("idle"); },
   run_started(e) {
     setRunning(true); addUser(e.goal); setSub("думает…", "var(--accent)");
     setThinking("Думаю…", ""); setState("thinking");
@@ -221,6 +282,10 @@ const handlers = {
   progress(e) { setThinking(progressLabel(e), e.tool); },
   approval_request: showApproval,
   approval_resolved: resolveApproval,
+  question_request: showQuestion,
+  question_resolved: resolveQuestion,
+  say(e) { agentShell().textContent = e.text; scrollDown(); },
+  speaking(e) { $("#speak-stop").hidden = !e.active; },
   approval_fallback(e) { // one spoken try per approval: the text buttons stay
     if (!approval || approval.id !== e.approval_id) return;
     approval.voice = false;
@@ -249,11 +314,12 @@ const handlers = {
     if (!e.submitted) setTimeout(() => input.focus(), 60); // Enter or the send button submits
   },
   outcome(e) {
-    setRunning(false); approval = null;
+    setRunning(false); approval = null; question = null;
     openChat(false); setSub("готов");
     const my = epoch;
     stream(e.report, my).then(() => {
       if (my !== epoch) return;
+      if (e.speech && e.speech.trim() !== e.report.trim()) agentShell().textContent = e.speech;
       const bits = [OUTCOME_RU[e.outcome] || e.outcome, e.steps + " шаг."];
       history.appendChild(el("div", "meta", bits.join(" · ")));
       e.kept_urls.forEach(addPage);
@@ -261,7 +327,7 @@ const handlers = {
     });
   },
   error(e) {
-    setRunning(false); approval = null;
+    setRunning(false); approval = null; question = null;
     $("#err-text").textContent = e.message; setState("error");
   },
 };
@@ -277,11 +343,12 @@ input.addEventListener("keydown", e => {
 $("#send-btn").onclick = e => { if (e.isTrusted) submitInput(); };
 $("#mic-btn").onclick = toggleMic;
 $("#collapse").onclick = collapse;
+$("#speak-stop").onclick = e => { if (e.isTrusted) send({ type: "stop_speech" }); };
 $("#open-settings").onclick = e => { if (e.isTrusted) send({ type: "open_settings" }); };
 $("#err-close").onclick = () => setState("idle");
 $("#th-stop").onclick = $("#ch-stop").onclick = () => send({ type: "stop" });
 $("#new-session").onclick = () => {
-  epoch++; history.replaceChildren(); approval = null;
+  epoch++; history.replaceChildren(); approval = null; question = null;
   send({ type: "new_session" });
 };
 island.addEventListener("click", () => { if (state === "idle") openChat(true); });

@@ -14,6 +14,12 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter, model
 GOAL_MAX = 2000
 TEXT_MAX = 4000
 PARTIAL_MAX = 300
+QUESTION_MAX = 500
+OPTIONS_MAX = 4
+OPTION_MAX = 80
+ANSWER_MAX = 1000
+
+Option = Annotated[str, Field(max_length=OPTION_MAX)]
 
 
 class _Msg(BaseModel):
@@ -72,12 +78,43 @@ class ApprovalFallback(_Msg):
     message: str = Field(max_length=300)
 
 
+class QuestionAsk(_Msg):
+    """The agent asks the user a question. Untrusted text: show it as plain text."""
+
+    type: Literal["question_request"] = "question_request"
+    question_id: str
+    run_id: str
+    question: str = Field(max_length=QUESTION_MAX)
+    options: tuple[Option, ...] = Field(default=(), max_length=OPTIONS_MAX)
+    expires_at: str  # ISO 8601, timezone-aware
+
+
+class QuestionDone(_Msg):
+    type: Literal["question_resolved"] = "question_resolved"
+    question_id: str
+    reason: Literal["answered", "timeout", "stopped", "closed"]
+
+
+class Say(_Msg):
+    """A message from the agent to the user (untrusted text)."""
+
+    type: Literal["say"] = "say"
+    run_id: str
+    text: str = Field(max_length=TEXT_MAX)
+
+
+class Speaking(_Msg):
+    type: Literal["speaking"] = "speaking"
+    active: bool
+
+
 class RunOutcome(_Msg):
     type: Literal["outcome"] = "outcome"
     run_id: str
     outcome: Literal["completed", "partial", "failed", "unverified"]
     stop_reason: str
     report: str = Field(max_length=TEXT_MAX)
+    speech: str = Field(default="", max_length=TEXT_MAX)  # the short spoken answer, if any
     steps: int = Field(ge=0)
     kept_urls: tuple[str, ...] = ()
 
@@ -155,6 +192,10 @@ UiEvent = Annotated[
     | ApprovalAsk
     | ApprovalDone
     | ApprovalFallback
+    | QuestionAsk
+    | QuestionDone
+    | Say
+    | Speaking
     | VoiceReady
     | VoiceState
     | VoicePartial
@@ -184,8 +225,20 @@ class Deny(_Msg):
     approval_id: str = Field(min_length=1)
 
 
+class AnswerQuestion(_Msg):
+    """The user's answer to the pending question. Never an approval."""
+
+    type: Literal["answer_question"] = "answer_question"
+    question_id: str = Field(min_length=1, max_length=100)
+    text: str = Field(min_length=1, max_length=ANSWER_MAX)
+
+
 class Stop(_Msg):
     type: Literal["stop"] = "stop"
+
+
+class StopSpeech(_Msg):
+    type: Literal["stop_speech"] = "stop_speech"
 
 
 class NewSession(_Msg):
@@ -233,7 +286,9 @@ UiCommand = Annotated[
     SubmitGoal
     | Approve
     | Deny
+    | AnswerQuestion
     | Stop
+    | StopSpeech
     | NewSession
     | OpenSettings
     | SaveSettings

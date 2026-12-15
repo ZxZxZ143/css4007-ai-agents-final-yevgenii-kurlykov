@@ -77,3 +77,18 @@ def test_mock_uses_its_own_file_and_new_session_clears_only_it(ses: Session) -> 
     assert ses.session_file.is_file() and real.read_text(encoding="utf-8") == "{}"
     ses.go("открой блокнот", "--new-session")
     assert real.is_file()
+
+
+def test_console_channel_numbers_text_and_no_answer() -> None:
+    from deskpilot.agent.dialog import UserQuestion
+    from deskpilot.cli import ConsoleChannel
+
+    question = UserQuestion(question="Which?", options=("a.txt", "b.txt"))
+    out = io.StringIO()
+    channel = ConsoleChannel(io.StringIO("2\n7\n\n"), out, "en")
+    assert channel.ask(question).text == "b.txt"
+    assert channel.ask(question).text == "7"  # out of range: plain text
+    assert channel.ask(question).reason == "timeout"  # empty line
+    assert channel.ask(question).reason == "timeout"  # EOF
+    assert "  1. a.txt" in out.getvalue() and "  2. b.txt" in out.getvalue()
+    assert channel.say("hello") and "hello" in out.getvalue()
