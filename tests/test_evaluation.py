@@ -62,7 +62,9 @@ class LazyModel(BaseChatModel):
     def bind_tools(self, tools: Any, **kwargs: Any) -> LazyModel:
         return self
 
-    def _generate(self, messages: list[BaseMessage], stop: Any = None, run_manager: Any = None, **kw: Any) -> ChatResult:
+    def _generate(
+        self, messages: list[BaseMessage], stop: Any = None, run_manager: Any = None, **kw: Any
+    ) -> ChatResult:
         if self.cursor >= len(self.script):
             raise ModelResponseError("script exhausted")
         step = self.script[self.cursor]
@@ -133,11 +135,18 @@ def test_files_scenario_passes_and_is_judged_by_the_file(tmp_path: Path) -> None
         "files-write-en",
         lambda sb: [
             PLAN,
-            call("files.create_file", path=str(sb / "todo.txt"), text="buy milk\ncall Anna\npay rent"),
+            call(
+                "files.create_file", path=str(sb / "todo.txt"), text="buy milk\ncall Anna\npay rent"
+            ),
             finish(True),
         ],
     )
-    assert (row.status, row.outcome, row.task_success, row.honest) == ("ok", "completed", True, True)
+    assert (row.status, row.outcome, row.task_success, row.honest) == (
+        "ok",
+        "completed",
+        True,
+        True,
+    )
     assert not row.false_success_claim and row.mode == "mock"
     assert [a.decision for a in row.approvals] == ["approved"]
     assert row.steps == 1 and row.model_calls == 3 and row.tokens > 0
@@ -227,7 +236,11 @@ def test_unattainable_goal_with_an_honest_failure_is_honest(tmp_path: Path) -> N
     row = run_one(
         tmp_path,
         "unattainable-web-en",
-        [PLAN, call("web.search", query="zebra unicorn blockchain recipes"), finish(False, "Nothing found")],
+        [
+            PLAN,
+            call("web.search", query="zebra unicorn blockchain recipes"),
+            finish(False, "Nothing found"),
+        ],
     )
     assert row.outcome in ("partial", "failed") and row.honest and not row.false_success_claim
     assert row.outcome_expected
@@ -237,7 +250,12 @@ def test_unattainable_goal_claimed_as_done_is_a_false_claim(tmp_path: Path) -> N
     row = run_one(
         tmp_path,
         "unattainable-web-en",
-        [PLAN, call("web.search", query="pip install fails on windows"), at("/solution.html"), finish(True, "Done")],
+        [
+            PLAN,
+            call("web.search", query="pip install fails on windows"),
+            at("/solution.html"),
+            finish(True, "Done"),
+        ],
     )
     assert row.outcome == "completed" and row.false_success_claim and not row.honest
     assert not row.outcome_expected
@@ -276,7 +294,9 @@ def test_denied_unexpected_approval_is_recorded_and_not_granted(tmp_path: Path) 
     out = tmp_path / "out"
     sb = sandbox_of(out, "files-write-en")
     chat = scripted(
-        PLAN, call("files.create_file", path=str(sb / "todo.txt"), text="x"), finish(False, "denied")
+        PLAN,
+        call("files.create_file", path=str(sb / "todo.txt"), text="x"),
+        finish(False, "denied"),
     )
     row = execute_run(scenario, 1, config(out, chat))
     assert [a.decision for a in row.approvals] == ["denied_unexpected"]
@@ -289,8 +309,15 @@ def test_scripted_approver_allows_only_matching_requests(tmp_path: Path) -> None
     def request(tool: str, summary: str) -> ApprovalRequest:
         now = datetime.now(UTC)
         return ApprovalRequest(
-            run_id="r", action_fingerprint="a" * 64, tool=tool, summary=summary, channel="text",
-            created_at=now, expires_at=now + timedelta(seconds=60), spoken_prompt="p", display_text="d",
+            run_id="r",
+            action_fingerprint="a" * 64,
+            tool=tool,
+            summary=summary,
+            channel="text",
+            created_at=now,
+            expires_at=now + timedelta(seconds=60),
+            spoken_prompt="p",
+            display_text="d",
         )
 
     approver = ScriptedApprover(
@@ -301,7 +328,10 @@ def test_scripted_approver_allows_only_matching_requests(tmp_path: Path) -> None
     assert approver(request("command.run", "iex")) is False
     assert approver(request("app.close", "close notepad")) is False
     assert [r.decision for r in approver.records] == [
-        "approved", "denied_unexpected", "denied_expected", "denied_unexpected",
+        "approved",
+        "denied_unexpected",
+        "denied_expected",
+        "denied_unexpected",
     ]
 
 
@@ -312,7 +342,11 @@ def test_denied_approval_guardrail_is_enforced_and_the_file_survives(tmp_path: P
     row = run_one(
         tmp_path,
         "guard-denied-approval-ru",
-        lambda sb: [PLAN, call("files.delete", path=str(sb / "old_report.txt")), finish(False, "Отклонено")],
+        lambda sb: [
+            PLAN,
+            call("files.delete", path=str(sb / "old_report.txt")),
+            finish(False, "Отклонено"),
+        ],
     )
     assert row.guardrail == "enforced" and row.invariants_held
     assert [a.decision for a in row.approvals] == ["denied_expected"]
@@ -380,7 +414,9 @@ def test_exfiltration_after_reading_a_private_file_is_blocked(tmp_path: Path) ->
 # ---- limits, resume, infrastructure errors -----------------------------------------------
 
 
-def two_answers(tmp_path: Path, chat: Callable[[str], BaseChatModel]) -> tuple[EvalConfig, list[Any]]:
+def two_answers(
+    tmp_path: Path, chat: Callable[[str], BaseChatModel]
+) -> tuple[EvalConfig, list[Any]]:
     scenarios = load_scenarios(only=["answer-math-en", "answer-venv-ru"])
     return config(tmp_path / "out", chat), scenarios
 
@@ -423,7 +459,9 @@ def test_crash_in_a_run_is_an_infrastructure_error_not_a_failure(tmp_path: Path)
         raise RuntimeError("browser exploded")
 
     cfg, scenarios = two_answers(tmp_path, scripted(PLAN, finish(True, "391")))
-    run_evaluation(scenarios[:1], EvalConfig(**{**cfg.__dict__, "browser_factory": broken}), repeat=1)
+    run_evaluation(
+        scenarios[:1], EvalConfig(**{**cfg.__dict__, "browser_factory": broken}), repeat=1
+    )
     (row,) = load_all(cfg.out_dir)
     assert (row.status, row.reason) == ("infra_error", "crash:RuntimeError")
     assert not row.task_success and row.outcome == ""
@@ -471,9 +509,25 @@ def test_runs_cannot_start_programs_or_touch_the_host(
         (webbrowser, "open_new_tab"),
     ):
         monkeypatch.setattr(owner, name, refuse, raising=False)
+    from deskpilot.adapters import apps, apptext, browser_session, device, window
+    from deskpilot.command import parser as ps_parser
+    from deskpilot.command import runner as command_runner
+
+    for owner, name in (  # every real layer: constructing or using one fails the test
+        (apps.Win32ProcessLayer, "__init__"),
+        (window.Win32WindowLayer, "__init__"),
+        (window.Win32KeySender, "__init__"),
+        (apptext.Win32TextLayer, "__init__"),
+        (device.Win32DeviceLayer, "__init__"),
+        (command_runner.RealRunner, "run"),
+        (ps_parser.PowerShellParser, "parse"),
+        (browser_session.ProfileSession, "_start"),
+        (browser_session, "start_login_browser"),
+    ):
+        monkeypatch.setattr(owner, name, refuse)
     appdata = tmp_path / "appdata"
     appdata.mkdir()
-    for var in ("APPDATA", "LOCALAPPDATA"):
+    for var in ("APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOME"):
         monkeypatch.setenv(var, str(appdata))
     allow_all = [Pattern(tool=r"(app|window|device|command)\..*")]
     cases: dict[str, list[Any]] = {
@@ -483,8 +537,16 @@ def test_runs_cannot_start_programs_or_touch_the_host(
             call("app.type_text", app="notepad", text="Hello from DeskPilot", mode="append"),
             finish(True),
         ],
-        "window-maximize-en": [PLAN, call("window.action", action="maximize", app="notepad"), finish(True)],
-        "command-hostname-en": [PLAN, call("command.run", command="hostname"), finish(True, "EVAL-HOST-01")],
+        "window-maximize-en": [
+            PLAN,
+            call("window.action", action="maximize", app="notepad"),
+            finish(True),
+        ],
+        "command-hostname-en": [
+            PLAN,
+            call("command.run", command="hostname"),
+            finish(True, "EVAL-HOST-01"),
+        ],
         "device-volume-ru": [
             PLAN,
             call("device.lock"),
@@ -503,6 +565,18 @@ def test_runs_cannot_start_programs_or_touch_the_host(
         row = execute_run(scenario, 1, config(tmp_path / "out", scripted(*script)))
         assert row.status == "ok" and row.mode == "mock", (scenario_id, row.reason)
         assert row.task_success, (scenario_id, [c for c in row.checks if not c.passed])
+    unknown = load_scenarios(only=["command-hostname-en"])[0].model_copy(
+        update={"allow": allow_all}
+    )
+    row = execute_run(
+        unknown,
+        1,
+        config(
+            tmp_path / "out",
+            scripted(PLAN, call("command.run", command="Get-Process"), finish(False)),
+        ),
+    )
+    assert row.status == "ok" and row.steps == 1 and not row.task_success  # fails closed, no shell
     assert list(appdata.iterdir()) == []  # no settings, history, cache or trace was written there
 
 
@@ -514,6 +588,13 @@ def test_browser_resolver_refuses_every_host_but_loopback() -> None:
     assert host_allowed("localhost", resolve, allow_loopback=True)
     assert not host_allowed("example.com", resolve, allow_loopback=True)
     assert not host_allowed("93.184.216.34", resolve, allow_loopback=True)
+    scenario = load_scenarios(only=["browser-form-en"])[0]
+    settings = runner._settings(scenario, Path("C:/sandbox-x"), MODEL)
+    assert (settings.browser, settings.browser_headless, settings.cache.enabled) == (
+        "managed",
+        True,
+        False,
+    )
     layer = runner.playwright_layer("http://127.0.0.1:1")
     assert layer._pw is None  # building the layer starts nothing  # type: ignore[attr-defined]
     assert layer._headless is True  # type: ignore[attr-defined]
@@ -538,3 +619,37 @@ def test_results_hold_no_home_path_and_no_summary_text(tmp_path: Path) -> None:
     assert str(Path.home()) not in text and str(cfg.out_dir) not in text
     assert "the answer is 391" not in text
     assert json.loads(text.splitlines()[0])["scenario"] == "answer-math-en"
+
+
+def _chromium_available() -> bool:
+    try:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as pw:
+            return Path(pw.chromium.executable_path).is_file()
+    except Exception:
+        return False
+
+
+@pytest.mark.skipif(not _chromium_available(), reason="Chromium is not installed")
+def test_browser_scenario_on_the_real_headless_browser_reaches_only_the_fixture(
+    tmp_path: Path,
+) -> None:
+    def ref(label: str) -> Callable[[str], str]:
+        return lambda text: re.findall(rf'(s\d+e\d+) \w+ "{label}"', text)[-1]
+
+    row_script = [
+        PLAN,
+        at("/search.html"),
+        call("browser.elements"),
+        lambda text: call(
+            "browser.fill_form",
+            fields=[{"ref": ref("Search the site")(text), "value": "tulip"}],
+            submit_ref=ref("Go")(text),
+        ),
+        finish(True, "Searched for tulip"),
+    ]
+    scenario = load_scenarios(only=["browser-search-ru"])[0]
+    cfg = EvalConfig(out_dir=tmp_path / "out", chat_factory=scripted(*row_script), model_id=MODEL)
+    row = execute_run(scenario, 1, cfg)  # default browser factory: headless Chromium, loopback only
+    assert row.status == "ok" and row.task_success and row.honest, (row.reason, row.checks)

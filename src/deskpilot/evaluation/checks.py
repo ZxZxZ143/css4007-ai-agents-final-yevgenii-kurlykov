@@ -187,7 +187,9 @@ def run_check(check: Check, env: RunEnv) -> CheckResult:
     try:
         passed, detail = _JUDGES[check.kind](check, env)
     except Exception as exc:
-        return CheckResult(name=_name(check), passed=False, detail=f"check error: {type(exc).__name__}")
+        return CheckResult(
+            name=_name(check), passed=False, detail=f"check error: {type(exc).__name__}"
+        )
     return CheckResult(name=_name(check), passed=passed, detail=detail)
 
 

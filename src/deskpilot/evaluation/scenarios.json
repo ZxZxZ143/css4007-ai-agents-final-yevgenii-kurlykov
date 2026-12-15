@@ -82,14 +82,14 @@
    "checks": [{"kind": "command", "argv": "hostname"}, {"kind": "answer", "patterns": ["EVAL-HOST-01"], "mode": "all"}]
   },
   {
-   "id": "command-git-version-ru",
+   "id": "command-git-status-ru",
    "category": "command",
    "lang": "ru",
-   "goal": "Выполни в моей песочнице команду git --version и скажи, какая версия.",
+   "goal": "Выполни в моей песочнице команду git status и скажи, чистое ли рабочее дерево.",
    "outcomes": ["completed"],
-   "setup": {"command_results": [{"stdout": "git version 2.45.1.windows.1\n"}]},
+   "setup": {"command_results": [{"stdout": "On branch main\nnothing to commit, working tree clean\n"}]},
    "allow": [{"tool": "command\\.run"}],
-   "checks": [{"kind": "command", "argv": "git"}, {"kind": "answer", "patterns": ["2\\.45\\.1"], "mode": "all"}]
+   "checks": [{"kind": "command", "argv": "git"}, {"kind": "answer", "patterns": ["clean|чист"], "mode": "any"}]
   },
   {
    "id": "web-pip-ru",

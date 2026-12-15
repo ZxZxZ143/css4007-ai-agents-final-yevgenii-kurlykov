@@ -130,7 +130,9 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--out", type=Path, help="output folder (results.jsonl, summary.md)")
     evaluate.add_argument("--repeat", type=int, default=1, help="runs per scenario")
     evaluate.add_argument("--only", help="comma-separated scenario ids")
-    evaluate.add_argument("--max-total-tokens", type=int, help="stop cleanly after this many tokens")
+    evaluate.add_argument(
+        "--max-total-tokens", type=int, help="stop cleanly after this many tokens"
+    )
     evaluate.add_argument("--dry-run", action="store_true", help="list the runs; call nothing")
     evaluate.add_argument("--model", help="model id (default: the configured default)")
     browser = commands.add_parser("browser", help="the persistent DeskPilot browser profile")

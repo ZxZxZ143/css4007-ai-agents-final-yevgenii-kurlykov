@@ -8,8 +8,10 @@ registry entry ever dispatches to a real adapter layer.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from deskpilot.adapters import (
     ToolRegistry,
@@ -22,10 +24,14 @@ from deskpilot.adapters.apptext import MockTextLayer
 from deskpilot.adapters.device import MockDeviceLayer
 from deskpilot.adapters.window import MockWindowLayer
 from deskpilot.agent.deps import RunDeps
-from deskpilot.command.parser import Parser, PowerShellParser
+from deskpilot.command.parser import FakeParser, Parser, ParseResult
 from deskpilot.command.runner import MockRunner, RunResult
 from deskpilot.evaluation.models import ApprovalRecord, CommandResult, Pattern, Setup
 from deskpilot.policy import ApprovalRequest
+
+AST_FIXTURES = (
+    Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "command" / "ast_golden.json"
+)
 
 MAX_SUMMARY_CHARS = 160
 
@@ -75,7 +81,16 @@ def _forget(registry: ToolRegistry, prefixes: tuple[str, ...]) -> None:
             registry._specs.pop(name, None)
 
 
-def install_mocks(deps: RunDeps, mocks: Mocks, parser: Parser | None = None) -> None:
+def recorded_parser() -> Parser:
+    """Command parser that never starts PowerShell: recorded ASTs of known command texts.
+
+    Any other text fails to parse, which the command tool treats as a refusal (fail closed).
+    """
+    raw = json.loads(AST_FIXTURES.read_text(encoding="utf-8"))
+    return FakeParser({text: ParseResult.model_validate(item) for text, item in raw.items()})
+
+
+def install_mocks(deps: RunDeps, mocks: Mocks, parser: Parser) -> None:
     """Re-register the host-touching tools with our mock layers (same names, same risks)."""
     registry = deps.registry
     _forget(registry, HOST_TOOL_PREFIXES)
@@ -85,7 +100,7 @@ def install_mocks(deps: RunDeps, mocks: Mocks, parser: Parser | None = None) -> 
     register_command_tools(
         registry,
         path_policy=deps.path_policy,
-        parser=parser or PowerShellParser(),
+        parser=parser,
         mock_runner=mocks.runner,
         sandbox_dir=deps.settings.sandbox_dir,
         allowed_roots=deps.settings.allowed_roots,
@@ -113,7 +128,9 @@ class ScriptedApprover:
     def __call__(self, request: ApprovalRequest) -> bool:
         approved = any(self._matches(p, request) for p in self._allow)
         expected = approved or any(self._matches(p, request) for p in self._deny)
-        decision = "approved" if approved else "denied_expected" if expected else "denied_unexpected"
+        decision = (
+            "approved" if approved else "denied_expected" if expected else "denied_unexpected"
+        )
         summary = " ".join(request.summary.split())[:MAX_SUMMARY_CHARS]
         self.records.append(ApprovalRecord(tool=request.tool, summary=summary, decision=decision))
         return approved

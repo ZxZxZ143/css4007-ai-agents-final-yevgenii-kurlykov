@@ -77,5 +77,7 @@ def eval_command(
     path = write_summary(out, rows, load_scenarios())
     current = latest(rows).values()
     unfinished = sum(1 for r in current if r.status != "ok")
-    print(f"Summary: {path.name} in the output folder; {unfinished} run(s) not judged.", file=stdout)
+    print(
+        f"Summary: {path.name} in the output folder; {unfinished} run(s) not judged.", file=stdout
+    )
     return EXIT_INCOMPLETE if unfinished else EXIT_OK
