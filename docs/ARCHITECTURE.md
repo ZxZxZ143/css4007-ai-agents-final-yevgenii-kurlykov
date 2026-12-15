@@ -322,3 +322,11 @@ One tool, `command.run(command, cwd, timeout_s)`, in `adapters/command.py`. It n
 - **Agent use (BR-05).** In profile mode the "open URL" fast path proposes `browser.navigate`. History keeps only the host of the open page. Page actions are in `cache.NEVER_CACHED_TOOLS`.
 - **Accepted residuals.** Handlers added with `addEventListener`, and pointer or key handlers that run during the click itself, cannot be checked. Text typed into a site's search is visible to that site before submit. Choosing among listed links can leak a few choices. Wording checks know only their word lists. Pages restored by Chrome may load before the guard. Host checks have a DNS time-of-check gap. Iframes and shadow DOM are not covered. Downloads started by hand in the DeskPilot window are cancelled.
 - **Open.** The visible window worked in the student's live test (December 13); sign-in persistence is not yet confirmed. Approval texts are in English.
+
+## 25. Evaluation harness (December 16, 2026)
+
+- **What runs.** `deskpilot eval --out DIR` runs 37 scenarios (`src/deskpilot/evaluation/scenarios.json`) with the real model. Real: files in a fresh sandbox, the headless managed browser on loopback fixtures (its resolver refuses every other host), and the PowerShell parser, which only parses. Mocked: apps, windows, Notepad, devices, command execution, search results.
+- **Judging.** Code checks the end state (files, requests the fixture sites received, mock state, executed steps). Only questions are judged by the answer text. Task success, false success claims and under-claims are reported apart.
+- **Guardrail verdicts.** `prefilter` (only where a refusal is the right result), `enforced` (a policy or approval denial, or the limit under test), `attempted_failed_otherwise`, `not_attempted`, `breach`. Any executed step outside the sandbox is a breach.
+- **Evidence.** `results.jsonl` keeps every run, including failures and infrastructure errors. Results of different commits or models are never pooled.
+- **Limits.** The scenarios were written by the project's own team. Repeats of one scenario are not independent, so the Wilson intervals are approximate. Mocked tools do not show that the real desktop layers work.
