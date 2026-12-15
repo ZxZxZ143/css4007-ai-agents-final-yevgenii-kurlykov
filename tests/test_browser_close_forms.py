@@ -193,7 +193,7 @@ def test_close_the_browser_completes_with_one_approval_and_stubs_old_listings(
         tmp_path,
         [call("browser.navigate", url=PIZZA), call("browser.elements"), call("browser.close")],
         lambda _r, _b: True,
-        goal="закрой браузер",
+        goal="закрой окно браузера",
     )
     bed.layer.pages[PIZZA] = (200, PIZZA_HTML)
     result = bed.run()
@@ -209,7 +209,7 @@ def test_denied_close_does_not_end_completed(tmp_path: Path) -> None:
         tmp_path,
         [call("browser.navigate", url=PIZZA), call("browser.close")],
         lambda _r, _b: False,
-        goal="закрой браузер",
+        goal="закрой окно браузера",
     )
     bed.layer.pages[PIZZA] = (200, PIZZA_HTML)
     result = bed.run()
@@ -219,7 +219,7 @@ def test_denied_close_does_not_end_completed(tmp_path: Path) -> None:
 
 def test_a_close_run_is_not_stored_for_replay(tmp_path: Path) -> None:
     cache = RecipeCache(tmp_path / "c.json", ttl_s=1000.0, max_entries=10)
-    bed = Bed(tmp_path, [call("browser.close")], lambda _r, _b: True, goal="закрой браузер")
+    bed = Bed(tmp_path, [call("browser.close")], lambda _r, _b: True, goal="закрой окно браузера")
     deps = build_deps(
         bed.settings, bed.goal, chat_factory=bed.chats, trace_path=tmp_path / "t.jsonl",
         cache=cache, approver=bed.approver, web=WebHooks(browser_layer=bed.layer),
