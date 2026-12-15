@@ -45,7 +45,7 @@ _VERBS: dict[str, tuple[str, str]] = {
     "files.copy": ("Копировать файлы и папки", "Copy files and folders"),
     "files.move": ("Перемещать файлы и папки", "Move files and folders"),
     "files.rename": ("Переименовывать файлы и папки", "Rename files and folders"),
-    "app.type_text": ("Печатать текст в приложении", "Type text in the app"),
+    "app.type_text": ("Дописывать текст в приложении", "Add text in the app"),
     "app.close": ("Закрывать приложение", "Close the app"),
 }
 
@@ -172,6 +172,11 @@ class _StoreFile(BaseModel):
     grants: list[Grant] = Field(max_length=MAX_GRANTS)
 
 
+def _appends_only(action: ActionRequest) -> bool:
+    """app.type_text with mode=replace wipes the open document: only append may be granted."""
+    return action.tool != "app.type_text" or action.args.get("mode") == "append"
+
+
 def _is_create_only(action: ActionRequest) -> bool:
     return action.tool in CREATE_ONLY_TOOLS and action.args.get("overwrite") is not True
 
@@ -252,6 +257,7 @@ class GrantStore:
                 action.tool not in GRANTABLE_TOOLS
                 or action.risk_class is not RiskClass.MODIFY
                 or action.args.get("overwrite") is True
+                or not _appends_only(action)
                 or (create_only and not _is_create_only(action))
             ):
                 return None
@@ -381,7 +387,12 @@ def offer_for(action: ActionRequest, path_policy: PathPolicy) -> GrantOffer | No
             return None
         if action.tool in GRANT_APP_TOOLS:
             app = action.args.get("app")
-            if action.paths or not isinstance(app, str) or not normalize_app(app):
+            if (
+                not _appends_only(action)
+                or action.paths
+                or not isinstance(app, str)
+                or not normalize_app(app)
+            ):
                 return None
             return GrantOffer(tool=action.tool, app=normalize_app(app))
         if not action.paths or action.args.get("overwrite") is True:

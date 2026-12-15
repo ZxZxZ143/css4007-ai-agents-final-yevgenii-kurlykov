@@ -154,6 +154,33 @@ _CONNECTORS = re.compile(
     r"^(?:[\s,;:.\-]|и\b|а\b|но\b|потом\b|затем\b|еще\b|and\b|then\b|but\b|also\b|а\s+затем\b)+"
 )
 _TAIL_SPLIT = re.compile(r",|\s(?:and\s+then|then|а\s+потом|потом|а\s+затем|затем|и\s+затем)\s")
+_GENERIC_APPS = re.compile(
+    r"\b(?:программ\w*|приложени\w*|окн\w*|apps?|applications?|programs?|windows)\b"
+)
+_CLOSE_OBJECT = re.compile(
+    r"(?:закр[ыо]\w*|clos(?:e|ing))\s+(?:(?:все|всё|all|the|any|this|эти|мне)\s+)*([^\s,.;]+)"
+)
+_WEEKDAYS = (
+    r"(?:понедельник\w*|вторник\w*|сред[ауеы]|четверг\w*|пятниц\w*|суббот\w*|воскресень\w*"
+    r"|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?"
+    r"|sun(?:day)?)"
+)
+# A condition, exception or time limit changes what was granted: never turn it into a rule.
+_CONDITION = re.compile(
+    r"\b(?:кроме|исключая|за\s+исключением|если|когда|пока|при\s+условии|в\s+случае"
+    r"|лишь|сегодня|завтра|временно|на\s+(?:час|день|неделю|эту\s+сессию)|до\s+(?:вечера|завтра"
+    r"|конца|тех\s+пор)|только\s+(?:сегодня|завтра|сейчас|при|когда|если|пока|один\s+раз"
+    r"|на\s+этот\s+раз|до|после|в\s+" + _WEEKDAYS + r"|по\s+" + _WEEKDAYS + r")"
+    r"|в\s+" + _WEEKDAYS + r"|unless|except|if|when|while|until|as\s+long\s+as"
+    r"|provided|today|tomorrow|temporarily|this\s+session|for\s+now"
+    r"|for\s+(?:an?\s+)?(?:hour|day|week|today)|only\s+(?:today|tomorrow|now|if|when|while|until"
+    r"|once|after|before|on\s+" + _WEEKDAYS + r"|for)|on\s+" + _WEEKDAYS + r"|please)\b"
+)
+_ATTRIBUTION = re.compile(
+    r"\b(?:сказал\w*|говорил\w*|говорит|написал\w*|написано|пишет|пишут|гласит|he\s+said"
+    r"|she\s+said|they\s+said|said|says|wrote|writes|written|states|reads)\b"
+)
+MAX_PHRASE_CHARS = 2000
 _SENTENCE_END = re.compile(r"[.!?;](?=\s|$)|\n")
 
 
@@ -281,9 +308,9 @@ def _tools_for(head: str, allowlist: list[str]) -> tuple[list[tuple[str, str | N
     """(tool, app) pairs for the grantable verbs in `head`, and the refused app names."""
     has_file, has_folder = bool(_FILE_OBJ.search(head)), bool(_FOLDER_OBJ.search(head))
     has_notepad = bool(_NOTEPAD.search(head))
-    named = sorted({_APP_NAMES[m] for m in _APP_WORD.findall(head)})
-    refused = [a for a in named if a not in allowlist]
-    named = [a for a in named if a in allowlist]
+    named_all = sorted({_APP_NAMES[m] for m in _APP_WORD.findall(head)})
+    refused = [a for a in named_all if a not in allowlist]
+    named = [a for a in named_all if a in allowlist]
     pairs: list[tuple[str, str | None]] = []
     if _CREATE.search(head):
         if has_folder:
@@ -302,7 +329,13 @@ def _tools_for(head: str, allowlist: list[str]) -> tuple[list[tuple[str, str | N
         if pattern.search(head):
             pairs.append((tool, None))
     if _CLOSE.search(head) and not has_file and not has_folder:
-        pairs += [("app.close", a) for a in (named if named or refused else allowlist)]
+        if named_all:
+            pairs += [("app.close", a) for a in named]
+        elif _GENERIC_APPS.search(head):
+            pairs += [("app.close", a) for a in allowlist]
+        else:
+            unknown = _CLOSE_OBJECT.search(head)
+            refused.append(unknown[1] if unknown else "app")
     allowed: list[tuple[str, str | None]] = []
     for tool, app in dict.fromkeys(pairs):
         if tool == "app.type_text" and app not in allowlist:
@@ -323,6 +356,8 @@ def _anchors(sentence: str, revoke: bool) -> tuple[list[re.Match[str]], bool]:
 
 
 def _analyze(text: str, settings: Settings, *, revoke: bool) -> PhraseAnalysis | None:
+    if len(text) > MAX_PHRASE_CHARS:
+        return None
     try:
         original = unicodedata.normalize("NFKC", text)
         low = original.lower().replace("ё", "е")
@@ -349,6 +384,10 @@ def _analyze(text: str, settings: Settings, *, revoke: bool) -> PhraseAnalysis |
         if "?" in sentence or _QUESTION_START.search(head.strip()):
             return None
         stripped = _blank(head, [m.span() for m in found if m.end() <= head_end])
+        if _ATTRIBUTION.search(sentence):
+            return None
+        if _CONDITION.search(masked):
+            return PhraseAnalysis(offers=(), refused=("condition",))
         if _NEGATION.search(stripped):
             return None
         stop_marker = any(m.re is _STOP_ASKING for m in found)

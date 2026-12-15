@@ -693,3 +693,34 @@ def test_revoke_removes_by_tool_scope_and_app(env: Env) -> None:
     assert env.store.revoke(GrantOffer(tool="app.close", app="notepad")) == 0
     assert env.store.revoke(GrantOffer(tool="app.close")) == 1
     assert [g.tool for g in env.store.list()] == ["files.create_folder"]
+
+
+# -- app.type_text: only append may be granted -----------------------------------
+
+
+def _typing(mode: str | None) -> ActionRequest:
+    args: dict[str, Any] = {"app": "notepad", "text": "x"}
+    if mode is not None:
+        args["mode"] = mode
+    return act("app.type_text", args=args)
+
+
+def test_type_text_grant_covers_append_only(env: Env) -> None:
+    env.allow("app.type_text", app="notepad")
+    assert env.store.covers(_typing("append")) is not None
+    assert env.store.covers(_typing("replace")) is None
+    assert env.store.covers(_typing(None)) is None
+    assert env.store.covers(_typing("APPEND")) is None
+    gate = env.gate()
+    assert gate.evaluate(_typing("append")).reason is ReasonCode.STANDING_PERMISSION
+    assert gate.evaluate(_typing("replace")).verdict is Verdict.NEEDS_APPROVAL
+
+
+def test_offer_for_type_text_needs_append(env: Env) -> None:
+    assert offer_for(_typing("append"), env.policy) == GrantOffer(
+        tool="app.type_text", app="notepad"
+    )
+    assert offer_for(_typing("replace"), env.policy) is None
+    assert offer_for(_typing(None), env.policy) is None
+    assert GrantOffer(tool="app.type_text", app="notepad").description_ru.startswith("Дописывать")
+    assert GrantOffer(tool="app.type_text", app="notepad").description_en.startswith("Add text")

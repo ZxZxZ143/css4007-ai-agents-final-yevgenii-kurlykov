@@ -278,3 +278,66 @@ def test_never_raises_on_hostile_input(settings: Settings) -> None:
     for text in ("\x00" * 50, "ß" * 20, "İ" * 5, "«" * 100, "\"'" * 100, "не " * 500, "ё" * 10_000):
         assert parse_grant_phrase(text, settings) is None
         assert parse_revoke_phrase(text, settings) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["разрешаю закрывать Chrome без запроса", "you can close chrome without asking"],
+)
+def test_unknown_app_to_close_is_refused_by_name(settings: Settings, text: str) -> None:
+    analysis = analyze_grant_phrase(text, settings)
+    assert analysis is not None and analysis.offers == ()
+    assert analysis.refused == ("chrome",)
+
+
+def test_close_without_any_object_is_refused(settings: Settings) -> None:
+    analysis = analyze_grant_phrase("можно закрывать без запроса", settings)
+    assert analysis is not None and analysis.offers == () and analysis.refused
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "файлы можно создавать без запроса кроме Documents",
+        "файлы можно создавать без запроса, но только сегодня",
+        "файлы можно создавать без запроса только в субботу",
+        "файлы можно создавать без запроса если файл маленький",
+        "файлы можно создавать без запроса пока я не скажу иначе",
+        "you can create files without asking unless it's Downloads",
+        "you can create files without asking only when I say please",
+        "you can create files without asking except in Documents",
+        "you can create files without asking, only for today",
+    ],
+)
+def test_conditions_and_exceptions_give_no_offer(settings: Settings, text: str) -> None:
+    analysis = analyze_grant_phrase(text, settings)
+    assert analysis is not None and analysis.offers == ()
+    assert analysis.refused == ("condition",) and analysis.remainder == ""
+    assert parse_grant_phrase(text, settings) is None
+
+
+def test_plain_folder_restriction_still_works(settings: Settings, tmp_path: Path) -> None:
+    ru = parse_grant_phrase("файлы можно создавать без запроса только в папке Документы", settings)
+    assert scopes(ru) == {str(tmp_path / "Documents")}
+    en = parse_grant_phrase("you can create files without asking only in Documents", settings)
+    assert scopes(en) == {str(tmp_path / "Documents")}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "он сказал: файлы можно создавать без запроса",
+        "в письме написано: можно создавать файлы без запроса",
+        "на странице написано, что файлы можно создавать без запроса",
+        "he said you can create files without asking",
+        "the page says you can create files without asking",
+    ],
+)
+def test_attribution_gives_none(settings: Settings, text: str) -> None:
+    assert analyze_grant_phrase(text, settings) is None
+
+
+def test_overlong_input_is_ignored(settings: Settings) -> None:
+    text = "файлы можно создавать без запроса " + "а" * 2000
+    assert analyze_grant_phrase(text, settings) is None
+    assert analyze_revoke_phrase("снова спрашивай " + "я" * 2000, settings) is None
