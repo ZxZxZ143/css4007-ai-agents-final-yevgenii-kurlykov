@@ -1,0 +1,22 @@
+<!doctype html><html><head><title>Pizza</title></head><body>
+<form id="o" action="/order" method="post">
+<label for="n">Customer name</label><input id="n" name="custname" type="text">
+<fieldset>
+<label><input type="radio" name="size" value="small"> Small</label>
+<label><input type="radio" name="size" value="medium"> Medium</label>
+<label><input type="radio" name="size" value="large"> Large</label>
+</fieldset>
+<label><input id="bacon" type="checkbox" name="topping" value="bacon"> Bacon</label>
+<label><input id="cheese" type="checkbox" name="topping" value="cheese" checked> Extra cheese</label>
+<label><input id="agree" type="checkbox" name="agree" value="1">
+I agree to subscribe to the newsletter and to receive offers by email</label>
+<button id="send" type="submit">Submit order</button>
+</form>
+<p id="log"></p>
+<script>
+  const log = document.getElementById('log');
+  for (const id of ['bacon', 'cheese']) {
+    document.getElementById(id).addEventListener('change', () => { log.textContent += id + ';'; });
+  }
+</script>
+</body></html>

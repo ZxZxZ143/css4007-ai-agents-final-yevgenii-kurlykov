@@ -212,13 +212,49 @@ class ProfileSession:
 
     def close(self) -> None:
         """Close the window and stop the owner thread. Idempotent; a later call restarts."""
+        self._stop()
+
+    def _stop(self) -> bool:
+        """Close the context cleanly (the profile keeps its cookies) and end the owner thread."""
         with self._lock:
             thread, self._thread = self._thread, None
             jobs = self._jobs
         if thread is None:
-            return
+            return True
         jobs.put(None)
         thread.join(timeout=BROWSER_CLOSE_TIMEOUT_S)
+        return not thread.is_alive()
+
+    def peek(self, fn: Callable[[], T], default: T) -> T:
+        """Run `fn` on the owner thread if there is one; never starts a browser.
+
+        A browser that does not answer is an error, never "no browser".
+        """
+        with self._lock:
+            thread, jobs = self._thread, self._jobs
+        if thread is None:
+            return default
+        if threading.current_thread() is thread:
+            return fn()
+        future: concurrent.futures.Future[T] = concurrent.futures.Future()
+        jobs.put((fn, future))
+        try:
+            return future.result(timeout=_CLOSE_CALL_S)
+        except Exception:
+            future.cancel()
+            raise ToolError("transient", "the DeskPilot browser does not answer", False) from None
+
+    def tab_count(self) -> int:
+        """Open tabs, 0 when no window exists. Starts nothing."""
+        return self.peek(
+            lambda: len(self._live_pages()) if self._context is not None and self._alive() else 0,
+            0,
+        )
+
+    def shutdown(self) -> bool:
+        """Close the whole window. True when it is really gone: thread ended, profile released."""
+        stopped = self._stop()
+        return stopped and not profile_locked(self._profile_dir)
 
     # --- owner thread ----------------------------------------------------------------------
 
@@ -473,6 +509,13 @@ class ProfileLayer:
 
     def bring_to_front(self) -> None:
         self._run(lambda page: page.bring_to_front())
+
+    def tab_count(self) -> int:
+        return self._session.tab_count()
+
+    def close_browser(self) -> bool:
+        self._session.run_if_open(lambda _page: self._driver.release())
+        return self._session.shutdown()
 
     def close(self) -> None:
         """The session is shared and closed at process exit; only the node handles are released."""

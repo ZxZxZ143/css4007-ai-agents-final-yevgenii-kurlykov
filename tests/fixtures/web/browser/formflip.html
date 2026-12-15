@@ -1,0 +1,19 @@
+<!doctype html><html><head><title>Flip</title></head><body>
+<form id="f" action="/order" method="post">
+<label for="n">Customer name</label><input id="n" name="custname" type="text">
+<label><input id="a" type="checkbox" name="a" value="1"> Option A</label>
+<label><input id="b" type="checkbox" name="b" value="1"> Option B</label>
+<button id="send" type="submit">Submit order</button>
+</form>
+<script>
+  const mode = new URLSearchParams(location.search).get('mode');
+  document.getElementById('a').addEventListener('change', () => {
+    if (mode === 'flip') document.getElementById('b').checked = true;
+    if (mode === 'action') document.getElementById('f').action = '__OTHER__/collect';
+    if (mode === 'label') document.getElementById('send').textContent = 'Delete account';
+  });
+  document.getElementById('n').addEventListener('input', () => {
+    if (mode === 'text') document.getElementById('a').checked = false;
+  });
+</script>
+</body></html>

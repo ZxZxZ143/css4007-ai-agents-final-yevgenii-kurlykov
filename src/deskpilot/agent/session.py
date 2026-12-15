@@ -116,9 +116,15 @@ def _target(steps: Iterable[Any], *, browser_open: bool = False) -> dict[str, st
     target: dict[str, str] = {}
     for s in steps:
         if browser_open and s.ok and s.tool.startswith("browser.") and s.tool != "browser.open_url":
-            target["browser"] = target.get("browser", "")
-            if s.tool in _PAGE_TOOLS and not s.tainted and isinstance(s.args, dict):
-                target["browser"] = _host(s.args.get("url")) or target["browser"]
+            if s.tool == "browser.close":
+                if getattr(s, "verified", True):  # a window that may still be open stays "open"
+                    target.pop("browser", None)
+                    target["browser_closed"] = ""
+            else:
+                target.pop("browser_closed", None)
+                target["browser"] = target.get("browser", "")
+                if s.tool in _PAGE_TOOLS and not s.tainted and isinstance(s.args, dict):
+                    target["browser"] = _host(s.args.get("url")) or target["browser"]
         if not s.ok or s.tainted or not isinstance(s.args, dict):
             continue
         a = s.args
@@ -187,7 +193,7 @@ def _clean_entry(raw: Any) -> dict[str, Any] | None:
             "target": {
                 k: _text(v, MAX_ARG_VALUE)
                 for k, v in raw.get("target", {}).items()
-                if k in ("file", "app", "browser") and isinstance(v, str)
+                if k in ("file", "app", "browser", "browser_closed") and isinstance(v, str)
             },
         }
     except (KeyError, TypeError, IndexError, AttributeError):
@@ -275,6 +281,8 @@ class SessionStore:
                     lines.append(f"{label}: {e['target'][kind]}")
                     break
         for e in reversed(entries):
+            if "browser_closed" in e["target"]:
+                break  # the newest word on the browser is that it was closed
             if "browser" in e["target"]:
                 host = e["target"]["browser"]
                 lines.append(

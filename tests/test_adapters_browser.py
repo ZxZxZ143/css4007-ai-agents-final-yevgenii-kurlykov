@@ -167,6 +167,7 @@ def test_conformance_with_mock_layer(tmp_path: Path) -> None:
         "browser.new_tab": [{"url": HOME}],
         "browser.select_tab": [{"index": 0}],
         "browser.close_tab": [{"index": 1}],
+        "browser.close": [{}],
         "browser.elements": [{}],
         "browser.click": [{"ref": "s1e3"}],
         "browser.type": [{"ref": "s1e0", "text": "hello", "submit": False}],

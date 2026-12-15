@@ -34,7 +34,10 @@ _CACHEABLE_RISKS = frozenset({RiskClass.READ, RiskClass.MODIFY})
 # Free-form commands and actions on live pages are never replayed.
 NEVER_CACHED_TOOLS = frozenset(
     {"command.run"}
-    | {f"browser.{n}" for n in ("click", "type", "select", "fill_form", "scroll", "download")}
+    | {
+        f"browser.{n}"
+        for n in ("click", "type", "select", "fill_form", "scroll", "download", "close")
+    }
 )
 _SPACES = re.compile(r"\s+")
 _TRAILING = ".!?…"

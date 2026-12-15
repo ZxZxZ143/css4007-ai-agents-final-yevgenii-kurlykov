@@ -62,6 +62,7 @@ TOOL_TABS: Final = "browser.tabs"
 TOOL_NEW_TAB: Final = "browser.new_tab"
 TOOL_SELECT_TAB: Final = "browser.select_tab"
 TOOL_CLOSE_TAB: Final = "browser.close_tab"
+TOOL_CLOSE: Final = "browser.close"
 
 SNAPSHOT_MAX_ELEMENTS: Final = 200  # elements one snapshot keeps; the model sees them in pages
 _PAGE_CHARS: Final = 100_000  # what a layer keeps of one page before the tool-level caps
@@ -120,6 +121,14 @@ class BrowserLayer(Protocol):
     def close_tab(self, index: int) -> None: ...
 
     def close(self) -> None: ...
+
+    def tab_count(self) -> int:
+        """Tabs of the open browser; 0 when none is open. Never starts a browser."""
+        ...
+
+    def close_browser(self) -> bool:
+        """Close the whole browser cleanly (it can start again later); True when it is gone."""
+        ...
 
 
 def _clean_text(raw: str) -> str:
@@ -306,6 +315,13 @@ class MockBrowserLayer:
 
     def close(self) -> None:
         self.reset()
+
+    def tab_count(self) -> int:
+        return len(self._tabs) if any(self._tabs) else 0
+
+    def close_browser(self) -> bool:
+        self.reset()
+        return True
 
 
 _EXTRACT_LINKS_JS: Final = (
@@ -575,6 +591,13 @@ class PlaywrightLayer:
     def close_tab(self, index: int) -> None:
         raise ToolError("unsupported", _NO_TABS)
 
+    def tab_count(self) -> int:
+        return 0 if self._page is None or self._page.is_closed() else 1
+
+    def close_browser(self) -> bool:
+        self.close()
+        return self._page is None
+
     def close(self) -> None:
         """Release node handles, cancel and delete page-started downloads, stop the browser."""
         if self._page is not None:
@@ -656,6 +679,13 @@ class LinksResult(BaseModel):
     total: int = 0
     offset: int = 0
     note: str = ""  # trusted text made by code: how much is shown and how to see more
+
+
+class CloseBrowserResult(BaseModel):
+    was_open: bool
+    tabs: int
+    closed: bool
+    detail: str
 
 
 class KeepOpenResult(BaseModel):
@@ -761,19 +791,25 @@ class BrowserTools:
         self.snapshot: Any = None  # the last elements snapshot; any navigation drops it
         self.current_url = ""  # the page the last observation was about; "" when unknown
         self.interactive: Any = None  # set by register_interactive_tools
+        self.mode = "mock"  # the run's mode, for the approval text (see bind_mode)
 
     def _layer(self, ctx: ToolContext) -> BrowserLayer:
-        if ctx.mode == "mock":
+        self.mode = ctx.mode
+        return self._pick(ctx.mode, ctx.settings)
+
+    def _pick(self, mode: str, settings: Settings) -> BrowserLayer:
+        """The layer of the run. Making it never starts a browser: layers start on first use."""
+        if mode == "mock":
             return self._mock
         if self._real is None:
-            if ctx.settings.browser == "profile":
+            if settings.browser == "profile":
                 from deskpilot.adapters.browser_session import profile_layer
 
-                self._real = profile_layer(ctx.settings)
+                self._real = profile_layer(settings)
             else:
                 self._real = PlaywrightLayer(
-                    headless=ctx.settings.browser_headless,
-                    allow_loopback=ctx.settings.browser_allow_loopback,
+                    headless=settings.browser_headless,
+                    allow_loopback=settings.browser_allow_loopback,
                 )
         return self._real
 
@@ -951,6 +987,47 @@ class BrowserTools:
         self.current_url = ""
         return self._tabs_result(layer)
 
+    def _open_tabs(self) -> int:
+        return self._pick(self.mode, self.settings).tab_count()
+
+    def close_summary(self, _args: NoArgs) -> str:
+        tabs = self._open_tabs()
+        if tabs == 0:
+            return "Close the DeskPilot browser (no browser is open, nothing will happen)"
+        count = f"{tabs} open tab{'s' if tabs != 1 else ''}"
+        return (
+            f"Close the DeskPilot browser window with {count}. "
+            "Unsaved input on the pages is lost. Your own Chrome is not touched."
+        )
+
+    def close_browser(self, _args: NoArgs, ctx: ToolContext) -> CloseBrowserResult:
+        layer = self._layer(ctx)
+        tabs = layer.tab_count()
+        if tabs == 0:
+            return CloseBrowserResult(
+                was_open=False, tabs=0, closed=True, detail="no browser was open; nothing done"
+            )
+        gone = layer.close_browser()
+        self._links, self._links_url = None, ""
+        self.snapshot = None
+        self.current_url = ""
+        detail = "the DeskPilot browser was closed" if gone else "the browser is still running"
+        return CloseBrowserResult(was_open=True, tabs=tabs, closed=gone, detail=detail)
+
+    def verify_closed(
+        self, _args: Any, result: CloseBrowserResult, ctx: ToolContext
+    ) -> VerifyResult:
+        gone = result.closed and self._layer(ctx).tab_count() == 0
+        return VerifyResult(ok=gone, detail="no browser window is open" if gone else result.detail)
+
+
+def bind_mode(registry: ToolRegistry, mode: str) -> None:
+    """Tell the browser tools the run's mode, so an approval text reads the right layer."""
+    spec = registry.get(TOOL_CLOSE)
+    owner = getattr(spec.summary, "__self__", None) if spec else None
+    if isinstance(owner, BrowserTools):
+        owner.mode = mode
+
 
 def _safe(
     check: Callable[[Any, Any, ToolContext], VerifyResult],
@@ -1120,6 +1197,23 @@ def register_browser_tools(
             None,
             frozenset({"tabs"}),
         ),
+    )
+    registry.register(
+        ToolSpec(
+            name=TOOL_CLOSE,
+            description=(
+                "Close the whole DeskPilot browser window with all its tabs. Needs approval. "
+                "Signed-in sessions are kept: browser.navigate opens it again. Does nothing when "
+                "no browser is open. Use it to close the browser, browser.close_tab for one tab."
+            ),
+            args_model=NoArgs,
+            result_model=CloseBrowserResult,
+            risk=RiskClass.MODIFY,
+            execute=tools.close_browser,
+            mock=tools.close_browser,
+            verify=_safe(tools.verify_closed),
+            summary=tools.close_summary,
+        )
     )
     for name, description, args_model, result_model, run, check, untrusted in rows:
         registry.register(
