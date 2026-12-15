@@ -142,6 +142,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     login.add_argument("url", nargs="?", help="optional http(s) page to open")
     login.add_argument("--settings", type=Path, help="settings TOML (chooses browser_channel)")
+    adapter = commands.add_parser("adapter", help="developer tool: adapter skeleton generator")
+    adapter_commands = adapter.add_subparsers(dest="adapter_command", required=True)
+    new = adapter_commands.add_parser(
+        "new", help="create an adapter module and its tests (inactive until you register it)"
+    )
+    new.add_argument("name", help="adapter name, e.g. notes")
+    new.add_argument(
+        "--tool", action="append", dest="tools", metavar="VERB", help="tool name; repeatable"
+    )
+    new.add_argument("--risk", default="read", help="read (default) or modify")
+    new.add_argument("--dir", type=Path, help="project folder to write into (default: this repo)")
+    new.add_argument("--dry-run", action="store_true", help="validate and list; write nothing")
     return parser
 
 
@@ -427,6 +439,20 @@ def _browser(args: argparse.Namespace, stdout: TextIO) -> int:
     return EXIT_OK
 
 
+def _adapter(args: argparse.Namespace, stdout: TextIO) -> int:
+    from deskpilot.scaffold import ScaffoldError, create
+
+    try:
+        result = create(args.name, args.tools or (), args.risk, root=args.dir, dry_run=args.dry_run)
+    except ScaffoldError as exc:
+        print(f"Error: {exc}", file=stdout)
+        return EXIT_USAGE
+    for path in result.files:
+        print(path, file=stdout)
+    print(result.instructions, file=stdout)
+    return EXIT_OK
+
+
 def main(
     argv: list[str] | None = None,
     *,
@@ -449,6 +475,8 @@ def main(
         return _voice(args, stdout)
     if args.command == "browser":
         return _browser(args, stdout)
+    if args.command == "adapter":
+        return _adapter(args, stdout)
     if args.command == "eval":
         return _eval(args, chat_factory, stdout)
     is_tty = stdin.isatty() if tty is None else tty

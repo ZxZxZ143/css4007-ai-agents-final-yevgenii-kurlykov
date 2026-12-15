@@ -24,6 +24,7 @@ TOOL_URL_OPEN: Final = "browser.open_url"
 TOOL_NAVIGATE: Final = "browser.navigate"
 TOOL_APP_FOCUS: Final = "app.focus"
 TOOL_APP_CLOSE: Final = "app.close"
+TOOL_BROWSER_CLOSE: Final = "browser.close"
 
 MAX_GOAL_LENGTH: Final = 200
 MAX_URL_LENGTH: Final = 500
@@ -129,6 +130,8 @@ _FOCUS_PREFIX: Final = re.compile(
     r"^(?:(?:переключись|переключиться)\s+на|перейди\s+(?:в|на)|покажи|switch\s+to|focus(?:\s+on)?)\s+",
     re.I,
 )
+
+_BROWSER_WORDS: Final = frozenset({"браузер", "the browser", "browser"})
 
 _APP_ALIASES: Final = {
     "блокнот": "notepad",
@@ -239,6 +242,19 @@ def _resolve_app(obj: str, settings: Settings, action: str = "open") -> _Target 
     intent, tool, risk, label = _APP_ACTIONS[action]
     return _Target(
         intent=intent, tool=tool, risk=risk, args={"app": app}, summary=f"{label}: {app}"
+    )
+
+
+def _resolve_browser_close(obj: str, settings: Settings) -> _Target | None:
+    """Only the DeskPilot browser window of profile mode; approval is still required."""
+    if settings.browser != "profile" or _fold(obj) not in _BROWSER_WORDS:
+        return None
+    return _Target(
+        intent="close_browser",
+        risk=RiskClass.MODIFY,
+        tool=TOOL_BROWSER_CLOSE,
+        args={},
+        summary="Закрыть браузер DeskPilot",
     )
 
 
@@ -421,6 +437,8 @@ def route(goal: str, settings: Settings, run_id: str) -> RouteDecision:
 
     app_action = "focus" if verb == "focus" else "close" if verb in _CLOSE_VERBS else "open"
     target = _resolve_app(obj, settings, app_action)
+    if target is None and verb in _CLOSE_VERBS:
+        target = _resolve_browser_close(obj, settings)
     if target is None and verb in _OPEN_VERBS:
         target = _resolve_folder(obj, settings) or _resolve_path(obj, quoted) or _resolve_url(obj)
         if target is not None and target.tool == TOOL_URL_OPEN and settings.browser == "profile":
@@ -447,5 +465,5 @@ def route(goal: str, settings: Settings, run_id: str) -> RouteDecision:
         kind=RouteKind.FAST_PATH,
         action=action,
         intent=target.intent,
-        reason=f"matched {target.intent}:{next(iter(target.args.values()))}"[:100],
+        reason=f"matched {target.intent}:{next(iter(target.args.values()), '')}"[:100],
     )
