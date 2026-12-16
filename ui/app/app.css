@@ -266,7 +266,7 @@ details.steps[open] summary .chev { transform: rotate(90deg); }
 .ap-always:hover { color: var(--text); background: var(--s2); }
 .ap-always:focus-visible { outline: 2px solid var(--accent3); outline-offset: 2px; }
 .ap-rule { margin-top: 5px; font-size: 11.5px; line-height: 1.4; color: var(--faint); overflow-wrap: anywhere; }
-.gr-rules { margin: 10px 0; padding-left: 18px; font-size: 12.5px; line-height: 1.45; color: var(--text2); overflow-wrap: anywhere; }
+.gr-rules { margin: 10px 0; padding-left: 18px; font-size: 12.5px; line-height: 1.45; color: var(--text2); overflow-wrap: anywhere; max-height: 220px; overflow-y: auto; }
 .approve button:focus-visible { outline: 2px solid var(--accent3); outline-offset: 2px; }
 .err-note { color: var(--err); overflow-wrap: anywhere; }
 

@@ -140,9 +140,19 @@ class SettingsService:
         self._lock = threading.Lock()
 
     def state(self, *, saved: bool = False) -> protocol.SettingsState:
-        settings = load_settings(self._path).settings if self._path.is_file() else Settings()
+        settings = self._current()
         prefs = prefs_path(self._path)
         return self._state(settings, load_hotkey(prefs), load_hotkey(prefs, "stop_hotkey"), saved)
+
+    def _current(self) -> Settings:
+        return load_settings(self._path).settings if self._path.is_file() else Settings()
+
+    def _grant_rows(self, settings: Settings) -> tuple[protocol.GrantRow, ...]:
+        store = self._grant_store()
+        return tuple(
+            protocol.GrantRow(id=g.id, text=g.offer().describe(settings.language))
+            for g in (store.list() if store else ())
+        )
 
     def _grant_store(self) -> GrantStore | None:
         if self._grants_path is None:
@@ -159,11 +169,7 @@ class SettingsService:
     def _state(
         self, settings: Settings, hotkey: str | None, stop_hotkey: str | None, saved: bool
     ) -> protocol.SettingsState:
-        store = self._grant_store()
-        grants = tuple(
-            protocol.GrantRow(id=g.id, text=g.offer().describe(settings.language))
-            for g in (store.list() if store else ())
-        )
+        grants = self._grant_rows(settings)
         values = protocol.SettingsValues(
             language=settings.language,
             model_id=settings.model_id,
@@ -188,10 +194,13 @@ class SettingsService:
             saved=saved,
         )
 
-    def handle(self, command: object) -> protocol.SettingsState | protocol.SettingsError:
+    def handle(
+        self, command: object
+    ) -> protocol.SettingsState | protocol.GrantsState | protocol.SettingsError:
         """`open_settings` returns the state; `save_settings` validates, saves, returns it.
 
-        `remove_grant` and `clear_grants` delete standing permissions and return the new state.
+        `remove_grant` and `clear_grants` delete standing permissions and return only the new
+        list: the form is not touched.
         """
         try:
             parsed = protocol.parse_command(command)
@@ -211,6 +220,10 @@ class SettingsService:
                     store.clear()
             except GrantError:
                 return _error("Не удалось изменить список разрешений")
+            try:
+                return protocol.GrantsState(grants=self._grant_rows(self._current()))
+            except SettingsError as exc:
+                return _error(f"Файл настроек не читается: {exc}")
         elif not isinstance(parsed, protocol.OpenSettings):
             return _error("Недопустимая команда")
         try:

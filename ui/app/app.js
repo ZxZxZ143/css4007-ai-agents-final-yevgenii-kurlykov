@@ -378,6 +378,9 @@ const handlers = {
       scrollDown();
     });
   },
+  new_dialog() {
+    epoch++; history.replaceChildren(); approval = null; question = null; grantAsk = null;
+  },
   error(e) {
     const idle = !running && !approval && !question && !grantAsk && state !== "chat";
     if (!e.ends_run && !idle) { // not the end of the run: keep any waiting card alive
@@ -405,10 +408,9 @@ $("#speak-stop").onclick = e => { if (e.isTrusted) send({ type: "stop_speech" })
 $("#open-settings").onclick = e => { if (e.isTrusted) send({ type: "open_settings" }); };
 $("#err-close").onclick = () => setState("idle");
 $("#th-stop").onclick = $("#ch-stop").onclick = () => send({ type: "stop" });
-$("#new-session").onclick = () => {
-  epoch++; history.replaceChildren(); approval = null; question = null; grantAsk = null;
-  send({ type: "new_session" });
-};
+// Nothing is cleared here: the page clears on `new_dialog`, which Python sends only when the
+// history really was cleared. During a run, a question or an approval Python answers "busy".
+$("#new-session").onclick = () => { send({ type: "new_session" }); };
 island.addEventListener("click", () => { if (state === "idle") openChat(true); });
 addEventListener("keydown", e => { if (e.key === "Escape") collapse(); });
 // Clicking anywhere outside the capsule deactivates the window: fold back into the capsule.

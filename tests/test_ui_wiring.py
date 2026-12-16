@@ -596,3 +596,76 @@ def test_speech_event_reaches_the_page_through_the_session_swap(tmp_path: Path) 
     engine.set_speaking(False)
     assert [e.active for e in sink.of(Speaking)] == [True, False]
     session.close()
+
+
+# ---- round 2: ordering and stale loops ----
+
+
+def test_mute_and_unmute_cannot_be_reordered_across_threads() -> None:
+    speech, engine, _, heard, _, _ = gate()
+    speech.prepare()
+    in_mute, release = threading.Event(), threading.Event()
+    calls: list[str] = []
+
+    class SlowMic:
+        def mute(self) -> None:
+            in_mute.set()
+            release.wait(5)
+            calls.append("mute")
+
+        def unmute(self) -> None:
+            calls.append("unmute")
+
+    speech.attach_mic(SlowMic())
+    starter = threading.Thread(target=lambda: engine.set_speaking(True))
+    starter.start()
+    assert in_mute.wait(5)
+    stopper = threading.Thread(target=speech.stop)  # another thread ends the speech meanwhile
+    stopper.start()
+    stopper.join(1)
+    assert not stopper.is_alive()  # it never waits for the slow microphone
+    release.set()
+    starter.join(5)
+    assert calls == ["mute", "unmute"] and heard == [True, False]
+
+
+def test_a_session_callback_that_stops_the_speech_does_not_deadlock() -> None:
+    speech, engine, mic, _, _, _ = gate()
+    speech.prepare()
+    speech.on_change = lambda active: speech.stop() if active else None
+    worker = threading.Thread(target=lambda: engine.set_speaking(True))
+    worker.start()
+    worker.join(5)
+    assert not worker.is_alive() and mic.calls == ["mute", "unmute"]
+
+
+def test_a_stale_loading_wake_thread_cannot_publish_the_old_phrase() -> None:
+    pytest.importorskip("numpy")
+    from test_voice_wake import FakeStream
+    from test_voice_wake_controller import Rig
+
+    gate_open = threading.Event()
+    first = threading.Event()
+
+    def slow_stream() -> Any:
+        if not first.is_set():
+            first.set()
+            gate_open.wait(5)  # the first (old) loop is still loading its models
+        return FakeStream()
+
+    r = Rig(make_streaming=slow_stream)
+    try:
+        r.controller.start_wake()
+        assert first.wait(5)
+        r.controller.configure_wake(True, "сервис", timeout_s=0.05)  # the join times out
+        gate_open.set()
+        r.wait_for(lambda: r.room.open_now == 1 and any("сервис" in m for m in r.messages()))
+        r.room.play(say("джарвис", "открой", "блокнот"))
+        r.wait_for(lambda: r.room.pending() == 0)
+        time.sleep(0.2)
+        assert r.goals() == []
+        r.room.play(say("сервис", "открой", "блокнот"))
+        r.wait_for(lambda: r.goals())
+    finally:
+        gate_open.set()
+        r.close()

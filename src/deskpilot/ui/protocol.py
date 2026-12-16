@@ -19,6 +19,8 @@ from pydantic import (
     model_validator,
 )
 
+from deskpilot.limits import MAX_GRANTS
+
 GOAL_MAX = 2000
 TEXT_MAX = 4000
 PARTIAL_MAX = 300
@@ -27,8 +29,9 @@ OPTIONS_MAX = 4
 OPTION_MAX = 80
 ANSWER_MAX = 1000
 
-GRANT_TEXT_MAX = 600
-GRANT_ITEMS_MAX = 12
+GRANT_TEXT_MAX = 1500  # one rule text: a verb and a folder of up to 1024 characters
+GRANT_ITEMS_MAX = MAX_GRANTS  # a card shows every rule the store could take, never a part
+REFUSED_MAX = 12
 
 Option = Annotated[str, Field(max_length=OPTION_MAX)]
 
@@ -141,7 +144,7 @@ class GrantConfirm(_Msg):
         max_length=GRANT_ITEMS_MAX
     )
     refused: tuple[Annotated[str, Field(max_length=120)], ...] = Field(
-        default=(), max_length=GRANT_ITEMS_MAX
+        default=(), max_length=REFUSED_MAX
     )
     has_remainder: bool = False
     expires_at: str
@@ -152,6 +155,12 @@ class GrantDone(_Msg):
     confirm_id: str
     reason: Literal["saved", "cancelled", "timeout", "stopped", "closed"]
     count: int = Field(default=0, ge=0)  # rules saved
+
+
+class NewDialog(_Msg):
+    """The session really started a new dialog: only now may the page clear its history."""
+
+    type: Literal["new_dialog"] = "new_dialog"
 
 
 class UiError(_Msg):
@@ -224,9 +233,16 @@ class SettingsState(_Msg):
     allowed_roots: tuple[str, ...] = Field(max_length=50)  # read-only in v1
     sandbox_dir: str | None
     timeout_max_s: int
-    grants: tuple[GrantRow, ...] = Field(default=(), max_length=50)
+    grants: tuple[GrantRow, ...] = Field(default=(), max_length=MAX_GRANTS)
     voice_note: str = Field(default="", max_length=300)  # what hands-free listening still needs
     saved: bool = False
+
+
+class GrantsState(_Msg):
+    """Only the list of standing permissions changed: the page leaves the form untouched."""
+
+    type: Literal["grants_state"] = "grants_state"
+    grants: tuple[GrantRow, ...] = Field(max_length=MAX_GRANTS)
 
 
 class SettingsError(_Msg):
@@ -253,7 +269,9 @@ UiEvent = Annotated[
     | VoiceFinal
     | RunOutcome
     | UiError
+    | NewDialog
     | SettingsState
+    | GrantsState
     | SettingsError,
     Field(discriminator="type"),
 ]

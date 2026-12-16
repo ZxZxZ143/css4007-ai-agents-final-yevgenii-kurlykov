@@ -36,13 +36,13 @@ class SettingsError(Exception):
 
 
 class SettingsWarning(BaseModel):
-    """A budget value that was clamped to its hard maximum."""
+    """A value that was clamped to its hard maximum or replaced by its default."""
 
     model_config = ConfigDict(frozen=True)
 
     field: str
-    given: int
-    clamped_to: int
+    given: int | str
+    clamped_to: int | str
 
 
 class _Model(BaseModel):
@@ -195,11 +195,32 @@ def _clamp_budgets(data: dict[str, Any]) -> tuple[dict[str, Any], list[SettingsW
     return {**data, "budgets": clamped}, warnings
 
 
-def _build(data: Mapping[str, Any]) -> tuple[Settings, tuple[SettingsWarning, ...]]:
+def _default_unusable_phrase(
+    data: dict[str, Any], warnings: list[SettingsWarning]
+) -> dict[str, Any]:
+    """A stored wake phrase that cannot be used must not make the whole file fail."""
+    phrase = data.get("wake_phrase")
+    if not isinstance(phrase, str):
+        return data
+    default = str(Settings.model_fields["wake_phrase"].default)
+    language = "en" if data.get("language") == "en" else "ru"
+    try:
+        Settings.model_validate({"language": language, "wake_phrase": phrase})
+    except ValidationError:
+        warnings.append(SettingsWarning(field="wake_phrase", given=phrase[:40], clamped_to=default))
+        return {**data, "wake_phrase": default}
+    return data
+
+
+def _build(
+    data: Mapping[str, Any], *, lenient: bool = False
+) -> tuple[Settings, tuple[SettingsWarning, ...]]:
     errors = _find_ceiling_keys(data)
     if errors:
         raise SettingsError("\n".join(errors))
     clamped, warnings = _clamp_budgets(dict(data))
+    if lenient:
+        clamped = _default_unusable_phrase(clamped, warnings)
     try:
         settings = Settings.model_validate(clamped)
     except ValidationError as exc:
@@ -210,7 +231,7 @@ def _build(data: Mapping[str, Any]) -> tuple[Settings, tuple[SettingsWarning, ..
         raise SettingsError("\n".join(lines)) from exc
     for warning in warnings:
         logger.warning(
-            "setting %s=%d exceeds hard maximum, clamped to %d",
+            "setting %s=%s replaced by %s (over the hard maximum or unusable)",
             warning.field,
             warning.given,
             warning.clamped_to,
@@ -230,7 +251,7 @@ def load_settings(path: Path | None = None) -> LoadedSettings:
     except (OSError, UnicodeDecodeError) as exc:
         raise SettingsError(f"{target}: cannot read settings file: {exc}") from exc
     try:
-        settings, warnings = _build(data)
+        settings, warnings = _build(data, lenient=True)
     except SettingsError as exc:
         raise SettingsError(f"{target}:\n{exc}") from exc
     return LoadedSettings(settings=settings, warnings=warnings, source=target)

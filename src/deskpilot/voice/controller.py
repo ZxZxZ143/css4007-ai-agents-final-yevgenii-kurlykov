@@ -418,10 +418,10 @@ class VoiceController:
         """Stop listening for the phrase and release the microphone. Idempotent."""
         self._join_wake(timeout_s)
 
-    def configure_wake(self, enabled: bool, phrase: str) -> None:
+    def configure_wake(self, enabled: bool, phrase: str, timeout_s: float = 5.0) -> None:
         """Change the wake options at run time: stop the loop, then start it again if enabled."""
         with self._configure:
-            self.stop_wake()
+            self.stop_wake(timeout_s)
             with self._lock:
                 self._options = replace(self._options, wake_enabled=enabled, wake_phrase=phrase)
                 self._detector = None  # it was built for the old phrase
@@ -496,12 +496,17 @@ class VoiceController:
 
     def _listen_for_phrase(self, wake_stop: threading.Event, phrase: str) -> None:
         """Own the microphone until stop or a push-to-talk request; raises if the device fails."""
-        if self._detector is None:
-            self._state("loading", "goal")
-            self._detector = WakeDetector(phrase, self._load_streaming())
-            for _ in range(self._mute_depth):
-                self._detector.mute()
         detector = self._detector
+        if detector is None:
+            self._state("loading", "goal")
+            detector = WakeDetector(phrase, self._load_streaming())
+            with self._lock:
+                if wake_stop.is_set():  # replaced meanwhile: its phrase may be the old one
+                    return
+                self._detector = detector
+                muted = self._mute_depth
+            for _ in range(muted):
+                detector.mute()
         source = self._make_source()
         ring: deque[tuple[int, np.ndarray]] = deque(maxlen=round(MAX_WAIT_UTTERANCE_S / CHUNK_S))
         try:

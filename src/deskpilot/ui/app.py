@@ -329,6 +329,8 @@ class SpeechGate:
         self._active = False
         self._mic: Muteable | None = None
         self._muted: Muteable | None = None
+        self._pending: deque[bool] = deque()
+        self._draining = False
 
     @classmethod
     def windows(cls, enabled: bool, report: Callable[[str], None]) -> SpeechGate:
@@ -388,6 +390,25 @@ class SpeechGate:
             return self._engine if self._enabled else None
 
     def _changed(self, active: bool) -> None:
+        """Queue a transition; one thread at a time applies them, in order, with no lock held.
+
+        Callers on other threads (the engine's, a stop from the hotkey) never wait for each other
+        and a callback that re-enters only queues: mute and unmute can never be reordered.
+        """
+        with self._lock:
+            self._pending.append(active)
+            if self._draining:
+                return
+            self._draining = True
+        while True:
+            with self._lock:
+                if not self._pending:
+                    self._draining = False
+                    return
+                wanted = self._pending.popleft()
+            self._apply(wanted)
+
+    def _apply(self, active: bool) -> None:
         with self._lock:
             if active == self._active:
                 return

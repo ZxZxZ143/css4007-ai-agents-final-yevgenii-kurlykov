@@ -56,6 +56,7 @@ from deskpilot.trace import EventKind, TraceEvent
 from deskpilot.ui.protocol import (
     ANSWER_MAX,
     GOAL_MAX,
+    GRANT_ITEMS_MAX,
     GRANT_TEXT_MAX,
     OPTION_MAX,
     OPTIONS_MAX,
@@ -72,6 +73,7 @@ from deskpilot.ui.protocol import (
     GrantConfirm,
     GrantDone,
     GrantSave,
+    NewDialog,
     NewSession,
     Progress,
     QuestionAsk,
@@ -114,6 +116,11 @@ _PHRASES = {
         "grant_removed": "Постоянных разрешений удалено: {n}.",
         "grant_no_match": "Подходящих постоянных разрешений нет.",
         "grant_refused": "Так сохранить разрешение нельзя ({parts}). Ничего не сохранено.",
+        "grant_too_broad": (
+            "Слишком много или слишком длинные правила ({n}). Ничего не сохранено: "
+            "назовите одну папку или одно действие."
+        ),
+        "rest_skipped": " Остальная часть запроса не выполнялась.",
         "busy_new": "Нельзя начать новую сессию во время выполнения задачи.",
         "internal": "Внутренняя ошибка сессии.",
         "voice_fallback": "Голосом подтвердить не удалось. Используйте кнопки.",
@@ -136,6 +143,10 @@ _PHRASES = {
         "grant_removed": "Standing permissions removed: {n}.",
         "grant_no_match": "No matching standing permissions.",
         "grant_refused": "This standing permission cannot be saved ({parts}). Nothing was saved.",
+        "grant_too_broad": (
+            "Too many or too long rules ({n}). Nothing was saved: name one folder or one action."
+        ),
+        "rest_skipped": " The rest of the request was not run.",
         "busy_new": "Cannot start a new session while a task is running.",
         "internal": "Internal session error.",
         "voice_fallback": "The spoken answer did not approve. Use the buttons.",
@@ -410,11 +421,13 @@ class AgentSession:
             None, "stopped"
         ):  # a waiting rule offer is dropped with the dialog
             self._history.clear()
+            self._emit(NewDialog())
             return
         if self.busy:
             self._error("busy_new")
             return
         self._history.clear()
+        self._emit(NewDialog())
 
     def _resolve(self, approval_id: str | None, approved: bool, reason: Reason) -> bool:
         """Settle the pending approval; False if none is pending, settled already or id differs."""
@@ -603,6 +616,9 @@ class AgentSession:
             return False
         voice = request.channel is ApprovalChannel.VOICE
         offer = self._offers.offer(request.approval_id)
+        offer_text = offer.describe(self._settings.language) if offer else ""
+        if len(offer_text) > GRANT_TEXT_MAX:
+            offer_text = ""  # a rule that cannot be shown in full gets no button
         self._emit(
             ApprovalAsk(
                 approval_id=request.approval_id,
@@ -612,7 +628,7 @@ class AgentSession:
                 expires_at=request.expires_at.isoformat(),
                 channel="voice" if voice else "text",
                 prompt=request.display_text[:200] if voice else "",
-                grant_offer=offer.describe(self._settings.language) if offer else "",
+                grant_offer=offer_text,
             )
         )
         self._wait(pending, request)
@@ -661,13 +677,15 @@ class AgentSession:
             return goal
         run_id = secrets.token_hex(16)
         self._emit(RunStarted(run_id=run_id, goal=goal[:GOAL_MAX]))
-        text, ok, proceed = "", False, True
+        text, ok, proceed, reason = "", False, True, "grant_phrase"
         if analysis.offers and revoke is not None:
             removed = sum(store.revoke(o) for o in analysis.offers)
             text = self._text["grant_removed" if removed else "grant_no_match"].format(n=removed)
             ok = bool(removed)
         elif analysis.offers:
-            text, ok, proceed = self._confirm_offers(run_id, analysis, store, cancel)
+            text, ok, proceed, reason = self._confirm_offers(run_id, analysis, store, cancel)
+            if not proceed and analysis.remainder:
+                text += self._text["rest_skipped"]
         else:
             parts = ", ".join(r[:60] for r in analysis.refused[:5])
             text = self._text["grant_refused"].format(parts=parts)
@@ -675,7 +693,7 @@ class AgentSession:
             RunOutcome(
                 run_id=run_id,
                 outcome="completed" if ok else "partial",
-                stop_reason="grant_phrase" if proceed else "stopped_by_user",
+                stop_reason=reason,
                 report=text[:TEXT_MAX],
                 steps=0,
             )
@@ -686,22 +704,30 @@ class AgentSession:
 
     def _confirm_offers(
         self, run_id: str, analysis: PhraseAnalysis, store: GrantStore, cancel: threading.Event
-    ) -> tuple[str, bool, bool]:
-        """Ask once. Returns (text, saved something, the remainder may run)."""
+    ) -> tuple[str, bool, bool, str]:
+        """Ask once. Returns (text, saved something, the remainder may run, stop reason).
+
+        What is saved is exactly what the card showed, in full: more rules than the store holds,
+        or one rule text that does not fit the card, saves nothing and asks for a narrower phrase.
+        """
+        language = self._settings.language
+        rules = tuple(o.describe(language) for o in analysis.offers)
+        if len(rules) > GRANT_ITEMS_MAX or any(len(r) > GRANT_TEXT_MAX for r in rules):
+            text = self._text["grant_too_broad"].format(n=len(rules))
+            return text, False, False, "grant_too_broad"
         confirm = _Confirm(secrets.token_urlsafe(9))
         with self._lock:
             refused = self._closed or cancel.is_set()
             if not refused:
                 self._confirm = confirm
         if refused:
-            return self._text["grant_none"], False, False
+            return self._text["grant_none"], False, False, "stopped_by_user"
         expires = datetime.now(UTC) + timedelta(seconds=self._grant_timeout_s)
-        language = self._settings.language
         self._emit(
             GrantConfirm(
                 confirm_id=confirm.confirm_id,
                 run_id=run_id,
-                rules=tuple(o.describe(language)[:GRANT_TEXT_MAX] for o in analysis.offers[:12]),
+                rules=rules,
                 refused=tuple(r[:120] for r in analysis.refused[:12]),
                 has_remainder=analysis.has_remainder,
                 expires_at=expires.isoformat(),
@@ -726,7 +752,12 @@ class AgentSession:
         if failed:
             self._error("grant_failed")
         text = self._text["grant_saved"].format(n=saved) if saved else self._text["grant_none"]
-        return text, saved > 0, confirm.decision in ("save", "cancel")
+        stop_reason = {
+            "save": "grant_phrase",
+            "cancel": "grant_phrase",
+            "timeout": "grant_timeout",
+        }.get(confirm.decision, "stopped_by_user")
+        return text, saved > 0, confirm.decision in ("save", "cancel"), stop_reason
 
     # -- dialog (UserChannel) ---------------------------------------------------
 

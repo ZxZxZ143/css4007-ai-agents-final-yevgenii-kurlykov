@@ -306,12 +306,12 @@ def test_one_grant_is_removed_by_id_and_all_can_be_cleared(
     svc, store, _ = grants
     first, second = store.list()
     state = svc.handle({"type": "remove_grant", "grant_id": first.id})
-    assert isinstance(state, protocol.SettingsState)
+    assert isinstance(state, protocol.GrantsState)  # only the list: the form keeps its edits
     assert [r.id for r in state.grants] == [second.id] and store.list() == (second,)
     unknown = svc.handle({"type": "remove_grant", "grant_id": "nope"})
-    assert isinstance(unknown, protocol.SettingsState) and len(unknown.grants) == 1
+    assert isinstance(unknown, protocol.GrantsState) and len(unknown.grants) == 1
     cleared = svc.handle({"type": "clear_grants"})
-    assert isinstance(cleared, protocol.SettingsState) and cleared.grants == ()
+    assert isinstance(cleared, protocol.GrantsState) and cleared.grants == ()
     assert store.list() == ()
 
 
@@ -334,3 +334,15 @@ def test_the_page_cannot_add_or_edit_a_grant(
 
 def test_grant_commands_without_a_store_are_an_error(tmp_path: Path) -> None:
     assert isinstance(service(tmp_path).handle({"type": "clear_grants"}), protocol.SettingsError)
+
+
+def test_the_window_still_rejects_a_bad_phrase_while_the_file_loads_with_the_default(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "settings.toml").write_text('wake_phrase = "привет"\n', encoding="utf-8")
+    svc = service(tmp_path)
+    state = svc.state()
+    assert isinstance(state, protocol.SettingsState)
+    assert state.values.wake_phrase == "Джарвис"
+    bad = svc.handle(save({**VALUES, "wake_phrase": "привет"}))
+    assert isinstance(bad, protocol.SettingsError) and "Фраза активации" in bad.message

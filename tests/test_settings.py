@@ -305,3 +305,14 @@ def test_settings_import_without_the_voice_extra() -> None:
         [sys.executable, "-I", "-c", code], env=env, capture_output=True, text=True
     )
     assert run.returncode == 0, run.stderr
+
+
+def test_an_unusable_stored_phrase_falls_back_with_a_warning_instead_of_failing(
+    tmp_path: Path,
+) -> None:
+    path = write(tmp_path, 'wake_phrase = "привет"\nlanguage = "en"\n[budgets]\nsteps = 7\n')
+    loaded = load_settings(path)
+    assert loaded.settings.wake_phrase == "Джарвис" and loaded.settings.budgets.steps == 7
+    assert [(w.field, w.given) for w in loaded.warnings] == [("wake_phrase", "привет")]
+    with pytest.raises(SettingsError):  # an explicit value stays strict
+        Settings.from_mapping({"wake_phrase": "привет"})

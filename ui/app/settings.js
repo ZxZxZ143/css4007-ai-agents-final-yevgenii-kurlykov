@@ -43,6 +43,7 @@ function fill(state) {
 }
 const handlers = {
   settings_state(e) { fill(e); status(e.saved ? "Сохранено. Фраза и озвучивание уже действуют, остальное — со следующего запроса." : "", e.saved ? "ok" : ""); },
+  grants_state(e) { fillGrants(e.grants); },  // only the list: unsaved edits stay
   settings_error(e) { status(e.message, "err"); },
 };
 window.deskpilot = {
