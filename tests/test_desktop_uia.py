@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import concurrent.futures
 import ctypes
+import json
+import subprocess
 import sys
 import threading
 import time
@@ -65,12 +67,23 @@ class FakeBackend:
         self.thread_names: list[str] = []
         self.closed = False
         self.gone = False
+        self.secret: list[RawElement] = []  # what the password search finds
+        self.password_error: DesktopError | None = None
+        self.root = 0x1001  # the window that holds every element
 
     def tree(self, hwnd: int, budget_s: float) -> tuple[list[RawElement], bool]:
         self.thread_names.append(threading.current_thread().name)
         if self.reading_block is not None:
             self.reading_block.wait(10)
         return list(self.items), self.truncated
+
+    def passwords(self, hwnd: int) -> list[RawElement]:
+        if self.password_error is not None:
+            raise self.password_error
+        return list(self.secret)
+
+    def root_of(self, handle: Any) -> int:
+        return self.root
 
     def reread(self, handle: Any) -> RawElement | None:
         if self.gone:
@@ -86,10 +99,10 @@ class FakeBackend:
         self.scrolled.append((direction, pages))
 
     def at_point(self, x: int, y: int) -> tuple[RawElement, int] | None:
-        return (self.items[0], 0x1001) if self.items else None
+        return (self.items[0], self.root) if self.items else None
 
     def focus_owner(self) -> tuple[RawElement, int] | None:
-        return (self.items[0], 0x1001) if self.items else None
+        return (self.items[0], self.root) if self.items else None
 
     def close(self) -> None:
         self.closed = True
@@ -353,11 +366,169 @@ def test_element_at_and_focused_hide_passwords_and_register_keys() -> None:
     layer.close()
 
 
-def test_element_from_unknown_window_has_no_key() -> None:
+def test_element_from_unknown_window_is_not_shown() -> None:
     backend = FakeBackend([raw(BUTTON, "X", patterns=frozenset({"invoke"}))])
     layer = ComtypesUia(MockWindowSource(), backend_factory=lambda: backend)
-    found = layer.element_at(1, 1)
-    assert found is not None and found.key == ""
+    assert layer.element_at(1, 1) is None and layer.focused() is None
+    layer.close()
+
+
+# -- own and elevated windows, element ownership, password completeness -----------------------
+
+
+def test_own_and_elevated_are_refused_from_the_current_window_not_the_callers_copy() -> None:
+    item = raw(BUTTON, "Go", patterns=frozenset({"invoke", "scroll"}))
+    layer, win, source, backend, els = _ready(item)
+    forged = replace(win, own=False, elevated=False)
+    for flag in ("own", "elevated"):
+        source.update(win.hwnd, **{flag: True})
+        calls = [
+            lambda: layer.snapshot(forged),
+            lambda: layer.perform(forged, els[0].key, "invoke"),
+            lambda: layer.scroll(forged, els[0].key, "down", 1),
+            lambda: layer.read(forged, els[0].key),
+        ]
+        for call in calls:
+            with pytest.raises(DesktopError) as err:
+                call()
+            assert err.value.kind == "permission", flag
+        assert layer.element_at(1, 1) is None and layer.focused() is None
+        source.update(win.hwnd, **{flag: False})
+    assert backend.acted == [] and backend.scrolled == []
+    layer.close()
+
+
+def test_element_at_and_focused_show_nothing_of_own_or_elevated_windows() -> None:
+    backend = FakeBackend(
+        [raw(EDIT, "Secret note", value="private", patterns=frozenset({"value"}))]
+    )
+    layer, win, source = make_layer(backend)
+    assert layer.element_at(1, 1) is not None
+    for flag in ("own", "elevated"):
+        source.update(win.hwnd, **{flag: True})
+        assert layer.element_at(1, 1) is None and layer.focused() is None
+        source.update(win.hwnd, **{flag: False})
+    layer.close()
+
+
+def test_element_must_belong_to_the_window_it_is_used_with() -> None:
+    layer, win, _, backend, els = _ready(raw(BUTTON, "Go", patterns=frozenset({"invoke"})))
+    backend.root = 0x9999  # the element now reports another window as its root
+    with pytest.raises(DesktopError) as err:
+        layer.perform(win, els[0].key, "invoke")
+    assert err.value.kind == "not_found" and "not in this window" in err.value.message
+    with pytest.raises(DesktopError):
+        layer.scroll(win, els[0].key, "down", 1)
+    assert backend.acted == []
+    layer.close()
+
+
+def test_keys_remember_the_whole_window_identity() -> None:
+    layer, win, _, backend, els = _ready(raw(BUTTON, "Go", patterns=frozenset({"invoke"})))
+    other_owner = replace(win, pid=win.pid + 1)  # same handle, other process
+    with pytest.raises(DesktopError):
+        layer._entry(other_owner, els[0].key)
+    assert layer.read(other_owner, els[0].key) is None
+    layer.close()
+
+
+def test_element_at_reports_the_owning_window_of_a_popup() -> None:
+    source = MockWindowSource()
+    main = source.add("App", hwnd=0x1001)
+    backend = FakeBackend([raw(50011, "Open", patterns=frozenset({"invoke"}))])
+    backend.root = main.hwnd  # a menu owned by the main window is rooted at its owner
+    layer = ComtypesUia(source, backend_factory=lambda: backend)
+    found = layer.element_at(3, 3)
+    assert found is not None and layer.window_of(found.key) == main
+    assert layer.window_of("nope") is None
+    layer.perform(main, found.key, "invoke")
+    layer.close()
+
+
+def test_every_password_element_is_reported_even_beyond_the_cap() -> None:
+    buttons = [raw(BUTTON, f"b{i}", patterns=frozenset({"invoke"})) for i in range(450)]
+    hidden = raw(EDIT, "PIN", value="1234", password=True, patterns=frozenset({"value"}))
+    backend = FakeBackend(buttons)
+    backend.secret = [hidden]
+    backend.truncated = True  # the time limit hit before the tree reached it
+    layer, win, _ = make_layer(backend)
+    snap = layer.snapshot(win)
+    secrets = [e for e in snap.elements if e.password]
+    assert len(secrets) == 1 and secrets[0].value == "" and snap.truncated
+    assert len(snap.elements) == MAX_ELEMENTS
+    layer.close()
+
+
+def test_a_password_seen_in_the_tree_is_not_listed_twice() -> None:
+    both = raw(EDIT, "PIN", password=True, patterns=frozenset({"value"}), rid=(5, 5))
+    backend = FakeBackend([both])
+    backend.secret = [replace(both, handle=object())]
+    layer, win, _ = make_layer(backend)
+    assert [e.password for e in layer.snapshot(win).elements] == [True]
+    layer.close()
+
+
+def test_when_the_password_search_fails_the_snapshot_fails() -> None:
+    backend = FakeBackend([raw(BUTTON, "OK", patterns=frozenset({"invoke"}))])
+    layer, win, _ = make_layer(backend)
+    for error in (DesktopError("transient", "x"), DesktopError("timeout", "y")):
+        backend.password_error = error
+        with pytest.raises(DesktopError) as err:
+            layer.snapshot(win)
+        assert err.value.kind == error.kind
+    layer.close()
+
+
+def test_a_slow_password_search_times_out_the_snapshot() -> None:
+    backend = FakeBackend([raw(BUTTON, "OK", patterns=frozenset({"invoke"}))])
+    gate = threading.Event()
+    backend.passwords = lambda hwnd: (gate.wait(5), [])[1]  # type: ignore[method-assign]
+    layer, win, _ = make_layer(backend, snapshot_timeout=0.3)
+    with pytest.raises(DesktopError) as err:
+        layer.snapshot(win)
+    assert err.value.kind == "timeout"
+    gate.set()
+    layer.close()
+
+
+def test_raw_element_repr_hides_values_and_handles() -> None:
+    element = raw(EDIT, "PIN", value="topsecret-value", password=True)
+    assert "topsecret-value" not in repr(element)
+    assert "object object" not in repr(element)
+
+
+def test_abandoned_workers_are_capped() -> None:
+    made: list[FakeBackend] = []
+
+    def factory() -> FakeBackend:
+        backend = FakeBackend([raw(BUTTON, "OK", patterns=frozenset({"invoke"}))])
+        backend.reading_block = gate
+        made.append(backend)
+        return backend
+
+    gate = threading.Event()
+    source = MockWindowSource()
+    win = source.add("App", hwnd=0x1001)
+    layer = ComtypesUia(source, backend_factory=factory, snapshot_timeout=0.1)
+    for _ in range(uia.MAX_STUCK_WORKERS):
+        with pytest.raises(DesktopError) as err:
+            layer.snapshot(win)
+        assert err.value.kind == "timeout"
+    assert len(made) == uia.MAX_STUCK_WORKERS
+    with pytest.raises(DesktopError) as err:
+        layer.snapshot(win)
+    assert err.value.kind == "timeout" and "not answering" in err.value.message
+    assert len(made) == uia.MAX_STUCK_WORKERS  # no new thread was started
+    gate.set()
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:  # once the hung calls end, work resumes
+        try:
+            layer.snapshot(win)
+            break
+        except DesktopError:
+            time.sleep(0.05)
+    else:
+        raise AssertionError("the layer did not recover")
     layer.close()
 
 
@@ -566,131 +737,150 @@ def test_mock_element_at_and_focused() -> None:
     assert mock.element_at(500, 500) is None
 
 
-# -- live: a native window created by the test, nothing else is touched ---------------------------
+# -- live: a native window made by a child process of the test, nothing else is touched -----------
+# The window lives in its own process, so DeskPilot's "own window" rule does not apply to it.
 
-_LRESULT = ctypes.c_ssize_t
-_WNDPROC = ctypes.WINFUNCTYPE(
-    _LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
-)
-
-
-class _WndClass(ctypes.Structure):
-    _fields_ = [
-        ("style", wintypes.UINT),
-        ("lpfnWndProc", _WNDPROC),
-        ("cbClsExtra", ctypes.c_int),
-        ("cbWndExtra", ctypes.c_int),
-        ("hInstance", wintypes.HANDLE),
-        ("hIcon", wintypes.HANDLE),
-        ("hCursor", wintypes.HANDLE),
-        ("hbrBackground", wintypes.HANDLE),
-        ("lpszMenuName", wintypes.LPCWSTR),
-        ("lpszClassName", wintypes.LPCWSTR),
-    ]
+_CHILD = r"""
+import ctypes, json, sys
+from ctypes import wintypes
+title, many = sys.argv[1], int(sys.argv[2])
+u = ctypes.WinDLL("user32", use_last_error=True)
+k = ctypes.WinDLL("kernel32")
+L = ctypes.c_ssize_t
+PROC = ctypes.WINFUNCTYPE(L, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+class WC(ctypes.Structure):
+    _fields_ = [("style", wintypes.UINT), ("proc", PROC), ("cls", ctypes.c_int),
+        ("wnd", ctypes.c_int), ("inst", wintypes.HANDLE), ("icon", wintypes.HANDLE),
+        ("cur", wintypes.HANDLE), ("bg", wintypes.HANDLE), ("menu", wintypes.LPCWSTR),
+        ("name", wintypes.LPCWSTR)]
+u.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+u.DefWindowProcW.restype = L
+k.GetModuleHandleW.restype = wintypes.HANDLE
+u.CreateWindowExW.restype = wintypes.HWND
+u.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+    ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.HWND, wintypes.HANDLE,
+    wintypes.HANDLE, wintypes.LPVOID]
+u.MessageBoxW.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.UINT]
+u.GetMessageW.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wintypes.UINT]
+def say(*parts):
+    print(*parts, flush=True)
+def proc(hwnd, msg, wparam, lparam):
+    if msg == 0x0111 and (wparam >> 16) == 0:
+        if wparam & 0xFFFF == 101:
+            say("click")
+        elif wparam & 0xFFFF == 106:
+            say("dialog_open")
+            u.MessageBoxW(hwnd, "Modal body", title + " dialog", 0)
+            say("dialog_closed")
+    elif msg == 0x0002:
+        u.PostQuitMessage(0)
+        return 0
+    return u.DefWindowProcW(hwnd, msg, wparam, lparam)
+callback = PROC(proc)
+inst = k.GetModuleHandleW(None)
+name = "DeskPilotUiaChild"
+u.RegisterClassW(ctypes.byref(WC(0, callback, 0, 0, inst, None, None, 6, None, name)))
+size = (820, 720) if many else (420, 320)
+main = u.CreateWindowExW(
+    0, name, title, 0x00CF0000, 200, 120, size[0], size[1], None, None, inst, None)
+kids = {}
+def child(key, cls, text, style, ident, left, top, width=200, height=28):
+    kids[key] = u.CreateWindowExW(
+        0, cls, text, style, left, top, width, height, main, ident, inst, None)
+child("button", "BUTTON", "Press me", 0x50010000, 101, 10, 10)
+child("check", "BUTTON", "Tick me", 0x50010003, 102, 10, 50)
+child("label", "STATIC", "Hello label", 0x50000000, 103, 10, 90)
+child("edit", "EDIT", "", 0x50810080, 104, 10, 120)
+child("modal", "BUTTON", "Open dialog", 0x50010000, 106, 10, 200)
+for n in range(many):
+    x, y = 230 + (n % 18) * 30, 10 + (n // 18) * 20
+    child("m%d" % n, "BUTTON", "b%d" % n, 0x50010000, 200 + n, x, y, 28, 18)
+child("secret", "EDIT", "hunter2", 0x508100A0, 105, 10, 160)
+u.ShowWindow(main, 5)
+named = {key: int(h or 0) for key, h in kids.items() if key[:1] != "m" or key == "modal"}
+say(json.dumps({"hwnd": main, "kids": named}))
+msg = wintypes.MSG()
+while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+    u.TranslateMessage(ctypes.byref(msg))
+    u.DispatchMessageW(ctypes.byref(msg))
+"""
 
 
 class OwnWindow:
-    """A native window with a button, a checkbox, an edit box and a password box."""
+    """A native window (button, checkbox, label, edit, password edit, dialog button).
 
-    def __init__(self) -> None:
+    It runs in a child process; events it prints are counted here. `many` adds that many small
+    buttons before the password edit, so the password field comes last in a very large tree.
+    """
+
+    def __init__(self, many: int = 0) -> None:
         self.title = f"DeskPilot UIA test {uuid.uuid4().hex[:8]}"
+        self.many = many
         self.clicks = 0
         self.dialog_open = False
         self.hwnd = 0
         self.children: dict[str, int] = {}
         self._ready = threading.Event()
-        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._proc: subprocess.Popen[str] | None = None
 
     def start(self) -> OwnWindow:
-        self._thread.start()
-        assert self._ready.wait(10) and self.hwnd
+        self._proc = subprocess.Popen(
+            [sys.executable, "-I", "-c", _CHILD, self.title, str(self.many)],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        threading.Thread(target=self._listen, daemon=True).start()
+        assert self._ready.wait(20) and self.hwnd
         return self
 
-    def text(self, name: str) -> str:
+    def _listen(self) -> None:
+        assert self._proc is not None and self._proc.stdout is not None
+        for line in self._proc.stdout:
+            line = line.strip()
+            if line.startswith("{"):
+                info = json.loads(line)
+                self.hwnd, self.children = info["hwnd"], info["kids"]
+                self._ready.set()
+            elif line == "click":
+                self.clicks += 1
+            elif line == "dialog_open":
+                self.dialog_open = True
+            elif line == "dialog_closed":
+                self.dialog_open = False
+
+    @staticmethod
+    def _user32() -> Any:
         u = ctypes.WinDLL("user32")
-        u.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        u.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, ctypes.c_void_p]
+        u.SendMessageW.restype = ctypes.c_ssize_t
+        u.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        u.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+        u.FindWindowW.restype = wintypes.HWND
+        return u
+
+    def text(self, name: str) -> str:
         buf = ctypes.create_unicode_buffer(256)
-        u.GetWindowTextW(self.children[name], buf, 256)
-        return buf.value
+        self._user32().SendMessageW(self.children[name], 0x000D, 256, ctypes.addressof(buf))
+        return buf.value  # WM_GETTEXT
 
     def checked(self) -> bool:
-        u = ctypes.WinDLL("user32")
-        u.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-        return u.SendMessageW(self.children["check"], 0x00F0, 0, 0) == 1  # BM_GETCHECK
+        return self._user32().SendMessageW(self.children["check"], 0x00F0, 0, 0) == 1  # BM_GETCHECK
 
     def stop(self) -> None:
-        if self.hwnd:  # only the window this object created
-            u = ctypes.WinDLL("user32")
-            u.PostMessageW.argtypes = [
-                wintypes.HWND,
-                wintypes.UINT,
-                wintypes.WPARAM,
-                wintypes.LPARAM,
-            ]
-            u.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
-            u.FindWindowW.restype = wintypes.HWND
-            dialog = u.FindWindowW("#32770", self.title + " dialog")  # our own message box
+        proc = self._proc
+        if proc is None:
+            return
+        if self.hwnd:  # only the windows this object created
+            u = self._user32()
+            dialog = u.FindWindowW("#32770", self.title + " dialog")
             if dialog:
                 u.PostMessageW(dialog, 0x0010, 0, 0)
             u.PostMessageW(self.hwnd, 0x0010, 0, 0)  # WM_CLOSE
-        self._thread.join(5)
-
-    def _run(self) -> None:
-        u = ctypes.WinDLL("user32", use_last_error=True)
-        k = ctypes.WinDLL("kernel32")
-        u.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-        u.DefWindowProcW.restype = _LRESULT
-        k.GetModuleHandleW.restype = wintypes.HANDLE
-        u.CreateWindowExW.restype = wintypes.HWND
-        u.CreateWindowExW.argtypes = [
-            wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
-            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-            wintypes.HWND, wintypes.HANDLE, wintypes.HANDLE, wintypes.LPVOID,
-        ]  # fmt: skip
-        u.MessageBoxW.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.UINT]
-        u.GetMessageW.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wintypes.UINT]
-        instance = k.GetModuleHandleW(None)
-
-        def proc(hwnd: int, msg: int, wparam: int, lparam: int) -> int:
-            if msg == 0x0111 and (wparam & 0xFFFF) == 101 and (wparam >> 16) == 0:  # BN_CLICKED
-                self.clicks += 1
-            elif msg == 0x0111 and (wparam & 0xFFFF) == 106 and (wparam >> 16) == 0:
-                self.dialog_open = True
-                u.MessageBoxW(hwnd, "Modal body", self.title + " dialog", 0)  # blocks here
-                self.dialog_open = False
-            elif msg == 0x0002:  # WM_DESTROY
-                u.PostQuitMessage(0)
-                return 0
-            return int(u.DefWindowProcW(hwnd, msg, wparam, lparam))
-
-        callback = _WNDPROC(proc)
-        name = f"DeskPilotUiaTest{uuid.uuid4().hex[:8]}"
-        cls = _WndClass(0, callback, 0, 0, instance, None, None, 6, None, name)  # COLOR_WINDOW+1
-        u.RegisterClassW(ctypes.byref(cls))
-        self.hwnd = (
-            u.CreateWindowExW(
-                0, name, self.title, 0x00CF0000, 200, 200, 420, 320, None, None, instance, None
-            )
-            or 0
-        )
-        specs = [
-            ("button", "BUTTON", "Press me", 0x50010000, 101, 10),
-            ("check", "BUTTON", "Tick me", 0x50010003, 102, 50),
-            ("label", "STATIC", "Hello label", 0x50000000, 103, 90),
-            ("edit", "EDIT", "", 0x50810080, 104, 120),
-            ("secret", "EDIT", "hunter2", 0x508100A0, 105, 160),  # ES_PASSWORD
-            ("modal", "BUTTON", "Open dialog", 0x50010000, 106, 200),
-        ]
-        for key, cls_name, text, style, ident, top in specs:
-            self.children[key] = u.CreateWindowExW(
-                0, cls_name, text, style, 10, top, 200, 28, self.hwnd, ident, instance, None
-            )
-        u.ShowWindow(self.hwnd, 5)
-        self._ready.set()
-        msg = wintypes.MSG()
-        while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-            u.TranslateMessage(ctypes.byref(msg))
-            u.DispatchMessageW(ctypes.byref(msg))
+        try:
+            proc.wait(5)
+        except subprocess.TimeoutExpired:
+            proc.kill()  # our own child process
+            proc.wait(5)
 
 
 @pytest.fixture
@@ -718,7 +908,8 @@ def test_live_read_type_and_press_in_our_own_window(own_window: OwnWindow) -> No
 
     source = Win32WindowSource()
     win = source.window(own_window.hwnd)
-    assert win is not None and win.title == own_window.title and not win.elevated
+    assert win is not None and win.title == own_window.title
+    assert not win.elevated and not win.own
     assert win.rect.width > 300 and win.rect.height > 200
     layer = ComtypesUia(source)
     try:
@@ -748,10 +939,12 @@ def test_live_read_type_and_press_in_our_own_window(own_window: OwnWindow) -> No
         assert _wait(lambda: own_window.clicks == 1)
         with pytest.raises(DesktopError) as err:
             layer.perform(win, secret.key, "set_text", "x")
-        assert err.value.kind == "permission" and own_window.text("secret") == "hunter2"
+        assert err.value.kind == "permission"  # (a password edit never answers WM_GETTEXT)
         cx, cy = button.rect.center
         under = layer.element_at(cx, cy)
         assert under is not None and under.name == "Press me"
+        assert win.same_window(layer.window_of(under.key))
+        assert layer.focused() is None or layer.focused().password is False  # type: ignore[union-attr]
     finally:
         layer.close()
 
@@ -796,7 +989,55 @@ def test_live_modal_dialog_does_not_block_and_its_elements_are_reachable(
         assert ("text", "Modal body") in names, names  # popup of the same window is included
         buttons = [e for e in layer.snapshot(win).elements if e.role == "button"]
         ok = next(e for e in buttons if e.parent_name == own_window.title + " dialog")
+        popup_hit = layer.element_at(*ok.rect.center)  # a button of the owned dialog
+        assert popup_hit is not None and popup_hit.role == "button"
+        assert win.same_window(layer.window_of(popup_hit.key))  # the dialog is its owner's
         layer.perform(win, ok.key, "invoke")
         assert _wait(lambda: not own_window.dialog_open)
     finally:
         layer.close()
+
+
+def test_mock_refuses_own_and_elevated_and_hides_their_elements() -> None:
+    mock, source, win = _mock()
+    button = mock.add(win, "button", "Go", actions={"invoke"}, rect=Rect(0, 0, 50, 50))
+    mock.snapshot(win)
+    for flag in ("own", "elevated"):
+        source.update(win.hwnd, **{flag: True})
+        for call in (
+            lambda: mock.snapshot(replace(win, own=False, elevated=False)),
+            lambda: mock.perform(win, button.key, "invoke"),
+            lambda: mock.read(win, button.key),
+        ):
+            with pytest.raises(DesktopError) as err:
+                call()
+            assert err.value.kind == "permission"
+        assert mock.element_at(5, 5) is None and mock.focused() is None
+        source.update(win.hwnd, **{flag: False})
+    assert mock.window_of(button.key) == source.window(win.hwnd)
+    assert mock.window_of("nope") is None
+
+
+@pytest.mark.live
+@pytest.mark.skipif(sys.platform != "win32", reason="needs Windows")
+def test_live_password_field_is_reported_among_hundreds_of_elements() -> None:
+    from deskpilot.desktop.windows import Win32WindowSource
+
+    window = OwnWindow(many=450).start()
+    try:
+        source = Win32WindowSource()
+        win = source.window(window.hwnd)
+        assert win is not None and not win.own
+        layer = ComtypesUia(source)
+        try:
+            started = time.monotonic()
+            snap = layer.snapshot(win)
+            print(f"LIVE big snapshot: {time.monotonic() - started:.3f} s, {len(snap.elements)}")
+            assert snap.truncated and len(snap.elements) == MAX_ELEMENTS
+            secrets = [e for e in snap.elements if e.password]
+            assert len(secrets) == 1 and secrets[0].value == ""
+            assert "set_text" not in secrets[0].actions
+        finally:
+            layer.close()
+    finally:
+        window.stop()

@@ -64,6 +64,9 @@ TREE_BUDGET_S: Final = 4.0  # the backend stops reading and reports truncation a
 MAX_RAW_NODES: Final = 2500
 MAX_SCROLL_PAGES: Final = 10
 MAX_ENTRIES: Final = 2000
+MAX_PARENT_HOPS: Final = 64
+_GA_ROOTOWNER: Final = 3
+MAX_STUCK_WORKERS: Final = 4  # abandoned threads that are still inside a hung call
 _CONNECTION_TIMEOUT_MS: Final = 2000
 _TRANSACTION_TIMEOUT_MS: Final = 2500
 
@@ -136,11 +139,11 @@ def role_of(control_type: int) -> str:
 class RawElement:
     """One element as the backend read it, before cleaning and filtering."""
 
-    handle: Any
+    handle: Any = field(repr=False)
     runtime_id: tuple[int, ...]
     control_type: int
     name: str = ""
-    value: str = ""
+    value: str = field(default="", repr=False)
     automation_id: str = ""
     rect: Rect = _ZERO
     enabled: bool = True
@@ -154,6 +157,7 @@ class RawElement:
     selected: bool | None = None
     patterns: frozenset[str] = field(default_factory=frozenset)  # invoke toggle ... (see below)
     parent: int = -1  # index in the same list; -1 for a root
+    hwnd: int = 0  # the element's own native window handle, 0 when it has none
 
 
 # pattern names used in RawElement.patterns: invoke, toggle, selection_item, expand_collapse,
@@ -167,6 +171,17 @@ class UiaBackend(Protocol):
         """Control-view elements of the window and its popups, document order; truncated flag."""
         ...
 
+    def passwords(self, hwnd: int) -> list[RawElement]:
+        """EVERY password element of the window and its popups, whatever the size of the tree.
+
+        Must raise when the search could not be completed. Values are never read.
+        """
+        ...
+
+    def root_of(self, handle: Any) -> int:
+        """Top-level window (owner chain followed) that holds the element; 0 when unknown."""
+        ...
+
     def reread(self, handle: Any) -> RawElement | None: ...
 
     def act(self, handle: Any, action: ElementAction, text: str) -> None: ...
@@ -174,7 +189,7 @@ class UiaBackend(Protocol):
     def scroll(self, handle: Any, direction: ScrollDirection, pages: int) -> None: ...
 
     def at_point(self, x: int, y: int) -> tuple[RawElement, int] | None:
-        """The element under a screen point and the top-level window that holds it."""
+        """The element under a screen point and its top-level window (see `root_of`)."""
         ...
 
     def focus_owner(self) -> tuple[RawElement, int] | None: ...
@@ -248,10 +263,14 @@ def parent_names(raws: list[RawElement]) -> list[str]:
 def choose(elements: list[UiElement]) -> tuple[list[int], bool]:
     """Indexes of the elements to report, in document order, and whether some were left out.
 
-    Interactive elements come first, then named text; those on screen before those off screen.
+    Password fields are always kept. Then interactive elements, then named text; those on screen
+    before those off screen.
     """
     ranked: list[tuple[int, int]] = []
     for i, el in enumerate(elements):
+        if el.password:
+            ranked.append((-1, i))
+            continue
         interactive = bool(el.actions - {"focus"}) or el.role in _INTERACTIVE_ROLES
         if interactive or (el.role in _TEXT_ROLES and el.name):
             ranked.append(((0 if interactive else 1) + (2 if el.offscreen else 0), i))
@@ -269,9 +288,13 @@ class _Worker:
     def __init__(self, factory: Callable[[], UiaBackend]) -> None:
         self._jobs: queue.Queue[tuple[Callable[[UiaBackend], Any], Any] | None] = queue.Queue()
         self.abandoned = False
-        threading.Thread(
+        self._thread = threading.Thread(
             target=self._run, args=(factory,), daemon=True, name="deskpilot-uia"
-        ).start()
+        )
+        self._thread.start()
+
+    def alive(self) -> bool:
+        return self._thread.is_alive()
 
     def submit(self, job: Callable[[UiaBackend], Any]) -> concurrent.futures.Future[Any]:
         future: concurrent.futures.Future[Any] = concurrent.futures.Future()
@@ -353,6 +376,7 @@ class ComtypesUia:
         self._call_timeout, self._snapshot_timeout = call_timeout, snapshot_timeout
         self._lock = threading.RLock()
         self._worker: _Worker | None = None
+        self._stuck: list[_Worker] = []
         self._entries: dict[str, _Entry] = {}
         self._counter = itertools.count(1)
         self.last_perform_pending = False
@@ -368,6 +392,13 @@ class ComtypesUia:
     def _run(self, job: Callable[[UiaBackend], Any], timeout: float) -> Any:
         with self._lock:
             if self._worker is None or self._worker.abandoned:
+                self._stuck = [w for w in self._stuck if w.alive()]
+                if len(self._stuck) >= MAX_STUCK_WORKERS:
+                    raise DesktopError(
+                        "timeout",
+                        "several programs are not answering UI Automation; wait for them or "
+                        "close them, then try again",
+                    )
                 self._worker = _Worker(self._factory)
             worker = self._worker
         future = worker.submit(job)
@@ -377,6 +408,7 @@ class ComtypesUia:
             with self._lock:
                 if self._worker is worker:
                     self._worker = None
+                self._stuck.append(worker)
             worker.stop()  # a hung call keeps its thread; the next call gets a new one
             raise DesktopError("timeout", "the program did not answer in time") from None
         except DesktopError:
@@ -386,17 +418,21 @@ class ComtypesUia:
                 "transient", f"UI Automation failed ({type(exc).__name__})"
             ) from None
 
-    def _check_window(self, win: AppWindow) -> None:
-        if win.elevated:
-            raise DesktopError("permission", "the program runs with higher privileges")
+    def _check_window(self, win: AppWindow) -> AppWindow:
+        """The window as it is now: the same one, not DeskPilot's own, not elevated."""
         now = self._source().window(win.hwnd)
         if now is None or not now.same_window(win):
             raise DesktopError("not_found", "the window changed or was closed")
+        if now.own:
+            raise DesktopError("permission", "DeskPilot's own windows are never controlled")
+        if now.elevated:
+            raise DesktopError("permission", "the program runs with higher privileges")
+        return now
 
     def _entry(self, win: AppWindow, key: str) -> _Entry:
         with self._lock:
             entry = self._entries.get(key)
-        if entry is None or entry.win.hwnd != win.hwnd:
+        if entry is None or not entry.win.same_window(win):
             raise DesktopError("not_found", "unknown element; read the window again")
         return entry
 
@@ -414,6 +450,12 @@ class ComtypesUia:
             raise DesktopError("not_found", "the element changed since it was read")
         return raw
 
+    @staticmethod
+    def _check_inside(win: AppWindow, entry: _Entry, backend: UiaBackend) -> None:
+        """The element itself says which window holds it (a popup counts as its owner's)."""
+        if backend.root_of(entry.handle) != win.hwnd:
+            raise DesktopError("not_found", "the element is not in this window")
+
     def _register(self, win: AppWindow, raw: RawElement, parent_name: str) -> UiElement:
         key = f"u{next(self._counter)}"
         element = to_element(raw, key, parent_name)
@@ -428,7 +470,14 @@ class ComtypesUia:
 
     def snapshot(self, win: AppWindow) -> UiSnapshot:
         self._check_window(win)
-        raws, cut = self._run(lambda b: b.tree(win.hwnd, TREE_BUDGET_S), self._snapshot_timeout)
+
+        def read(backend: UiaBackend) -> tuple[list[RawElement], bool, list[RawElement]]:
+            raws, cut = backend.tree(win.hwnd, TREE_BUDGET_S)
+            return raws, cut, backend.passwords(win.hwnd)  # raises when it cannot finish
+
+        raws, cut, secret = self._run(read, self._snapshot_timeout)
+        known = {r.runtime_id for r in raws if r.runtime_id}
+        raws = raws + [r for r in secret if not r.runtime_id or r.runtime_id not in known]
         names = parent_names(raws)
         draft = [to_element(r, "", n) for r, n in zip(raws, names, strict=True)]
         kept, over = choose(draft)
@@ -447,6 +496,7 @@ class ComtypesUia:
         def job(backend: UiaBackend) -> None:
             self._check_window(win)
             raw = self._check_same(entry, backend.reread(entry.handle))
+            self._check_inside(win, entry, backend)
             if not raw.enabled:
                 raise DesktopError("unsupported", "the element is disabled")
             if action == "set_text" and raw.password:
@@ -473,6 +523,7 @@ class ComtypesUia:
         def job(backend: UiaBackend) -> None:
             self._check_window(win)
             self._check_same(entry, backend.reread(entry.handle))
+            self._check_inside(win, entry, backend)
             backend.scroll(entry.handle, direction, count)
 
         self._run(job, self._call_timeout)
@@ -480,7 +531,7 @@ class ComtypesUia:
     def read(self, win: AppWindow, key: str) -> UiElement | None:
         with self._lock:
             entry = self._entries.get(key)
-        if entry is None or entry.win.hwnd != win.hwnd:
+        if entry is None or not entry.win.same_window(win):
             return None
         try:
             self._check_window(win)
@@ -496,11 +547,22 @@ class ComtypesUia:
     def _expose(self, found: tuple[RawElement, int] | None) -> UiElement | None:
         if found is None:
             return None
-        raw, top = found
-        win = self._source().window(top) if top else None
-        if win is None or win.elevated:
-            return to_element(raw, "")  # shown, but no key: nothing can be done to it
+        raw, root = found
+        win = self._source().window(root) if root else None
+        if win is None or win.own or win.elevated:
+            return None  # nothing is shown about DeskPilot, elevated or unidentified windows
         return self._register(win, raw, "")
+
+    def window_of(self, key: str) -> AppWindow | None:
+        """The window that holds an element from `element_at` or `focused`.
+
+        An element of a popup or menu owned by a window belongs to that window, so the answer
+        is the window to pass to `perform` (and tools can tell a menu item of the target apart
+        from an element of another program).
+        """
+        with self._lock:
+            entry = self._entries.get(key)
+        return entry.win if entry else None
 
     def element_at(self, x: int, y: int) -> UiElement | None:
         return self._expose(self._run(lambda b: b.at_point(x, y), self._call_timeout))
@@ -529,7 +591,7 @@ _COM_ERRORS: Final[dict[int, tuple[str, str]]] = {
 }
 _CACHED_PROPS: Final = (
     "Name ControlType AutomationId IsEnabled IsOffscreen HasKeyboardFocus IsKeyboardFocusable "
-    "BoundingRectangle IsPassword RuntimeId ValueValue ValueIsReadOnly ToggleToggleState "
+    "BoundingRectangle IsPassword RuntimeId NativeWindowHandle ValueIsReadOnly ToggleToggleState "
     "ExpandCollapseExpandCollapseState SelectionItemIsSelected"
 )
 _SCROLL_DECREMENT, _SCROLL_NONE, _SCROLL_INCREMENT = 0, 2, 3  # ScrollAmount
@@ -592,8 +654,6 @@ class _ComBackend:
         user32.GetAncestor.restype = ctypes.c_void_p
         user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
         user32.GetForegroundWindow.restype = ctypes.c_void_p
-        user32.WindowFromPoint.restype = ctypes.c_void_p
-        user32.WindowFromPoint.argtypes = [ctypes.c_longlong]
         user32.GetWindow.restype = ctypes.c_void_p
         user32.GetWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint]
         user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
@@ -636,19 +696,28 @@ class _ComBackend:
         )
         rect = el.CachedBoundingRectangle
         runtime = get(ui.UIA_RuntimeIdPropertyId)
+        control_type = number(ui.UIA_ControlTypePropertyId) or 0
+        password = get(ui.UIA_IsPasswordPropertyId) is True
+        value = ""  # read live, only for text fields; the value of a password is never asked for
+        if "value" in patterns and not password and role_of(control_type) in _TEXT_FIELD_ROLES:
+            try:
+                got = el.GetCurrentPropertyValue(ui.UIA_ValueValuePropertyId)
+                value = got if isinstance(got, str) else ""
+            except self._comtypes.COMError:
+                pass
         return RawElement(
             handle=el,
             runtime_id=tuple(runtime) if isinstance(runtime, tuple) else (),
-            control_type=number(ui.UIA_ControlTypePropertyId) or 0,
+            control_type=control_type,
             name=text(ui.UIA_NamePropertyId),
-            value=text(ui.UIA_ValueValuePropertyId) if "value" in patterns else "",
+            value=value,
             automation_id=text(ui.UIA_AutomationIdPropertyId),
             rect=Rect(rect.left, rect.top, rect.right, rect.bottom),
             enabled=get(ui.UIA_IsEnabledPropertyId) is not False,
             offscreen=get(ui.UIA_IsOffscreenPropertyId) is True,
             focused=get(ui.UIA_HasKeyboardFocusPropertyId) is True,
             focusable=get(ui.UIA_IsKeyboardFocusablePropertyId) is True,
-            password=get(ui.UIA_IsPasswordPropertyId) is True,
+            password=password,
             read_only=get(ui.UIA_ValueIsReadOnlyPropertyId) is True,
             toggle=number(ui.UIA_ToggleToggleStatePropertyId) if "toggle" in patterns else None,
             expand=(
@@ -663,6 +732,7 @@ class _ComBackend:
             ),
             patterns=patterns,
             parent=parent,
+            hwnd=number(ui.UIA_NativeWindowHandlePropertyId) or 0,
         )
 
     def _popups(self, hwnd: int) -> list[int]:
@@ -713,12 +783,39 @@ class _ComBackend:
                 el, parent = stack.pop()
                 raws.append(self._raw(el, parent))
                 children = el.GetCachedChildren()
-                if (
-                    children
-                ):  # a NULL pointer for leaves; push reversed so the pop order is document order
+                if children:  # NULL for leaves; pushed reversed to pop in document order
                     count, index = children.Length, len(raws) - 1
                     stack.extend((children.GetElement(i), index) for i in range(count - 1, -1, -1))
         return raws, truncated
+
+    @_translate
+    def passwords(self, hwnd: int) -> list[RawElement]:
+        ui = self._ui
+        condition = self._auto.CreatePropertyCondition(ui.UIA_IsPasswordPropertyId, True)
+        found: list[RawElement] = []
+        for root_hwnd in [hwnd, *self._popups(hwnd)]:
+            try:
+                root = self._auto.ElementFromHandle(root_hwnd)
+                hits = root.FindAllBuildCache(ui.TreeScope_Subtree, condition, self._cache_one)
+            except self._comtypes.COMError:
+                if root_hwnd == hwnd:
+                    raise
+                continue  # a popup that vanished while reading
+            if hits:
+                found.extend(self._raw(hits.GetElement(i), -1) for i in range(hits.Length))
+        return found
+
+    @_translate
+    def root_of(self, handle: Any) -> int:
+        walker, current = self._auto.ControlViewWalker, handle
+        for _ in range(MAX_PARENT_HOPS):
+            native = current.CurrentNativeWindowHandle
+            if native:
+                return int(self._user32.GetAncestor(native, _GA_ROOTOWNER) or 0)
+            current = walker.GetParentElement(current)
+            if not current:
+                return 0
+        return 0
 
     @_translate
     def reread(self, handle: Any) -> RawElement | None:
@@ -788,18 +885,14 @@ class _ComBackend:
 
     # -- pointing
 
-    def _top(self, hwnd: int | None) -> int:
-        return int(self._user32.GetAncestor(hwnd, 2) or 0) if hwnd else 0  # GA_ROOT
-
     @_translate
     def at_point(self, x: int, y: int) -> tuple[RawElement, int] | None:
-        point = self._ui.tagPOINT(x, y)
         try:
+            point = self._ui.tagPOINT(x, y)
             el = self._auto.ElementFromPoint(point).BuildUpdatedCache(self._cache_one)
         except self._comtypes.COMError:
             return None
-        packed = (y & 0xFFFFFFFF) << 32 | (x & 0xFFFFFFFF)  # POINT by value
-        return self._raw(el, -1), self._top(self._user32.WindowFromPoint(packed))
+        return self._raw(el, -1), self.root_of(el)
 
     @_translate
     def focus_owner(self) -> tuple[RawElement, int] | None:
@@ -807,7 +900,7 @@ class _ComBackend:
             el = self._auto.GetFocusedElement().BuildUpdatedCache(self._cache_one)
         except self._comtypes.COMError:
             return None
-        return self._raw(el, -1), self._top(self._user32.GetForegroundWindow())
+        return self._raw(el, -1), self.root_of(el)
 
 
 # -- mock -------------------------------------------------------------------------------
@@ -841,6 +934,7 @@ class MockUia:
     def __init__(self, windows: MockWindowSource | None = None) -> None:
         self._windows = windows
         self._elements: dict[int, list[UiElement]] = {}
+        self._wins: dict[int, AppWindow] = {}
         self._seen: dict[str, tuple[str, str]] = {}  # key -> (role, name) when last snapshotted
         self._effects: dict[tuple[str, str], list[Callable[[], None]]] = {}
         self._counter = itertools.count(1)
@@ -878,6 +972,7 @@ class MockUia:
             **fields,
         )
         self._elements.setdefault(win.hwnd, []).append(element)
+        self._wins.setdefault(win.hwnd, win)
         self._seen[key] = (role, name)
         return element
 
@@ -903,13 +998,31 @@ class MockUia:
         if (error := self.fail_next.pop(method, None)) is not None:
             raise error
 
-    def _window_ok(self, win: AppWindow) -> None:
-        if win.elevated:
-            raise DesktopError("permission", "the program runs with higher privileges")
+    def _current(self, hwnd: int) -> AppWindow | None:
         if self._windows is not None:
-            now = self._windows.window(win.hwnd)
-            if now is None or not now.same_window(win):
-                raise DesktopError("not_found", "the window changed or was closed")
+            return self._windows.window(hwnd)
+        return self._wins.get(hwnd)
+
+    def _window_ok(self, win: AppWindow) -> None:
+        now = self._current(win.hwnd)
+        if now is None or not now.same_window(win):
+            raise DesktopError("not_found", "the window changed or was closed")
+        if now.own:
+            raise DesktopError("permission", "DeskPilot's own windows are never controlled")
+        if now.elevated:
+            raise DesktopError("permission", "the program runs with higher privileges")
+
+    def _visible_window(self, hwnd: int) -> bool:
+        """Elements of own, elevated or unknown windows are never shown."""
+        now = self._current(hwnd)
+        return now is not None and not now.own and not now.elevated
+
+    def window_of(self, key: str) -> AppWindow | None:
+        """The window that holds an element (as `ComtypesUia.window_of`)."""
+        for hwnd, items in self._elements.items():
+            if any(e.key == key for e in items):
+                return self._current(hwnd)
+        return None
 
     def _find(self, win: AppWindow, key: str) -> tuple[int, int, UiElement]:
         for i, el in enumerate(self._elements.get(win.hwnd, [])):
@@ -981,6 +1094,8 @@ class MockUia:
         self._fail("element_at")
         order = [w.hwnd for w in self._windows.windows()] if self._windows else list(self._elements)
         for hwnd in order:
+            if not self._visible_window(hwnd):
+                continue
             for el in reversed(self._elements.get(hwnd, [])):
                 if el.rect.contains(x, y):
                     self._seen[el.key] = (el.role, el.name)
@@ -993,6 +1108,8 @@ class MockUia:
         front = self._windows.foreground() if self._windows else None
         hwnds = [front.hwnd] if front else list(self._elements)
         for hwnd in hwnds:
+            if not self._visible_window(hwnd):
+                continue
             for el in self._elements.get(hwnd, []):
                 if el.focused:
                     self._seen[el.key] = (el.role, el.name)
