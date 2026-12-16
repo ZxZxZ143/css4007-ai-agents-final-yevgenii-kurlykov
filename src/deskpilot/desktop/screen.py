@@ -26,7 +26,6 @@ import contextlib
 import ctypes
 import io
 import math
-import re
 import secrets
 import sys
 import threading
@@ -37,6 +36,7 @@ from typing import Final, Protocol
 
 from PIL import Image, ImageDraw, ImageFont
 
+from deskpilot.desktop.secret_fields import is_secret
 from deskpilot.desktop.types import (
     SHOT_MAX_H,
     SHOT_MAX_W,
@@ -136,29 +136,6 @@ def _picture_box(rect: Rect, area: Rect, image: Image.Image) -> tuple[int, int, 
         round((rect.right - area.left) * sx) - 1,
         round((rect.bottom - area.top) * sy) - 1,
     )
-
-
-_SECRET_WORDS: Final = frozenset({"pin", "cvv", "cvc", "passcode", "код", "кода", "коде"})
-_WORD_SPLIT: Final = re.compile(r"(?<=[a-zа-я0-9])(?=[A-ZА-Я])|[^\w]+|_+")
-
-
-def is_secret(element: UiElement) -> bool:
-    """A password field, or an edit field named like one (name or automation id)."""
-    if element.password:
-        return True
-    if element.role != "edit":
-        return False
-    for text in (element.name, element.automation_id):
-        for word in _WORD_SPLIT.split(text):
-            low = word.casefold()
-            if (
-                low in _SECRET_WORDS
-                or low.startswith("парол")
-                or "password" in low
-                or "passwd" in low
-            ):
-                return True
-    return False
 
 
 def _fits(rect: Rect, area: Rect) -> bool:
@@ -262,6 +239,10 @@ class ImageStore:
     def get(self, shot_id: str) -> Shot | None:
         with self._lock:
             return self._shots.get(shot_id)
+
+    def discard(self, shot_id: str) -> None:
+        with self._lock:
+            self._shots.pop(shot_id, None)
 
     def clear(self) -> None:
         with self._lock:

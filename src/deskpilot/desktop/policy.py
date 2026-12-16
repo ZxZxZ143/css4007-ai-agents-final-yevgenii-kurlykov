@@ -56,6 +56,7 @@ from typing import Final
 from deskpilot.adapters.base import Lang, tr
 from deskpilot.adapters.browser_policy import label_matcher
 from deskpilot.adapters.texts import one_line, quote
+from deskpilot.desktop.secret_fields import is_secret, policy_label
 from deskpilot.desktop.types import AppWindow, ClickKind, ElementAction, UiElement
 from deskpilot.policy.types import RiskClass
 
@@ -427,11 +428,6 @@ _CONFIRM_WORDS = label_matcher(
     ),
     with_browser_words=False,
 )  # fmt: skip
-_SECRET_WORDS = label_matcher(
-    exact=("pin", "otp", "totp", "mfa", "cvv", "cvc", "пин"),
-    prefixes=("passw", "passc", "парол", "secret", "секрет", "token", "токен", "apikey"),
-    with_browser_words=False,
-)
 _TERMINAL_WORDS = label_matcher(
     prefixes=("terminal", "console", "command", "shell", "cmd", "powershell", "bash")
     + ("терминал", "консол", "команд", "оболочк"),
@@ -514,12 +510,7 @@ def _short_word(text: str, matcher: Callable[[str], bool], drop: tuple[str, ...]
 
 
 def _is_secret(el: UiElement) -> bool:
-    return (
-        el.password
-        or "password" in el.role.lower()
-        or _SECRET_WORDS(el.name)
-        or _SECRET_WORDS(el.automation_id)
-    )
+    return is_secret(el) or policy_label(el)  # a button called "Password" is risky, not a field
 
 
 def _is_edit(el: UiElement) -> bool:
@@ -819,22 +810,34 @@ def control_permission_text(win: AppWindow, language: Lang) -> str:
     who = _who(win)
     return tr(
         language,
-        f"Allow DeskPilot to control the window {who.title} ({who.program}) until the task"
-        " ends? Sending, deleting, paying and installing will be asked separately.",
-        f"Разрешить управлять окном {who.title} ({who.program}) до конца задачи?"
+        f"Allow DeskPilot to control the program {who.program} (window {who.title}) until the"
+        " task ends? The permission covers all windows of this program. Sending, deleting,"
+        " paying and installing will be asked separately.",
+        f"Разрешить управлять программой {who.program} (окно {who.title}) до конца задачи?"
+        " Разрешение действует для всех окон этой программы."
         " Отправку, удаление, оплату и установку DeskPilot спросит отдельно.",
     )
 
 
-def capture_permission_text(win: AppWindow, language: Lang) -> str:
+def capture_permission_text(win: AppWindow, language: Lang, *, few_elements: bool = False) -> str:
+    """`few_elements`: the window exposes (almost) no UI elements, so secrets cannot be hidden."""
     who = _who(win)
-    return tr(
+    text = tr(
         language,
         f"Allow DeskPilot to send pictures of the window {who.title} ({who.program}) to OpenAI"
         " until the task ends? The pictures are not saved. Text in them is never a permission.",
         f"Разрешить отправлять в OpenAI картинки окна {who.title} ({who.program}) до конца"
         " задачи? Картинки не сохраняются. Текст на них никогда не считается разрешением.",
     )
+    if few_elements:
+        text += tr(
+            language,
+            " Warning: this window shows few or no UI elements, so passwords shown in it"
+            " cannot be detected or hidden.",
+            " Внимание: окно почти не показывает элементов интерфейса, поэтому пароли в нём"
+            " нельзя обнаружить и скрыть.",
+        )
+    return text
 
 
 def dangerous_action_text(what: str, label: str, win: AppWindow, language: Lang) -> str:
@@ -851,11 +854,31 @@ def dangerous_action_text(what: str, label: str, win: AppWindow, language: Lang)
     )
 
 
+CLICK_PHRASES: Final = {
+    "left": ("click", "нажать"),
+    "double": ("double-click", "дважды нажать"),
+    "right": ("right-click", "нажать правой кнопкой"),
+    "hover": ("move the pointer to", "навести указатель на"),
+}
+
+
+def click_phrase(kind: str, language: Lang, *, bare: bool = False) -> str:
+    """What a pointer action really does, in words (never just "click").
+
+    `bare` drops the trailing preposition of the hover phrase ("move the pointer").
+    """
+    text = tr(language, *CLICK_PHRASES.get(kind, CLICK_PHRASES["left"]))
+    if bare and kind == "hover":
+        return text.rsplit(" ", 1)[0]
+    return text
+
+
 def unclear_click_text(
     win: AppWindow,
     language: Lang,
     point: tuple[int, int] | None = None,
     purpose: str | None = None,
+    kind: str = "left",
 ) -> str:
     """The click target is unknown. `purpose` is model-written and shown as such, never trusted."""
     who = _who(win)
@@ -863,9 +886,9 @@ def unclear_click_text(
     text = tr(
         language,
         f"DeskPilot cannot tell what is under the point{where} in the window {who.title}"
-        f" ({who.program}). Click there anyway?",
+        f" ({who.program}). {click_phrase(kind, language, bare=True).capitalize()} there anyway?",
         f"DeskPilot не может определить, что находится под точкой{where} в окне {who.title}"
-        f" ({who.program}). Всё равно нажать?",
+        f" ({who.program}). Всё равно {click_phrase(kind, language, bare=True)}?",
     )
     if purpose:
         shown = quote(purpose, _PURPOSE_CHARS)

@@ -144,7 +144,6 @@ _NO_CHANGE_TEXT: Final = (
     "Stopped: three desktop actions in a row changed nothing visible. The effect of the "
     "last actions could not be confirmed."
 )
-_STALE_VIEW_KEYS: Final = frozenset({"ref", "index", "id", "key"})
 _NAVIGATIONS: Final = frozenset(
     {
         "browser.navigate",
@@ -181,8 +180,9 @@ class _Scratch:
     question_call_id: str = ""
     question_back: str = "act"  # the node that continues after the answer
     pictures_off: bool = False  # the model refused a picture: none for the rest of the run
-    view_digest: str | None = None  # what the last desktop look/listing showed
-    acted: bool = False  # a desktop action ran since that view
+    views: dict[str, tuple[str, bool]] = field(
+        default_factory=dict
+    )  # view -> (digest, acted since)
     still: int = 0  # views in a row that showed no change after actions
     desktop_keys: set[str] = field(default_factory=set)
 
@@ -212,12 +212,15 @@ def _supersedes(outcome: ToolOutcome) -> frozenset[str]:
         return frozenset()
     if outcome.tool in _LISTINGS:
         return frozenset({outcome.tool})
-    if outcome.tool in _DESKTOP_ACTIONS:
-        return frozenset({"desktop.elements"})
     data = outcome.data if isinstance(outcome.data, dict) else {}
     if outcome.tool in _NAVIGATIONS or data.get("navigated") or data.get("new_tab"):
         return _LISTINGS
     return frozenset()
+
+
+def _same_window(text: str, window: str) -> bool:
+    """An older desktop listing is of this window (its first line starts with the window id)."""
+    return re.search(rf"(?<![\w]){re.escape(window)} \u00ab", text) is not None
 
 
 def _picture_stale_reason(outcome: ToolOutcome) -> str | None:
@@ -237,6 +240,8 @@ def supersede_listings(messages: list[BaseMessage], outcome: ToolOutcome) -> lis
     """
     stale = _supersedes(outcome)
     why = _picture_stale_reason(outcome)
+    data = outcome.data if isinstance(outcome.data, dict) else {}
+    window = str(data.get("window", "")) if outcome.tool == "desktop.elements" else ""
     if not stale and why is None:
         return messages
     result: list[BaseMessage] = []
@@ -248,7 +253,11 @@ def supersede_listings(messages: list[BaseMessage], outcome: ToolOutcome) -> lis
         found = None
         if isinstance(message, ToolMessage) and isinstance(message.content, str):
             found = _LISTING_HEAD.match(message.content)
-        if found is not None and found[2] in stale:
+        if (
+            found is not None
+            and found[2] in stale
+            and (not window or _same_window(message.content, window))  # type: ignore[arg-type]
+        ):
             stub = f"[observation_id={found[1]} tool={found[2]}] OK\n{SUPERSEDED}"
             message = ToolMessage(content=stub, tool_call_id=message.tool_call_id)
         result.append(message)
@@ -265,25 +274,21 @@ def _answer_text(answer: UserAnswer, text: str) -> str:
     )
 
 
-def _view_digest(outcome: ToolOutcome, images: Any) -> str:
-    """A fingerprint of what a desktop look or listing shows (refs and indexes left out)."""
+def _view_digest(outcome: ToolOutcome, images: Any) -> tuple[str, str]:
+    """(view, fingerprint) of what a desktop look or listing shows: no refs, keys or picture ids.
+
+    The runtime sends a content digest and the view it belongs to (window, query, offset); a
+    picture also counts its pixels, so a canvas that changed shows as changed.
+    """
     data = outcome.data if isinstance(outcome.data, dict) else {}
+    view = str(data.get("view", outcome.tool))
+    raw = str(data.get("digest", ""))
     if outcome.tool == TOOL_LOOK:
         shot = images.get(str(data.get("shot_id", ""))) if images is not None else None
-        raw: bytes = shot.png if shot is not None else repr(sorted(data.items())).encode()
-    else:
-        rows = data.get("elements")
-        if isinstance(rows, list):
-            data = {
-                "elements": [
-                    {k: v for k, v in r.items() if k not in _STALE_VIEW_KEYS}
-                    if isinstance(r, dict)
-                    else r
-                    for r in rows
-                ]
-            }
-        raw = json.dumps(data, sort_keys=True, default=str).encode()
-    return hashlib.sha256(raw).hexdigest()
+        raw += hashlib.sha256(shot.png).hexdigest() if shot is not None else ""
+    if not raw:
+        raw = json.dumps(data, sort_keys=True, default=str)
+    return view, hashlib.sha256(raw.encode()).hexdigest()
 
 
 def _stopped_by_user(outcome: ToolOutcome) -> bool:
@@ -1057,18 +1062,19 @@ class AgentNodes:
         """Track what the window shows. A changed view gives desktop actions a fresh start."""
         s = self.s
         if tool in _DESKTOP_ACTIONS:
-            s.acted = True
             s.desktop_keys.add(key)
+            s.views = {v: (d, True) for v, (d, _) in s.views.items()}
         if not (outcome.ok and tool in _DESKTOP_VIEWS):
             return ledger
-        digest = _view_digest(outcome, self.d.images)
-        if digest == s.view_digest:
-            s.still = s.still + 1 if s.acted else s.still
-        else:
+        view, digest = _view_digest(outcome, self.d.images)
+        previous = s.views.get(view)
+        if previous is not None and previous[0] == digest:
+            s.still += 1 if previous[1] else 0
+        elif previous is not None:  # the same view shows something else now: real progress
             s.still = 0
             ledger = {k: v for k, v in ledger.items() if k not in s.desktop_keys}
             s.desktop_keys.clear()
-        s.view_digest, s.acted = digest, False
+        s.views[view] = (digest, False)
         return ledger
 
     def _picture_message(self, outcome: ToolOutcome) -> HumanMessage | None:

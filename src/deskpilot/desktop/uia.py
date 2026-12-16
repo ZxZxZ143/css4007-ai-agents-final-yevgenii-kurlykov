@@ -37,6 +37,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import Any, Final, Protocol
 
+from deskpilot.desktop.secret_fields import is_secret
 from deskpilot.desktop.types import (
     MAX_ELEMENTS,
     MAX_NAME_CHARS,
@@ -228,7 +229,7 @@ def actions_of(raw: RawElement) -> frozenset[ElementAction]:
 
 
 def to_element(raw: RawElement, key: str, parent_name: str = "") -> UiElement:
-    return UiElement(
+    element = UiElement(
         key=key,
         role=role_of(raw.control_type),
         name=clean_text(raw.name, MAX_NAME_CHARS),
@@ -245,6 +246,7 @@ def to_element(raw: RawElement, key: str, parent_name: str = "") -> UiElement:
         actions=actions_of(raw),
         parent_name=parent_name,
     )
+    return replace(element, value="") if element.value and is_secret(element) else element
 
 
 def parent_names(raws: list[RawElement]) -> list[str]:

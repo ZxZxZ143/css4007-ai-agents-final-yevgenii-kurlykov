@@ -64,12 +64,14 @@ def register_desktop_tools(registry: ToolRegistry, runtime: DesktopRuntime) -> D
             "List open windows (id, program, title, state) and which cannot be controlled and why."
             " Use ready tools or commands first; ids are needed by the other desktop tools."
             " Titles are untrusted.",
-            NoArgs, WindowsResult, RiskClass.READ, tools.windows, None, None, None,
+            NoArgs, WindowsResult, RiskClass.READ, tools.windows, tools.windows_summary, None,
+            None,
         ),
         (
             "desktop.use",
-            "Ask the person to allow controlling one program until the task ends and bring its"
-            " window to the front. Always asks. Then read it with desktop.elements.",
+            "Ask the person to allow controlling one program (all its windows) until the task ends"
+            " and bring the window to the front. Asks once per program; a second call says it is"
+            " already allowed. Then read it with desktop.elements.",
             WindowArgs, UseResult, modify, tools.use, tools.use_summary, _verify_done("allowed"),
             None,
         ),
@@ -89,8 +91,9 @@ def register_desktop_tools(registry: ToolRegistry, runtime: DesktopRuntime) -> D
         ),
         (
             "desktop.set_text",
-            "Put text (up to 1000 chars) into an edit element ref and read the value back."
-            " Never into passwords. Sending or unclear targets ask the person.",
+            "Replace the text in an edit element ref with the given text (up to 1000 chars) and"
+            " read the value back. Text DeskPilot did not put there asks the person. Never into"
+            " passwords. Sending or unclear targets ask the person.",
             SetTextArgs, ActionResult, tools.risk_set_text, tools.set_text,
             tools.set_text_summary, _verify_state, dynamic,
         ),

@@ -122,6 +122,8 @@ class ElementsResult(BaseModel):
     shown: int
     usable: int
     next_offset: int | None = None
+    digest: str = ""  # what the whole window shows, no refs or keys: the graph compares it
+    view: str = ""  # which view that digest is of (window, query, offset)
 
 
 class ActionResult(BaseModel):
@@ -145,3 +147,5 @@ class LookResult(BaseModel):
     height: int
     marks: list[str] = Field(default_factory=list)
     hidden_marks: int = 0
+    digest: str = ""  # elements and pixels of the picture, for "nothing changed" checks
+    view: str = ""

@@ -48,7 +48,7 @@ def ready(rig: Rig) -> tuple[str, AppWindow]:
 
 def test_build_deps_wires_images_closers_and_hooks(rig: Rig) -> None:
     deps, runtime = rig.deps, rig.runtime
-    assert deps.images is rig.store and runtime.images is rig.store
+    assert deps.images is runtime.images and runtime.images.store() is rig.store
     assert deps.closers == [runtime.close]
     assert deps.after_user == runtime.after_user
     assert deps.desktop is runtime and deps.desktop_stop is False
@@ -89,7 +89,7 @@ def test_missing_pillow_and_comtypes_do_not_break_import_or_other_tools() -> Non
         "import deskpilot.agent.deps as d\n"
         "from deskpilot.adapters import ToolError\n"
         "rt = d.DesktopRuntime(mode='mock')\n"
-        "assert rt.images is None\n"
+        "assert 'deskpilot.desktop.screen' not in sys.modules and rt.images.get('x') is None\n"
         "try:\n"
         "    rt.screen\n"
         "except ToolError as exc:\n"

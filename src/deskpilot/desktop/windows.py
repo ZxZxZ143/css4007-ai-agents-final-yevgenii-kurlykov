@@ -42,6 +42,43 @@ _PROCESS_QUERY_LIMITED_INFORMATION: Final = 0x1000
 _TOKEN_QUERY: Final = 0x0008
 _TOKEN_INTEGRITY_LEVEL: Final = 25
 _MEDIUM_RID: Final = 0x2000
+_SWP_NOSIZE: Final = 0x0001
+_SWP_NOZORDER: Final = 0x0004
+_SWP_NOACTIVATE: Final = 0x0010
+_MONITOR_NEAREST: Final = 2
+_GAP: Final = 8  # pixels kept between a moved own window and the rectangle it makes room for
+
+
+def _overlap(a: Rect, b: Rect) -> bool:
+    return a.left < b.right and b.left < a.right and a.top < b.bottom and b.top < a.bottom
+
+
+def plan_move(own: Rect, avoid: Rect, work: Rect) -> tuple[int, int] | None:
+    """Top-left corner for a window of `own`'s size inside `work` that keeps clear of `avoid`.
+
+    The nearest free spot wins: above, below, left or right of `avoid`, then the corners. None
+    when the window is larger than the work area or no spot is free.
+    """
+    w, h = own.width, own.height
+    if w > work.width or h > work.height:
+        return None
+    wanted = [
+        (own.left, avoid.top - _GAP - h),
+        (own.left, avoid.bottom + _GAP),
+        (avoid.left - _GAP - w, own.top),
+        (avoid.right + _GAP, own.top),
+        (work.left, work.top),
+        (work.right - w, work.top),
+        (work.left, work.bottom - h),
+        (work.right - w, work.bottom - h),
+    ]
+    spots = [
+        (min(max(x, work.left), work.right - w), min(max(y, work.top), work.bottom - h))
+        for x, y in wanted
+    ]
+    free = [(x, y) for x, y in spots if not _overlap(Rect(x, y, x + w, y + h), avoid)]
+    free.sort(key=lambda spot: abs(spot[0] - own.left) + abs(spot[1] - own.top))
+    return free[0] if free else None
 
 
 def clean_text(text: str, limit: int, *, collapse: bool = True) -> str:
@@ -189,6 +226,50 @@ class _Layer(Win32WindowLayer):
             self._user32.GetWindowRect(hwnd, ctypes.byref(box))
         return Rect(box.left, box.top, box.right, box.bottom)
 
+    def work_area(self, near: Rect) -> Rect:
+        """The work area (no taskbar) of the monitor nearest to `near`."""
+        wt, u = self._wt, self._user32
+
+        class _MonitorInfo(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wt.DWORD),
+                ("rcMonitor", wt.RECT),
+                ("rcWork", wt.RECT),
+                ("dwFlags", wt.DWORD),
+            ]
+
+        u.MonitorFromRect.argtypes = [ctypes.POINTER(wt.RECT), wt.DWORD]
+        u.MonitorFromRect.restype = wt.HMONITOR
+        u.GetMonitorInfoW.argtypes = [wt.HMONITOR, ctypes.POINTER(_MonitorInfo)]
+        box = wt.RECT(near.left, near.top, near.right, near.bottom)
+        info = _MonitorInfo()
+        info.cbSize = ctypes.sizeof(info)
+        monitor = u.MonitorFromRect(ctypes.byref(box), _MONITOR_NEAREST)
+        if not monitor or not u.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            raise DesktopError("unsupported", "the work area of the monitor is unknown")
+        work = info.rcWork
+        return Rect(work.left, work.top, work.right, work.bottom)
+
+    def shift(self, hwnd: int, dx: int, dy: int) -> None:
+        """Move a window by (dx, dy): no size change, no z-order change, no activation."""
+        u = self._user32
+        box = self._wt.RECT()
+        u.GetWindowRect.argtypes = [self._wt.HWND, ctypes.POINTER(self._wt.RECT)]
+        u.SetWindowPos.argtypes = [
+            self._wt.HWND,
+            self._wt.HWND,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_uint,
+        ]
+        if not u.GetWindowRect(hwnd, ctypes.byref(box)):
+            raise DesktopError("not_found", "the window is gone")
+        flags = _SWP_NOSIZE | _SWP_NOZORDER | _SWP_NOACTIVATE
+        if not u.SetWindowPos(hwnd, None, box.left + dx, box.top + dy, 0, 0, flags):
+            raise DesktopError("permission", "the window could not be moved")
+
     def force_front(self, hwnd: int) -> None:
         """SetForegroundWindow through a briefly attached input queue (foreground lock)."""
         u = self._user32
@@ -218,6 +299,7 @@ class Win32WindowSource:
             raise DesktopError("unsupported", "window control needs Windows")
         self._layer = layer or _Layer()
         self._sleep, self._clock = sleep, clock
+        self._moved: dict[int, tuple[Rect, Rect]] = {}  # own window -> (before, after)
 
     def _build(self, win: Window, front: int = 0) -> AppWindow | None:
         layer = self._layer
@@ -289,6 +371,38 @@ class Win32WindowSource:
                     self._layer.force_front(win.hwnd)
                 self._sleep(_ACTIVATE_STEP_S)
 
+    def move_own_away(self, avoid: Rect) -> bool:
+        """Move DeskPilot's OWN windows (this process, by pid) off `avoid`; never anyone else's.
+
+        Each moved window is remembered so `restore_own` can put it back. True when no window of
+        this process overlaps `avoid` afterwards.
+        """
+        clear = True
+        for win in self.windows():
+            if not win.own or win.pid != os.getpid() or not _overlap(win.rect, avoid):
+                continue
+            with physical_pixels():
+                spot = plan_move(win.rect, avoid, self._layer.work_area(avoid))
+                if spot is None:
+                    clear = False
+                    continue
+                self._layer.shift(win.hwnd, spot[0] - win.rect.left, spot[1] - win.rect.top)
+                now = self._layer.frame(win.hwnd)
+            first = self._moved.get(win.hwnd, (win.rect, now))[0]
+            self._moved[win.hwnd] = (first, now)
+        return clear
+
+    def restore_own(self) -> None:
+        """Put moved own windows back, but only those nobody has moved since."""
+        moved, self._moved = self._moved, {}
+        with physical_pixels():
+            for hwnd, (before, after) in moved.items():
+                if not self._layer.exists(hwnd):
+                    continue
+                here = self._layer.frame(hwnd)
+                if (here.left, here.top) == (after.left, after.top):
+                    self._layer.shift(hwnd, before.left - here.left, before.top - here.top)
+
 
 class MockWindowSource:
     """In-memory windows for tests of anything that uses a `WindowSource`.
@@ -313,6 +427,32 @@ class MockWindowSource:
         self._next_pid = 5000
         self.calls: list[tuple[str, int]] = []
         self.refuse_activation: set[int] = set()
+        self.work_area = Rect(0, 0, 1920, 1080)
+        self.moved: dict[int, tuple[Rect, Rect]] = {}  # own windows moved: (before, after)
+
+    def move_own_away(self, avoid: Rect) -> bool:
+        """Like the real source: only own windows move; they can be put back by `restore_own`."""
+        clear = True
+        for win in list(self._order):
+            if not win.own or not _overlap(win.rect, avoid):
+                continue
+            spot = plan_move(win.rect, avoid, self.work_area)
+            self.calls.append(("move_own", win.hwnd))
+            if spot is None:
+                clear = False
+                continue
+            now = Rect(spot[0], spot[1], spot[0] + win.rect.width, spot[1] + win.rect.height)
+            first = self.moved.get(win.hwnd, (win.rect, now))[0]
+            self.moved[win.hwnd] = (first, now)
+            self.update(win.hwnd, rect=now)
+        return clear
+
+    def restore_own(self) -> None:
+        moved, self.moved = self.moved, {}
+        for hwnd, (before, after) in moved.items():
+            here = self.window(hwnd)
+            if here is not None and here.rect == after:
+                self.update(hwnd, rect=before)
 
     def add(
         self,

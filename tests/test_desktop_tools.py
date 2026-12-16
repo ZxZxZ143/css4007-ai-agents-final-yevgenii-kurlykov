@@ -79,10 +79,11 @@ class Rig:
         user: ScriptedUser | None = None,
         input_layer: MockInput | None = None,
         screen: MockScreen | None = None,
+        source: MockWindowSource | None = None,
     ) -> None:
         root = tmp_path / "sandbox"
         root.mkdir()
-        self.src = MockWindowSource()
+        self.src = source or MockWindowSource()
         self.uia = MockUia(self.src)
         self.input = input_layer or MockInput()
         self.store = ImageStore()
@@ -215,7 +216,6 @@ def test_conformance_kit(tmp_path: Path) -> None:
 
     samples = {
         "desktop.windows": [{}],
-        "desktop.use": [{"window": wid}],
         "desktop.elements": [{"window": wid}],
     }
     report = check_adapter(register, samples=samples, ctx=rig.deps.ctx)
@@ -285,8 +285,9 @@ def test_use_asks_every_time_and_grants_control_only_after_the_permit(rig: Rig) 
     done = rig.call("desktop.use", window=wid)
     assert done.asked and done.outcome is not None and done.outcome.ok
     assert rig.runtime.session.controls(win)
-    again = rig.call("desktop.use", window=wid)
-    assert again.asked  # use always asks
+    with pytest.raises(ToolError, match="already allowed"):  # once per program: no second card
+        rig.call("desktop.use", window=wid)
+    assert not rig.user.questions[2:] if rig.user else True
     assert el.key
 
 
@@ -333,7 +334,9 @@ def test_use_text_is_in_the_users_language(tmp_path: Path) -> None:
     ru = Rig(tmp_path, language="ru")
     wid, _ = ru.open_app("Настройки")
     out = ru.call("desktop.use", window=wid, approve=False)
-    assert "Разрешить управлять окном" in out.action.summary and "Настройки" in out.action.summary
+    assert (
+        "Разрешить управлять программой" in out.action.summary and "Настройки" in out.action.summary
+    )
     assert "myapp.exe" in out.action.summary
 
 
@@ -606,7 +609,9 @@ def test_look_asks_consent_once_then_is_covered_and_has_no_bytes(rig: Rig) -> No
     again = rig.call("desktop.look", window=wid)
     assert not again.asked  # covered by the capture permission
     data = again.data
-    assert set(data) == {"shot_id", "window", "width", "height", "marks", "hidden_marks"}
+    assert set(data) == {
+        "shot_id", "window", "width", "height", "marks", "hidden_marks", "digest", "view",
+    }  # fmt: skip
     blob = str(data)
     assert "base64" not in blob and "PNG" not in blob and "\\x89" not in blob
     assert rig.store.get(data["shot_id"]) is not None and data["marks"][0].startswith("1 button")
@@ -984,10 +989,12 @@ def test_any_other_answer_halts_input(tmp_path: Path, answer: UserAnswer | str) 
     out = rig.call("desktop.type", text="hello")
     assert out.outcome is not None and not out.outcome.ok and "finish" in out.error.lower()
     rig.input.mark_idle()
-    later = rig.call("desktop.type", text="hello")  # halted for the rest of the run
-    assert later.outcome is not None and not later.outcome.ok and not rig.input.events
-    key = rig.call("desktop.key", chord="tab")
-    assert key.outcome is not None and not key.outcome.ok
+    asked = len(rig.user.questions) if rig.user else 0
+    with pytest.raises(ToolError, match="took over"):  # halted for the rest of the run: no card
+        rig.call("desktop.type", text="hello")
+    with pytest.raises(ToolError, match="took over"):
+        rig.call("desktop.key", chord="tab")
+    assert not rig.input.events and (len(rig.user.questions) if rig.user else 0) == asked
 
 
 def test_stopped_or_closed_reason_marks_the_run_as_stopped_by_the_user(tmp_path: Path) -> None:
@@ -1186,7 +1193,9 @@ def test_capture_gets_every_element_and_a_fresh_snapshot(tmp_path: Path) -> None
     rig.refs(wid)
     before = len([c for c in rig.uia.calls if c[0] == "snapshot"])
     rig.call("desktop.look", window=wid)
-    assert len([c for c in rig.uia.calls if c[0] == "snapshot"]) == before + 1
+    assert (
+        len([c for c in rig.uia.calls if c[0] == "snapshot"]) == before + 2
+    )  # one before the capture, one after
     assert order == ["capture"]
     assert {e.name for e in seen[0]} == {"Zoom in", "Pin", "Caption"}
     assert any(e.password for e in seen[0])  # the layer paints it over

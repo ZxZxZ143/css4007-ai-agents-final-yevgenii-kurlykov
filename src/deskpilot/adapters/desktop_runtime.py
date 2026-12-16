@@ -19,16 +19,21 @@ when the person stopped the run).
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import threading
 import time
-from collections.abc import Callable
+from collections import OrderedDict
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from itertools import count
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import Any, Final, Literal
 
 from deskpilot.adapters.base import Lang, ToolError
 from deskpilot.adapters.texts import one_line, quote
 from deskpilot.desktop.policy import DesktopSession, window_problem
+from deskpilot.desktop.secret_fields import is_secret
 from deskpilot.desktop.types import (
     AppWindow,
     DesktopError,
@@ -52,9 +57,6 @@ from deskpilot.limits import (
 )
 from deskpilot.policy.types import ActionRequest
 
-if TYPE_CHECKING:
-    from deskpilot.desktop.screen import ImageStore
-
 Sig = tuple[str, str, str, str]
 Counter = Literal["actions", "pictures", "listings"]
 _CAPS: Final[dict[str, int]] = {
@@ -64,7 +66,14 @@ _CAPS: Final[dict[str, int]] = {
 }
 _POLL_S: Final = 0.1
 _MAX_CHANGES: Final = 8
+_MAX_AUTH: Final = 64
+_CLEAR_PX: Final = 48
+_MAX_FIELDS: Final = 2
 LIST_AGAIN: Final = "call desktop.windows (and desktop.elements) again"
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.split())
 
 
 def sig_of(el: UiElement) -> Sig:
@@ -72,13 +81,22 @@ def sig_of(el: UiElement) -> Sig:
     return el.role, el.name, el.automation_id, el.parent_name
 
 
-def digest_of(elements: tuple[UiElement, ...]) -> int:
-    return hash(
-        tuple(
-            (e.role, e.name, e.value, e.checked, e.expanded, e.selected, e.enabled, e.offscreen)
-            for e in elements
+def digest_of(elements: tuple[UiElement, ...]) -> str:
+    """What a window shows, without refs or keys. Secret values never enter it."""
+    rows = (
+        (
+            e.role,
+            e.name,
+            "" if is_secret(e) else e.value,
+            e.checked,
+            e.expanded,
+            e.selected,
+            e.enabled,
+            e.offscreen,
         )
+        for e in elements
     )
+    return hashlib.sha256(repr(tuple(rows)).encode("utf-8")).hexdigest()[:16]
 
 
 def interactive(el: UiElement) -> bool:
@@ -107,6 +125,35 @@ class UserStop:
         return self._event.is_set()
 
 
+class LazyImages:
+    """The run's pictures. Pillow and the real `ImageStore` are loaded by the first desktop.look.
+
+    `get` and `clear` are safe before that (nothing is stored); `deps.images` is this object, so
+    the graph and the runner never need Pillow just to ask for a picture.
+    """
+
+    def __init__(self, store: Any = None) -> None:
+        self._store = store
+        self._lock = threading.Lock()
+
+    def store(self) -> Any:
+        with self._lock:
+            if self._store is None:
+                from deskpilot.desktop.screen import ImageStore
+
+                self._store = ImageStore()
+            return self._store
+
+    def get(self, shot_id: str) -> Shot | None:
+        store = self._store
+        return store.get(shot_id) if store is not None else None  # type: ignore[no-any-return]
+
+    def clear(self) -> None:
+        store = self._store
+        if store is not None:
+            store.clear()
+
+
 @dataclass(frozen=True)
 class DesktopHooks:
     """Per-run replacements for the Windows layers (tests, the evaluation rig, demos)."""
@@ -126,9 +173,11 @@ class _Win:
     usable: int = 0
     failed: bool = False
     why: str = ""
-    digest: int | None = None
+    digest: str | None = None
     last_focus: UiElement | None = None
     shots: set[str] = field(default_factory=set)
+    own: dict[Sig, tuple[str, str]] = field(default_factory=dict)  # field -> (typed, read back)
+    recent: list[Sig] = field(default_factory=list)  # fields DeskPilot wrote, newest last
 
 
 @dataclass(frozen=True)
@@ -153,8 +202,13 @@ class ShotInfo:
     win_id: str
     rect: Rect
     marks: dict[int, MarkInfo]
-    known: tuple[Rect, ...]  # rectangles of the snapshot's elements, for "vanished" checks
+    items: tuple[UiElement, ...]  # the elements read right before the capture
+    secrets: frozenset[tuple[Sig, Rect]] = frozenset()  # secret fields seen at the capture
     live: bool = True
+
+    @property
+    def known(self) -> tuple[Rect, ...]:
+        return tuple(e.rect for e in self.items)
 
 
 @dataclass(frozen=True)
@@ -201,7 +255,8 @@ class DesktopRuntime:
         self._refs: dict[str, Ref] = {}
         self._ref_by_key: dict[tuple[str, str], str] = {}
         self._shots: dict[str, ShotInfo] = {}
-        self._auth: dict[str, tuple[Any, ...]] = {}
+        self._auth: OrderedDict[str, tuple[Any, ...]] = OrderedDict()
+        self._allowed = 0  # input batches that were let through in the current action
         self._used: dict[str, int] = dict.fromkeys(_CAPS, 0)
         self._ids = count(1)
         self._ref_ids = count(1)
@@ -209,20 +264,17 @@ class DesktopRuntime:
         self._closed = False
         self._abort: str | None = None
         self.current: str | None = None
-        self.images: ImageStore | None = self._make_store()
+        self.images = LazyImages(getattr(self._hooks.screen, "store", None))
 
     # -- layers (created on first use) ------------------------------------------
 
-    def _make_store(self) -> ImageStore | None:
-        store = getattr(self._hooks.screen, "store", None)
-        if store is not None:
-            return store  # type: ignore[no-any-return]
+    @contextmanager
+    def guard(self) -> Iterator[None]:
+        """A layer's DesktopError becomes a typed ToolError with its own message."""
         try:
-            from deskpilot.desktop.screen import ImageStore
-
-            return ImageStore()
-        except ImportError:
-            return None  # no Pillow: pictures are "unsupported"
+            yield
+        except DesktopError as exc:
+            raise ToolError(exc.kind, exc.message) from None
 
     def _open(self) -> None:
         if self._closed:
@@ -278,17 +330,21 @@ class DesktopRuntime:
         self._open()
         with self._lock:
             if self._screen is None:
-                if self.images is None:
-                    raise ToolError("unsupported", "pictures need Pillow, which is not installed")
+                try:
+                    store = self.images.store()
+                except ImportError:
+                    raise ToolError(
+                        "unsupported", "pictures need Pillow, which is not installed"
+                    ) from None
                 try:
                     if self.mode == "mock":
                         from deskpilot.desktop.screen import MockScreen
 
-                        self._screen = MockScreen(store=self.images)
+                        self._screen = MockScreen(store=store)
                     else:
                         from deskpilot.desktop.screen import Win32Screen
 
-                        self._screen = Win32Screen(self.windows, store=self.images)
+                        self._screen = Win32Screen(self.windows, store=store)
                 except (ImportError, DesktopError) as exc:
                     raise self._unsupported(exc) from None
             return self._screen
@@ -309,7 +365,8 @@ class DesktopRuntime:
                         self._input = Win32Input()
                 except (ImportError, DesktopError) as exc:
                     raise self._unsupported(exc) from None
-                self._input.mark_idle()  # watching starts now: earlier input is not a takeover
+                with self.guard():
+                    self._input.mark_idle()  # watching starts now: earlier input is no takeover
             return self._input
 
     # -- ids ---------------------------------------------------------------------
@@ -401,7 +458,7 @@ class DesktopRuntime:
 
     def shot(self, shot_id: str) -> tuple[Shot, ShotInfo]:
         info = self._shots.get(shot_id)
-        shot = self.images.get(shot_id) if self.images is not None else None
+        shot = self.images.get(shot_id)
         if info is None or shot is None:
             raise ToolError(
                 "not_found", "Unknown picture id; take a new picture with desktop.look."
@@ -443,13 +500,39 @@ class DesktopRuntime:
             )
 
     def remember(self, key: str, risk: Any, sig: tuple[Any, ...]) -> None:
+        """What was shown for approval. A new proposal replaces it; `recall` uses it once."""
+        self._auth.pop(key, None)
         self._auth[key] = (risk, sig)
+        while len(self._auth) > _MAX_AUTH:
+            self._auth.popitem(last=False)
 
     def recall(self, key: str) -> tuple[Any, tuple[Any, ...]]:
-        found = self._auth.get(key)
+        found = self._auth.pop(key, None)
         if found is None:
             raise ToolError("permission", "The action was not prepared; propose it again.")
         return found  # type: ignore[return-value]
+
+    # -- text DeskPilot wrote in this run ------------------------------------------------------
+
+    def note_entered(self, wid: str, sig: Sig, typed: str, read_back: str) -> None:
+        state = self.state(wid)
+        if not typed.strip():
+            return
+        state.own[sig] = (typed, read_back)
+        state.recent = [*(s for s in state.recent if s != sig), sig][-_MAX_FIELDS:]
+
+    def entered_texts(self, wid: str) -> tuple[str, ...]:
+        """The last texts DeskPilot put into fields of this window (at most two)."""
+        state = self.state(wid)
+        return tuple(state.own[s][0] for s in state.recent if s in state.own)
+
+    def own_text(self, wid: str, el: UiElement) -> bool:
+        """The field is empty or holds what DeskPilot put there (and nobody changed it)."""
+        value = _norm(el.value)
+        if not value:
+            return True
+        known = self.state(wid).own.get(sig_of(el))
+        return known is not None and _norm(known[1]) == value
 
     # -- caps and ladder ---------------------------------------------------------------
 
@@ -465,7 +548,7 @@ class DesktopRuntime:
         self.check_cap(kind)
         self._used[kind] += 1
 
-    def listed(self, wid: str, usable_count: int, digest: int, focus: UiElement | None) -> None:
+    def listed(self, wid: str, usable_count: int, digest: str, focus: UiElement | None) -> None:
         state = self.state(wid)
         state.listed, state.usable, state.digest, state.why = True, usable_count, digest, ""
         state.last_focus = focus
@@ -512,8 +595,7 @@ class DesktopRuntime:
 
     def halt(self) -> None:
         self._halted = True
-        if self.images is not None:
-            self.images.clear()
+        self.images.clear()
 
     def takeover_error(self) -> ToolError:
         """Ask the person (blocking). Continue: read again. Anything else: halt all input."""
@@ -532,21 +614,44 @@ class DesktopRuntime:
         )
 
     def check_takeover(self) -> None:
-        if self.input.user_active():
+        with self.guard():
+            active = self.input.user_active()
+        if active:
             raise self.takeover_error()
 
-    def input_error(self, exc: DesktopError) -> ToolError:
-        """Translate a stopped input action by the reason `still_ok` recorded."""
+    def begin_input(self) -> None:
+        self._allowed, self._abort = 0, None
+
+    def input_error(self, exc: DesktopError, wid: str | None = None) -> ToolError:
+        """Translate a stopped input action by the reason `still_ok` recorded.
+
+        Pictures of the window stop being usable once anything may have been sent.
+        """
         reason, self._abort = self._abort, None
-        if reason == "takeover" or (reason is None and self.input.user_active()):
+        sent = self._allowed > 0
+        if sent and wid is not None:
+            self.drop_shots(wid)
+        try:
+            active = self.input.user_active()
+        except DesktopError:
+            active = False
+        if reason == "takeover" or (reason is None and active):
             return self.takeover_error()  # also when the person acted right after the check
         if reason == "cancel":
-            return ToolError("permission", "The run was cancelled; input stopped.")
+            return ToolError(
+                "permission",
+                "The run was cancelled; input stopped." + (" Part of it was sent." if sent else ""),
+            )
         if reason in ("window", "focus"):
             return ToolError(
                 "not_found",
-                "The window or the focused element changed while input was sent; part of it may"
-                " have been delivered. Read the window again.",
+                "The window or the focused element changed; "
+                + (
+                    "part of the input may already have been delivered."
+                    if sent
+                    else "nothing was sent."
+                )
+                + " Read the window again.",
             )
         return ToolError(exc.kind, exc.message)
 
@@ -560,6 +665,29 @@ class DesktopRuntime:
             raise ToolError(exc.kind, exc.message) from None
         return self.window_of(wid)
 
+    def own_covers(self, point: tuple[int, int]) -> bool:
+        """DeskPilot's own (always-on-top) window is the top window at this screen point."""
+        with self.guard():
+            top = next(
+                (w for w in self.windows.windows() if not w.minimized and w.rect.contains(*point)),
+                None,
+            )
+        return top is not None and top.own
+
+    def clear_own(self, point: tuple[int, int]) -> bool:
+        """Move DeskPilot's own windows off the point (never another program's). True if clear."""
+        mover = getattr(self.windows, "move_own_away", None)
+        if mover is None:
+            return False
+        box = Rect(
+            point[0] - _CLEAR_PX, point[1] - _CLEAR_PX, point[0] + _CLEAR_PX, point[1] + _CLEAR_PX
+        )
+        try:
+            mover(box)
+        except DesktopError:
+            return False
+        return not self.own_covers(point)
+
     def still_ok(
         self, wid: str, rect: Rect | None = None, focus: Callable[[], bool] | None = None
     ) -> StillOk:
@@ -570,10 +698,15 @@ class DesktopRuntime:
             if self._cancel is not None and self._cancel.is_set():
                 self._abort = "cancel"
                 return False
-            if self.input.user_active():
+            try:
+                active = self.input.user_active()
+                cur = self.windows.window(base.hwnd)
+            except (DesktopError, ToolError):
+                self._abort = "window"
+                return False
+            if active:
                 self._abort = "takeover"
                 return False
-            cur = self.windows.window(base.hwnd)
             if (
                 cur is None
                 or not cur.same_window(base)
@@ -589,6 +722,7 @@ class DesktopRuntime:
             if focus is not None and not focus():
                 self._abort = "focus"
                 return False
+            self._allowed += 1
             return True
 
         return check
@@ -598,19 +732,23 @@ class DesktopRuntime:
         layer = self._input
         if layer is None:
             return
-        deadline = self._clock() + DESKTOP_QUIET_MAX_S
-        while True:
+        try:
+            deadline = self._clock() + DESKTOP_QUIET_MAX_S
+            while True:
+                layer.mark_idle()
+                self._sleep(DESKTOP_QUIET_S)
+                if not layer.user_active() or self._clock() >= deadline:
+                    break
             layer.mark_idle()
-            self._sleep(DESKTOP_QUIET_S)
-            if not layer.user_active() or self._clock() >= deadline:
-                break
-        layer.mark_idle()
+        except DesktopError:
+            return  # the hook is gone: nothing to wait for
 
     # -- what an action did -----------------------------------------------------------------
 
     def before(self, wid: str) -> Before:
         win = self.window_of(wid)
-        everyone = self.windows.windows()
+        with self.guard():
+            everyone = self.windows.windows()
         front = next((w.hwnd for w in everyone if w.foreground), 0)
         focus = self.state(wid).last_focus
         return Before(
@@ -623,6 +761,10 @@ class DesktopRuntime:
 
     def settle(self, hwnd: int) -> None:
         """Wait (shortly) until the window's title, place and the window count stop changing."""
+        with self.guard():
+            self._settle(hwnd)
+
+    def _settle(self, hwnd: int) -> None:
         deadline, last = self._clock() + DESKTOP_SETTLE_S, None
         while True:
             cur = self.windows.window(hwnd)
@@ -637,7 +779,9 @@ class DesktopRuntime:
         state = self.state(wid)
         base = state.win
         self.settle(base.hwnd)
-        cur = self.windows.window(base.hwnd)
+        with self.guard():
+            cur = self.windows.window(base.hwnd)
+            everyone = self.windows.windows()
         changed: list[str] = []
         if cur is None or not cur.same_window(base):
             changed.append("the window is gone")
@@ -647,7 +791,6 @@ class DesktopRuntime:
                 changed.append(f"title: {quote(before.title, 50)} -> {quote(cur.title, 50)}")
             if cur.rect != before.rect:
                 changed.append("the window was moved or resized")
-        everyone = self.windows.windows()
         for other in everyone:
             if other.pid == base.pid and other.hwnd not in before.siblings:
                 changed.append(f"new window of the program: {quote(other.title, 50)}")
@@ -675,7 +818,7 @@ class DesktopRuntime:
         if state.digest is not None and digest != state.digest:
             out.append("the window content changed")
         state.digest = digest
-        focus = next((e for e in snap.elements if e.focused and not e.password), None)
+        focus = next((e for e in snap.elements if e.focused and not is_secret(e)), None)
         state.last_focus = focus
         if focus is not None and sig_of(focus) != before.focus:
             out.append(f"focus: {focus.role} {quote(focus.name, 50)}")
@@ -692,8 +835,11 @@ class DesktopRuntime:
             self.session = DesktopSession()
             self._refs.clear()
             self._shots.clear()
-        if self.images is not None:
-            self.images.clear()
+        self.images.clear()
+        restore = getattr(self._windows, "restore_own", None)
+        if restore is not None:
+            with contextlib.suppress(Exception):  # must not hide the run's real outcome
+                restore()
         for layer in layers:
             closer = getattr(layer, "close", None)
             if closer is not None:

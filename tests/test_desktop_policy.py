@@ -876,7 +876,8 @@ def test_no_ui_text_can_start_a_program_with_the_session_permission_alone() -> N
 def test_control_permission_text() -> None:
     ru = control_permission_text(SETTINGS, "ru")
     assert ru == (
-        "Разрешить управлять окном «Параметры» (systemsettings.exe) до конца задачи?"
+        "Разрешить управлять программой systemsettings.exe (окно «Параметры») до конца задачи?"
+        " Разрешение действует для всех окон этой программы."
         " Отправку, удаление, оплату и установку DeskPilot спросит отдельно."
     )
     en = control_permission_text(SETTINGS, "en")
