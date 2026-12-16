@@ -379,7 +379,9 @@ def _append_payload(old: bytes, text: str) -> bytes:
     lines, crlf = old.count(b"\n"), old.count(b"\r\n")
     eol = "\r\n" if crlf * 2 > lines else "\n"
     body = _newlines(text).replace("\n", eol) if lines else text
-    lead = eol if old and not old.endswith(b"\n") else ""
+    # A text that already starts with a line break brings its own; a second one would leave a gap.
+    has_break = old.endswith(b"\n") or text.startswith(("\n", "\r"))
+    lead = eol if old and not has_break else ""
     return (lead + body).encode("utf-8")
 
 
@@ -765,8 +767,8 @@ def register_file_tools(registry: ToolRegistry) -> None:
         ),
         _spec(
             "files.append",
-            "Add UTF-8 text (max 100000 chars) to the end of an existing plain text file; old "
-            f"content is kept. Fails if the file is missing. {note}",
+            "Add UTF-8 text (max 100000 chars) on a new line at the end of an existing plain text "
+            f"file; the line break is added for you and old content is kept. {note}",
             args_model=AppendArgs, result_model=AppendResult, risk=modify,
             execute=_append, mock=_append, verify=_verify_append, paths=_one_path,
             summary=_append_summary,

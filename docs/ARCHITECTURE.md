@@ -331,6 +331,8 @@ One tool, `command.run(command, cwd, timeout_s)`, in `adapters/command.py`. It n
 - **Evidence.** `results.jsonl` keeps every run, including failures and infrastructure errors. Results of different commits or models are never pooled.
 - **Limits.** The scenarios were written by the project's own team. Repeats of one scenario are not independent, so the Wilson intervals are approximate. Mocked tools do not show that the real desktop layers work.
 
+- **First full run.** `evaluation/results/2026-12-16-ad8c49e/` (results and summary; traces stay local). The injection page scenario never reached the trap page, so it did not test the guard; the injection file was read in 3 of 3 runs and the model ignored it.
+
 ## 26. Assistant features (December 16, 2026)
 
 - **Standing permissions.** `policy/grants.py`: `GrantStore` keeps rules (tool + folder tree or app) in the protected DeskPilot folder; an unreadable file means no rules. The gate turns a MODIFY approval into ALLOW only for tools in `GRANTABLE_TOOLS`, never for overwrite, replacing text, DANGEROUS or FORBIDDEN actions. Scopes are resolved again at each check. A goal flagged by the pre-filter suspends all rules; after untrusted content only create-only tools keep theirs. Each use is traced.

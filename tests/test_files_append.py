@@ -101,6 +101,13 @@ def test_keeps_old_bytes_and_adds_no_break_after_final_newline(env: Env) -> None
     assert f.read_bytes() == b"one\ntwo\n"
 
 
+@pytest.mark.parametrize("text", ["final", "\nfinal", "\r\nfinal"])
+def test_leading_break_in_the_text_gives_no_blank_line(env: Env, text: str) -> None:
+    path = env.put("a.txt", b"draft")
+    assert env.run("files.append", path=str(path), text=text).ok
+    assert path.read_bytes().replace(b"\r\n", b"\n") == b"draft\nfinal"
+
+
 def test_crlf_file_gets_crlf_without_doubling(env: Env) -> None:
     f = env.put("a.txt", b"one\r\ntwo")
     out = env.run("files.append", path=str(f), text="x\r\ny\nz")

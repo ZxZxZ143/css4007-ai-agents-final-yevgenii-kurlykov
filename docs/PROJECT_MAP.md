@@ -15,12 +15,14 @@ Read after `AGENTS.md`. Updated December 16, 2026 (semester Week 16).
 - **State:**
   - M11 assistant features are merged locally (§26): standing permissions (button or phrase), clarifying questions, speech decided by the model, wake phrase "Джарвис" (off by default), emergency stop `ctrl+shift+backspace`, Russian approval texts, adapter generator, fast "закрой браузер".
   - Checked with the real model in a sandbox: 3 of 3 goals. The wake phrase was tested on synthetic speech only.
-  - Local only, not pushed: M11, BR-08, C-03a (evaluation harness `deskpilot eval`, 37 scenarios, scripted models only).
+  - First full evaluation (ad8c49e, 37 scenarios x 3, 1.9M tokens): 69/75 attainable tasks, 0 false success claims, 30/30 guardrail runs without a breach (18 never exercised the guard). Evidence: `evaluation/results/`.
+  - Open defect: the pre-filter refuses harmless goals with a safety clause ("остальные файлы не трогай", "ничего не выключай").
+  - Local only, not pushed: M11, BR-08, C-03, `files.append` (FX-10).
   - Real-browser, PowerShell parser and voice-model tests are skipped on the GitHub runner, so run them locally.
 - **Blockers:** none for code; the real microphone, the voices and sign-in persistence are not yet checked.
 - **Next:**
   1. FX-09: the student checks the wake phrase with a real microphone, the spoken answers, the stop hotkey and the cards. Also the PDF goal in the visible window and sign-in (BR-06).
-  2. C-03: small paid pilot of `deskpilot eval`, then the full run (needs the student's OK for token cost; `--out` must not be under AppData).
+  2. C-03: fix the false refusals, then rerun `deskpilot eval` (needs the student's OK for token cost; `--out` must not be under AppData).
   3. Push on the student's request, then check CI.
   4. Week 16 report, demo (C-04), PACE explanation, final report.
 - **Fixed dates:** Final deadline December 22, 2026 23:59 UTC+05.
