@@ -1,4 +1,7 @@
 import logging
+import os
+import subprocess
+import sys
 from pathlib import Path
 from types import MappingProxyType
 
@@ -256,3 +259,49 @@ def test_token_budget_default_is_200k_and_a_saved_value_is_kept(tmp_path: Path) 
     assert Settings().budgets.tokens == 200_000 and limits.HARD_MAX["tokens"] == 500_000
     saved = load_settings(write(tmp_path, "[budgets]\ntokens = 100000\n"))
     assert saved.settings.budgets.tokens == 100_000
+
+
+# ---- FX-07: wake phrase, speech ----
+
+
+def test_wake_defaults_listening_is_off_and_speech_is_on() -> None:
+    s = Settings()
+    assert s.wake_phrase == "Джарвис" and s.wake_enabled is False and s.speech_enabled is True
+
+
+@pytest.mark.parametrize("old", ["deskpilot", "DeskPilot", " deskpilot "])
+def test_the_former_unused_default_is_read_as_the_new_default(old: str) -> None:
+    assert Settings.from_mapping({"wake_phrase": old}).wake_phrase == "Джарвис"
+
+
+def test_a_valid_phrase_is_kept_trimmed() -> None:
+    assert Settings.from_mapping({"wake_phrase": "  Компьютер "}).wake_phrase == "Компьютер"
+
+
+@pytest.mark.parametrize("bad", ["", "привет", "раз два три четыре", "ab", "джарвис!!", "x" * 3])
+def test_an_unusable_phrase_is_rejected_with_the_reason(bad: str) -> None:
+    with pytest.raises(SettingsError) as exc:
+        Settings.from_mapping({"wake_phrase": bad})
+    assert "wake_phrase" in str(exc.value)
+
+
+def test_wake_switches_must_be_booleans() -> None:
+    for key in ("wake_enabled", "speech_enabled"):
+        with pytest.raises(SettingsError):
+            Settings.from_mapping({key: "perhaps"})
+
+
+def test_settings_import_without_the_voice_extra() -> None:
+    code = (
+        "import sys\n"
+        "for name in ('numpy', 'sherpa_onnx', 'sounddevice', 'vosk'):\n"
+        "    sys.modules[name] = None\n"
+        "from deskpilot.settings import Settings\n"
+        "assert Settings.from_mapping({'wake_phrase': 'Компьютер'}).wake_phrase == 'Компьютер'\n"
+    )
+    src = Path(__file__).resolve().parents[1] / "src"
+    env = {**os.environ, "PYTHONPATH": str(src)}
+    run = subprocess.run(
+        [sys.executable, "-I", "-c", code], env=env, capture_output=True, text=True
+    )
+    assert run.returncode == 0, run.stderr

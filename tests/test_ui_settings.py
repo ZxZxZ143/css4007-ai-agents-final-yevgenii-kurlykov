@@ -1,5 +1,6 @@
 import json
 import re
+import sys
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -8,6 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from deskpilot.limits import HARD_MAX
+from deskpilot.policy import GrantOffer, GrantStore, PathPolicy
 from deskpilot.settings import Settings
 from deskpilot.ui import app, protocol, settings_window
 from deskpilot.ui.settings_window import SettingsBridge, SettingsService
@@ -19,7 +21,11 @@ VALUES: dict[str, Any] = {
     "approvals_modify": "voice",
     "approvals_dangerous": "voice",
     "hotkey": "ctrl+alt+d",
+    "stop_hotkey": "ctrl+alt+x",
     "command_timeout_s": 45,
+    "wake_enabled": True,
+    "wake_phrase": "Джарвис",
+    "speech_enabled": False,
 }
 
 
@@ -27,8 +33,16 @@ def save(values: dict[str, Any]) -> dict[str, Any]:
     return {"type": "save_settings", "values": values}
 
 
-def service(tmp_path: Path, effective: Settings | None = None) -> SettingsService:
-    return SettingsService(tmp_path / "settings.toml", effective or Settings(), "ctrl+shift+space")
+def service(
+    tmp_path: Path, effective: Settings | None = None, grants_path: Path | None = None
+) -> SettingsService:
+    return SettingsService(
+        tmp_path / "settings.toml",
+        effective or Settings(),
+        "ctrl+shift+space",
+        "ctrl+shift+backspace",
+        grants_path,
+    )
 
 
 # ---- protocol ----
@@ -60,6 +74,9 @@ def test_state_of_a_missing_file_is_the_defaults_with_read_only_roots(tmp_path: 
     effective = Settings(allowed_roots=(sandbox,), sandbox_dir=sandbox)
     state = service(tmp_path, effective).state()
     assert state.values.language == "ru" and state.values.hotkey == "ctrl+shift+space"
+    assert state.values.stop_hotkey == "ctrl+shift+backspace"
+    assert state.values.wake_phrase == "Джарвис" and state.values.wake_enabled is False
+    assert state.values.speech_enabled is True and state.grants == ()
     assert state.values.command_timeout_s == 30 and state.timeout_max_s == 120
     assert state.allowed_roots == (str(sandbox),) and state.sandbox_dir == str(sandbox)
     assert not (tmp_path / "settings.toml").exists()
@@ -76,8 +93,12 @@ def test_save_writes_a_valid_file_and_the_hotkey_preference(tmp_path: Path) -> N
         "strong_model_id": "gpt-strong",
         "approvals": {"modify": "voice", "dangerous": "voice"},
         "budgets": {"command_timeout_s": 45},
+        "wake_enabled": True,
+        "wake_phrase": "Джарвис",
+        "speech_enabled": False,
     }
     assert settings_window.load_hotkey(tmp_path / "ui.toml") == "ctrl+alt+d"
+    assert settings_window.load_hotkey(tmp_path / "ui.toml", "stop_hotkey") == "ctrl+alt+x"
     again = svc.state()
     assert again.values == protocol.SettingsValues(**VALUES) and not again.saved
     loaded = Settings.from_mapping(data)
@@ -154,6 +175,12 @@ def test_oversized_timeout_is_rejected_not_clamped(tmp_path: Path) -> None:
         {"approvals_modify": "always"},
         {"hotkey": "banana"},
         {"hotkey": "space"},
+        {"stop_hotkey": "ctrl+alt+d"},  # the same key as the chat hotkey
+        {"stop_hotkey": "ctrl+shift+f13"},
+        {"wake_phrase": "привет"},
+        {"wake_phrase": "a b c d"},
+        {"wake_phrase": ""},
+        {"wake_enabled": "yes"},
         {"model_id": ""},
         {"command_timeout_s": "30; calc"},
     ],
@@ -189,13 +216,14 @@ def test_state_does_not_expose_secrets(tmp_path: Path, monkeypatch: pytest.Monke
 def test_settings_bridge_pushes_state_and_marks_saved(tmp_path: Path) -> None:
     pushed: list[Any] = []
     saved: list[int] = []
-    bridge = SettingsBridge(service(tmp_path), pushed.append, lambda: saved.append(1))
+    bridge = SettingsBridge(service(tmp_path), pushed.append, saved.append)
     assert bridge.send({"type": "open_settings"}) == ""
     assert isinstance(pushed[-1], protocol.SettingsState) and saved == []
     assert bridge.send(save(VALUES)) == ""
-    assert isinstance(pushed[-1], protocol.SettingsState) and pushed[-1].saved and saved == [1]
+    assert isinstance(pushed[-1], protocol.SettingsState) and pushed[-1].saved
+    assert saved == [pushed[-1].values] and saved[0].wake_phrase == "Джарвис"
     assert bridge.send(save({**VALUES, "approvals_dangerous": "none"})) == ""
-    assert isinstance(pushed[-1], protocol.SettingsError) and saved == [1]
+    assert isinstance(pushed[-1], protocol.SettingsError) and len(saved) == 1
     assert bridge.send({"type": "submit_goal", "text": "x"}) == ""
     assert isinstance(pushed[-1], protocol.SettingsError)  # the settings page runs no goals
 
@@ -205,4 +233,104 @@ def test_settings_page_hardening() -> None:
     js = (app.UI_DIR / "settings.js").read_text(encoding="utf-8")
     assert "default-src 'none'" in html and "script-src 'self'" in html and "<script>" not in html
     assert "innerHTML" not in js and "eval(" not in js and "Function(" not in js
-    assert set(re.findall(r'type: "([a-z_]+)"', js)) == {"save_settings", "open_settings"}
+    assert set(re.findall(r'type: "([a-z_]+)"', js)) == {
+        "save_settings",
+        "open_settings",
+        "remove_grant",
+        "clear_grants",
+    }
+
+
+def test_a_failing_apply_does_not_hide_the_saved_state(tmp_path: Path) -> None:
+    pushed: list[Any] = []
+
+    def boom(values: protocol.SettingsValues) -> None:
+        raise RuntimeError("no microphone")
+
+    bridge = SettingsBridge(service(tmp_path), pushed.append, boom)
+    bridge.send(save(VALUES))
+    assert isinstance(pushed[-1], protocol.SettingsState) and pushed[-1].saved
+
+
+def test_the_invalid_phrase_reason_comes_from_validate_phrase(tmp_path: Path) -> None:
+    result = assert_rejected(tmp_path, save({**VALUES, "wake_phrase": "привет"}))
+    assert "Фраза активации" in result.message and len(result.message) > 25
+
+
+def test_equal_hotkeys_are_rejected_even_when_spelled_differently(tmp_path: Path) -> None:
+    result = assert_rejected(tmp_path, save({**VALUES, "stop_hotkey": "ALT+Ctrl+D"}))
+    assert result.message == "Горячие клавиши должны различаться"
+
+
+def test_voice_note_names_what_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings_window.importlib.util, "find_spec", lambda name: None)
+    assert "uv sync --extra voice" in settings_window.voice_note()
+    monkeypatch.setattr(settings_window.importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setenv("DESKPILOT_MODELS_DIR", str(Path("no-such-models-dir").resolve()))
+    assert "deskpilot voice download" in settings_window.voice_note()
+
+
+# ---- standing permissions: list and delete only ----
+
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows path semantics")
+
+
+@pytest.fixture
+def grants(tmp_path: Path) -> tuple[SettingsService, GrantStore, Path]:
+    folder = tmp_path / "work"
+    folder.mkdir()
+    effective = Settings(allowed_roots=(folder,), sandbox_dir=folder)
+    path = tmp_path / "state" / "grants.json"
+    paths = PathPolicy([folder], folder, settings_dir=tmp_path / "state")
+    store = GrantStore(path, paths)
+    store.add(GrantOffer(tool="files.create_file", scope=str(folder)), "button")
+    store.add(GrantOffer(tool="app.close", app="notepad"), "button")
+    return service(tmp_path / "state", effective, path), store, folder
+
+
+@windows_only
+def test_grants_are_listed_with_code_built_texts(
+    grants: tuple[SettingsService, GrantStore, Path],
+) -> None:
+    svc, store, folder = grants
+    rows = svc.state().grants
+    assert [r.id for r in rows] == [g.id for g in store.list()] and len(rows) == 2
+    assert f"Создавать файлы в папке {folder.resolve()} без запроса" in rows[0].text
+    assert rows[1].text == "Закрывать приложение notepad без запроса"
+
+
+@windows_only
+def test_one_grant_is_removed_by_id_and_all_can_be_cleared(
+    grants: tuple[SettingsService, GrantStore, Path],
+) -> None:
+    svc, store, _ = grants
+    first, second = store.list()
+    state = svc.handle({"type": "remove_grant", "grant_id": first.id})
+    assert isinstance(state, protocol.SettingsState)
+    assert [r.id for r in state.grants] == [second.id] and store.list() == (second,)
+    unknown = svc.handle({"type": "remove_grant", "grant_id": "nope"})
+    assert isinstance(unknown, protocol.SettingsState) and len(unknown.grants) == 1
+    cleared = svc.handle({"type": "clear_grants"})
+    assert isinstance(cleared, protocol.SettingsState) and cleared.grants == ()
+    assert store.list() == ()
+
+
+@windows_only
+def test_the_page_cannot_add_or_edit_a_grant(
+    grants: tuple[SettingsService, GrantStore, Path],
+) -> None:
+    svc, store, folder = grants
+    before = store.list()
+    for command in (
+        {"type": "add_grant", "tool": "files.write", "scope": str(folder)},
+        {"type": "remove_grant", "grant_id": "x", "tool": "files.write"},
+        {"type": "save_settings", "values": VALUES, "grants": [{"tool": "files.write"}]},
+    ):
+        assert isinstance(svc.handle(command), protocol.SettingsError)
+    assert store.list() == before
+    with pytest.raises(ValidationError):
+        protocol.parse_command({"type": "clear_grants", "grant_id": "a"})
+
+
+def test_grant_commands_without_a_store_are_an_error(tmp_path: Path) -> None:
+    assert isinstance(service(tmp_path).handle({"type": "clear_grants"}), protocol.SettingsError)

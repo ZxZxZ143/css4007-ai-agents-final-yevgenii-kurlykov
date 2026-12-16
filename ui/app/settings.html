@@ -28,6 +28,16 @@
   <label>Горячая клавиша (после перезапуска)
     <input id="hotkey" maxlength="40" spellcheck="false">
   </label>
+  <label>Аварийная остановка задачи (после перезапуска)
+    <input id="stop_hotkey" maxlength="40" spellcheck="false">
+  </label>
+  <label class="check"><input type="checkbox" id="wake_enabled">Слушать фразу</label>
+  <p class="note">Звук обрабатывается на этом компьютере, не сохраняется и не отправляется. Микрофон остаётся открытым.</p>
+  <p class="note warn" id="voice_note"></p>
+  <label>Фраза активации
+    <input id="wake_phrase" maxlength="100" spellcheck="false">
+  </label>
+  <label class="check"><input type="checkbox" id="speech_enabled">Говорить ответы вслух</label>
   <label>Таймаут команды, с <span id="timeout-max"></span>
     <input id="command_timeout_s" inputmode="numeric" maxlength="4">
   </label>
@@ -37,9 +47,15 @@
     <div class="cap">Песочница (только чтение)</div>
     <div id="sandbox"></div>
   </div>
+  <div class="ro">
+    <div class="cap">Постоянные разрешения</div>
+    <ul id="grants"></ul>
+    <div id="grants-empty">Нет постоянных разрешений.</div>
+    <button type="button" id="grants-clear" class="small">Удалить все</button>
+  </div>
   <div id="status" role="status"></div>
   <div class="row"><button type="submit" id="save">Сохранить</button></div>
-  <p class="hint">Изменения применяются к следующему запросу, не к выполняющемуся.</p>
+  <p class="hint">Модель, язык и подтверждения действуют со следующего запроса; фраза и озвучивание — сразу.</p>
 </form>
 <script src="settings.js"></script>
 </body>

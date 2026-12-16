@@ -15,3 +15,11 @@ input:focus, select:focus { outline: 1px solid var(--accent); }
 .row { display: flex; justify-content: flex-end; margin-top: 8px; }
 button { padding: 8px 18px; background: var(--accent); color: #0b0d12; border: 0; border-radius: 8px; font: inherit; font-weight: 600; cursor: pointer; }
 .hint { margin: 10px 0 0; color: var(--muted); font-size: 12px; }
+input[type="checkbox"] { display: inline-block; width: auto; margin: 0 8px 0 0; vertical-align: middle; }
+label.check { color: var(--fg); font-size: 14px; margin-bottom: 8px; }
+.note { margin: 0 0 12px; color: var(--muted); font-size: 12px; }
+.note.warn { color: var(--err); }
+.note:empty { display: none; }
+#grants { margin: 0 0 8px; padding: 0; list-style: none; }
+#grants li { display: flex; gap: 8px; align-items: flex-start; justify-content: space-between; padding: 4px 0; word-break: break-word; }
+button.small { padding: 4px 10px; background: #1a1c20; color: var(--fg); border: 1px solid var(--line); font-weight: 400; }

@@ -7,7 +7,15 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+)
 
 from deskpilot.defaults import DEFAULT_MODEL_ID, DEFAULT_STRONG_MODEL_ID
 from deskpilot.limits import HARD_MAX
@@ -19,6 +27,7 @@ _CEILING_KEYS = frozenset(
     {"hard_deny", "denylist", "deny", "forbidden", "forbidden_commands", "hard_limits"}
 )
 
+_OLD_DEFAULT_PHRASE = "deskpilot"  # the former, unused default
 _DEFAULT_ROOT_NAMES = ("Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos")
 
 
@@ -99,11 +108,25 @@ class Settings(_Model):
     budgets: Budgets = Field(default_factory=Budgets)
     cache: CacheSettings = Field(default_factory=CacheSettings)
     stt_engine: str | None = None
-    wake_phrase: str = Field("deskpilot", min_length=1)
+    wake_phrase: str = "Джарвис"
+    wake_enabled: bool = False  # an always-open microphone is the user's explicit choice
+    speech_enabled: bool = True
     browser: Literal["managed", "profile"] = "profile"
     browser_channel: Literal["chrome", "msedge", "chromium"] = "chrome"  # profile mode only
     browser_headless: bool = True
     browser_allow_loopback: bool = False  # tests and local demos; LAN ranges stay denied
+
+    @field_validator("wake_phrase")
+    @classmethod
+    def _phrase_is_usable(cls, phrase: str, info: ValidationInfo) -> str:
+        from deskpilot.voice.wake import DEFAULT_PHRASE, validate_phrase  # no numpy needed
+
+        if phrase.strip().lower() == _OLD_DEFAULT_PHRASE:
+            return DEFAULT_PHRASE
+        check = validate_phrase(phrase, info.data.get("language", "ru"))
+        if not check.ok:
+            raise ValueError(check.reason)
+        return phrase.strip()
 
     @field_validator("allowed_roots")
     @classmethod
