@@ -51,7 +51,11 @@ class Rect:
 
 @dataclass(frozen=True)
 class AppWindow:
-    """One top-level window. Identity is re-read before acting."""
+    """One top-level window. Identity is re-read before acting.
+
+    For a UWP frame, `exe`, `image` and `pid` are those of the real app. A window that still
+    shows ApplicationFrameHost is unidentified and the policy refuses it.
+    """
 
     hwnd: int
     pid: int

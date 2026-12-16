@@ -43,6 +43,7 @@ def test_reason_verdict_values() -> None:
         ReasonCode.MODIFY_ALLOWED_BY_SETTINGS,
         ReasonCode.REVERSIBLE_SETTING_ALLOWED,
         ReasonCode.STANDING_PERMISSION,
+        ReasonCode.APP_SESSION,
     }
     approval = {
         ReasonCode.MODIFY_APPROVAL_REQUIRED,
