@@ -79,7 +79,10 @@ def _result(deps: RunDeps, state: AgentState) -> RunResult:
         model_calls=used["model_calls"],
         tokens=used["tokens"],
         tier=TierInfo(
-            start=deps.start_tier, final=deps.tiers.tier.value, escalated=deps.tiers.escalated
+            start=deps.start_tier,
+            final=deps.tiers.tier.value,
+            escalated=deps.tiers.escalated,
+            reason=deps.tiers.source or "",
         ),
         cache=state.get("cache_status", "disabled"),
         failures=dict(state.get("failures", {})),

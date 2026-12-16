@@ -165,8 +165,34 @@ def ask_tool() -> dict[str, Any]:
     )
 
 
+DIFFICULTY_REASON_MAX_CHARS: Final = 120
+
+_DIFFICULTY_TEXT: Final = (
+    "Rate the goal. hard: later steps reason over earlier results, compare or combine "
+    "sources, analyse data or decide, write or fix code, long structured text, an unfamiliar "
+    "app driven through its interface or screenshots. simple: one or a few direct actions "
+    "(open, close, find, read, rename, volume), a short file, one lookup, a short answer. "
+    "The number of steps alone does not make it hard. If unsure: simple."
+)
+_DIFFICULTY_REASON_TEXT: Final = "Why, in a few words."
+
+
 def plan_tool() -> dict[str, Any]:
-    return _tool(TOOL_SUBMIT_PLAN, "Submit the plan as 1 to 7 short subgoals.", PlanArgs)
+    """submit_plan: the subgoals plus the difficulty rating that picks the model tier."""
+    tool = _tool(TOOL_SUBMIT_PLAN, "Submit the plan as 1 to 7 short subgoals.", PlanArgs)
+    params = tool["function"]["parameters"]
+    params["properties"]["difficulty"] = {
+        "type": "string",
+        "enum": ["simple", "hard"],
+        "description": _DIFFICULTY_TEXT,
+    }
+    params["properties"]["difficulty_reason"] = {
+        "type": "string",
+        "maxLength": DIFFICULTY_REASON_MAX_CHARS,
+        "description": _DIFFICULTY_REASON_TEXT,
+    }
+    params["required"] = [*params["required"], "difficulty"]
+    return tool
 
 
 def act_control_tools(*, dialog: bool = False) -> list[dict[str, Any]]:
