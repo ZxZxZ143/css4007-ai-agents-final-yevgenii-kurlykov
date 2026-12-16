@@ -7,7 +7,8 @@ of speech or at the length cap, close the mic, then transcribe the whole utteran
 final engine.
 
 The transcript is untrusted text. A goal transcript becomes a `SubmitGoal` exactly like typed
-text (shown first, sent on Enter, or sent at once with `auto_submit`). An approval transcript
+text (sent at once after the end of speech with `auto_submit`, the default; otherwise shown first
+and sent on Enter). An approval transcript
 goes unchanged to `host.answer_voice`, where the approval store alone decides; the controller
 never builds a decision. Engines that report no confidence pass 0.0, which always means text.
 
@@ -46,7 +47,9 @@ from deskpilot.voice.audio import (
     AudioError,
     AudioSource,
     Endpointer,
+    MicSilent,
     MicSource,
+    ZeroWatch,
     save_wav,
 )
 from deskpilot.voice.stt import StreamingRecognizer, Transcriber, VoiceError
@@ -86,6 +89,8 @@ _TEXT = {
         "unheard": "После «{phrase}» ничего не расслышал.",
         "no_goal": "Цель не услышана, снова жду «{phrase}».",
         "mic_lost": "Микрофон недоступен, пробую снова.",
+        "muted": "Микрофон передаёт только тишину: он выключен или выбрано не то устройство.",
+        "heard_ptt": "Микрофон слышит комнату, жду речь.",
     },
     "en": {
         "busy": "The previous task is still running.",
@@ -99,6 +104,8 @@ _TEXT = {
         "unheard": 'Heard nothing after "{phrase}".',
         "no_goal": 'No goal heard, waiting for "{phrase}" again.',
         "mic_lost": "The microphone is unavailable, retrying.",
+        "muted": "The microphone delivers only silence: it is muted or the wrong device.",
+        "heard_ptt": "The microphone hears the room, waiting for speech.",
     },
 }
 
@@ -117,7 +124,7 @@ class VoiceHost(Protocol):
 @dataclass(frozen=True)
 class VoiceOptions:
     language: Literal["ru", "en"] = "ru"
-    auto_submit: bool = False  # False: show the text and wait for Enter / the send button
+    auto_submit: bool = True  # False: show the text and wait for Enter / the send button
     debug_wav: bool = False  # save each utterance as a WAV in a temp directory
     wake_enabled: bool = False  # hands-free: listen for the wake phrase (needs `start_wake`)
     wake_phrase: str = DEFAULT_PHRASE
@@ -186,6 +193,7 @@ class VoiceController:
         self._ptt_requests = 0  # counts push-to-talk captures, even ones shorter than a poll
         self._failures = 0
         self._reported = False
+        self._last_floor: float | None = None  # room level of the last capture
 
     # -- public ---------------------------------------------------------------
 
@@ -196,6 +204,11 @@ class VoiceController:
 
     def announce(self) -> None:
         self._emit(protocol.VoiceReady(auto_submit=self._options.auto_submit))
+
+    def set_auto_submit(self, value: bool) -> None:
+        """Applies at once to the next spoken goal."""
+        with self._lock:
+            self._options = replace(self._options, auto_submit=value)
 
     def handle(self, command: protocol.VoiceCommand) -> None:
         """Never blocks and never raises."""
@@ -227,7 +240,7 @@ class VoiceController:
     # -- start ----------------------------------------------------------------
 
     def _start(self, purpose: Purpose, approval_id: str | None) -> None:
-        if purpose == "goal" and self._host.busy:
+        if purpose == "goal" and self._host.busy and not self._question_pending():
             self._emit(protocol.UiError(message=self._text["busy"]))
             return
         with self._lock:
@@ -303,6 +316,7 @@ class VoiceController:
             return None
         streaming = self._streaming if purpose == "goal" else None
         endpointer = self._make_endpointer()
+        endpointer.seed(self._known_floor())
         chunks: list[np.ndarray] = []
         with self._mic_lease():
             source = self._make_source()
@@ -312,12 +326,23 @@ class VoiceController:
                 self._pump(source, streaming, endpointer, stop, chunks)
             finally:
                 source.close()
+                self._last_floor = endpointer.level.floor
                 if streaming is not None:
                     streaming.final()  # resets the stream for the next utterance
         heard = endpointer.speech_seen or stop.is_set()  # an explicit stop means "use it"
         if not heard or not chunks or cancel.is_set():
             return None
         return numpy.concatenate(chunks)
+
+    def _known_floor(self) -> float | None:
+        """The last measured room level: the wake detector's, else the last capture's."""
+        detector = self._detector
+        floor = detector.floor if detector is not None else None
+        return floor if floor is not None else self._last_floor
+
+    @property
+    def wake_enabled(self) -> bool:
+        return self._options.wake_enabled
 
     def _pump(
         self,
@@ -336,6 +361,7 @@ class VoiceController:
         """
         last_sent, last_text, last_audio = -PARTIAL_INTERVAL_S, "", time.monotonic()
         deaf_since: float | None = None
+        zeros = ZeroWatch()
         total = sum(len(c) for c in chunks)
         while not stop.is_set() and total < MAX_UTTERANCE_S * SAMPLE_RATE:
             chunk = source.read(CHUNK_S)
@@ -344,6 +370,8 @@ class VoiceController:
                     raise AudioError(self._text["no_audio"])
                 continue
             last_audio = time.monotonic()
+            if zeros.dead(chunk):
+                raise MicSilent(self._text["muted"])
             if deaf():
                 deaf_since = deaf_since or last_audio
                 if last_audio - deaf_since > MAX_MUTED_CAPTURE_S:
@@ -396,10 +424,12 @@ class VoiceController:
     def start_wake(self) -> None:
         """Start the hands-free loop (needs `wake_enabled`). Idempotent; never blocks."""
         if not self._options.wake_enabled:
+            self._wake_emit("off")
             return
         check = validate_phrase(self._options.wake_phrase, self._options.language)
         if not check.ok:
             self._emit(protocol.UiError(message=check.reason))
+            self._wake_emit("error", check.reason)
             return
         with self._lock:
             if self._closed or (self._wake_thread is not None and not self._wake_stop.is_set()):
@@ -467,14 +497,17 @@ class VoiceController:
                 except VoiceError as exc:  # models missing: retrying would not help
                     self._emit(protocol.UiError(message=str(exc)[:500]))
                     self._state("idle", "goal", str(exc)[:200])
+                    self._wake_emit("unavailable", str(exc))
                     return
                 except Exception as exc:  # a lost device or a bug: retry with back-off
                     if not isinstance(exc, AudioError):
                         log.warning("hands-free listening failed")
+                    message = str(exc) if isinstance(exc, MicSilent) else self._text["mic_lost"]
                     if not self._reported:
                         self._reported = True
-                        self._emit(protocol.UiError(message=self._text["mic_lost"]))
-                    self._state("idle", "goal", self._text["mic_lost"])
+                        self._emit(protocol.UiError(message=message))
+                    self._state("idle", "goal", message)
+                    self._wake_emit("error", message)
                     delay = RETRY_DELAYS_S[min(self._failures, len(RETRY_DELAYS_S) - 1)]
                     self._failures += 1
                 finally:
@@ -486,6 +519,8 @@ class VoiceController:
                 if self._wake_thread is threading.current_thread():
                     self._wake_thread = None
             self._state("idle", "goal")
+            if not self._options.wake_enabled:
+                self._wake_emit("off")
 
     def _back_off(self, wake_stop: threading.Event, delay_s: float) -> None:
         """Wait before reopening the microphone; stop or a push-to-talk request ends it early."""
@@ -499,6 +534,7 @@ class VoiceController:
         detector = self._detector
         if detector is None:
             self._state("loading", "goal")
+            self._wake_emit("loading")
             detector = WakeDetector(phrase, self._load_streaming())
             with self._lock:
                 if wake_stop.is_set():  # replaced meanwhile: its phrase may be the old one
@@ -512,8 +548,8 @@ class VoiceController:
         try:
             source.start()
             detector.reset()
-            self._state("idle", "goal", self._text["waiting"].format(phrase=phrase)[:200])
-            total, last_audio = 0, time.monotonic()
+            self._waiting(phrase)
+            total, last_audio, zeros = 0, time.monotonic(), ZeroWatch()
             while not wake_stop.is_set() and not self._ptt_wanted.is_set():
                 chunk = source.read(CHUNK_S)
                 if chunk is None:
@@ -521,6 +557,8 @@ class VoiceController:
                         raise AudioError(self._text["no_audio"])
                     continue
                 last_audio = time.monotonic()
+                if zeros.dead(chunk):
+                    raise MicSilent(self._text["muted"])
                 self._failures, self._reported = 0, False
                 ring.append((total, chunk))
                 total += len(chunk)
@@ -531,11 +569,16 @@ class VoiceController:
                 ring.clear()
                 total = 0
                 detector.reset()
-                self._state("idle", "goal", self._text["waiting"].format(phrase=phrase)[:200])
+                self._waiting(phrase)
         finally:
             source.close()
             ring.clear()
             detector.reset()  # nothing heard while waiting is kept across a handover
+
+    def _waiting(self, phrase: str) -> None:
+        text = self._text["waiting"].format(phrase=phrase)[:200]
+        self._state("idle", "goal", text)
+        self._wake_emit("waiting", text)
 
     def _after_phrase(
         self,
@@ -581,8 +624,10 @@ class VoiceController:
         streaming = self._load_streaming()
         limited = bool(self._host.busy) and not self._question_pending()
         self._state("listening", "goal")
+        self._wake_emit("listening")
         chunks = [c for at, c in ring if at + len(c) > match.start_sample]
         endpointer = self._make_endpointer()
+        endpointer.seed(self._known_floor())  # the room before the phrase, never speech
         if not any(endpointer.feed(c) for c in chunks):
             self._pump(
                 source,
@@ -610,7 +655,7 @@ class VoiceController:
         if cancel.is_set():
             return
         if not rest.strip():
-            rest = self._next_utterance(source, streaming, stop, cancel, phrase)
+            rest = self._next_utterance(source, streaming, stop, cancel, phrase, detector.floor)
         if rest and not cancel.is_set():
             self._deliver_hands_free(rest[:GOAL_MAX], phrase)
 
@@ -621,12 +666,14 @@ class VoiceController:
         stop: threading.Event,
         cancel: threading.Event,
         phrase: str,
+        floor: float | None = None,
     ) -> str:
         """The phrase came alone: listen for the goal; too long a silence means back to waiting."""
         import numpy
 
         self._state("listening", "goal")
         endpointer, chunks = self._make_endpointer(), []
+        endpointer.seed(floor)
         try:
             self._pump(source, streaming, endpointer, stop, chunks, deaf=self._deaf)
         finally:
@@ -667,8 +714,11 @@ class VoiceController:
     # -- delivery -------------------------------------------------------------
 
     def _deliver_goal(self, text: str) -> None:
-        submitted = self._options.auto_submit and not self._host.busy
-        if submitted:
+        asked = self._question_pending()
+        submitted = self._options.auto_submit and (asked or not self._host.busy)
+        if submitted and asked:
+            self._host.answer_question(text)  # type: ignore[attr-defined]  # never an approval
+        elif submitted:
             self._host.handle(protocol.SubmitGoal(text=text))
         self._emit(protocol.VoiceFinal(purpose="goal", text=text, submitted=submitted))
 
@@ -681,6 +731,16 @@ class VoiceController:
         self._host.answer_voice(approval_id, text, confidence if valid else 0.0)
 
     # -- output ---------------------------------------------------------------
+
+    def _wake_emit(self, state: str, message: str = "") -> None:
+        self._emit(
+            protocol.WakeState(
+                state=state,  # type: ignore[arg-type]
+                enabled=self._options.wake_enabled,
+                phrase=self._options.wake_phrase,
+                message=message[:200],
+            )
+        )
 
     def _state(self, state: str, purpose: Purpose, message: str = "") -> None:
         self._emit(

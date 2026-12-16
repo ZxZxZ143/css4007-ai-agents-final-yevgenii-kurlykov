@@ -4,8 +4,9 @@
    Validation and the hard ceilings live in Python. */
 const $ = s => document.querySelector(s);
 const FIELDS = ["language", "model_id", "strong_model_id", "approvals_modify", "approvals_dangerous", "hotkey", "stop_hotkey", "wake_phrase", "command_timeout_s"];
-const SWITCHES = ["wake_enabled", "speech_enabled"];
+const SWITCHES = ["wake_enabled", "speech_enabled", "voice_auto_submit"];
 
+let wakeDirty = false; // the user changed the box and has not saved yet
 const api = () => (window.pywebview && window.pywebview.api) || null;
 const callApi = (name, ...args) => { const a = api(); return a ? a[name](...args).catch(() => "") : Promise.resolve(""); };
 const send = command => callApi("send", command);
@@ -34,6 +35,7 @@ function fillGrants(grants) {
 function fill(state) {
   FIELDS.forEach(name => { $("#" + name).value = String(state.values[name]); });
   SWITCHES.forEach(name => { $("#" + name).checked = state.values[name] === true; });
+  wakeDirty = false;
   $("#voice_note").textContent = state.voice_note || "";
   fillGrants(state.grants);
   $("#timeout-max").textContent = "(1–" + state.timeout_max_s + ")";
@@ -42,7 +44,8 @@ function fill(state) {
   $("#sandbox").textContent = state.sandbox_dir || "не задана";
 }
 const handlers = {
-  settings_state(e) { fill(e); status(e.saved ? "Сохранено. Фраза и озвучивание уже действуют, остальное — со следующего запроса." : "", e.saved ? "ok" : ""); },
+  settings_state(e) { fill(e); status(e.saved ? "Сохранено. Фраза, озвучивание и отправка речи уже действуют, остальное — со следующего запроса." : "", e.saved ? "ok" : ""); },
+  wake_state(e) { if (!wakeDirty) $("#wake_enabled").checked = e.enabled === true; },  // the island's switch: only this box, never over an unsaved change
   grants_state(e) { fillGrants(e.grants); },  // only the list: unsaved edits stay
   settings_error(e) { status(e.message, "err"); },
 };
@@ -62,6 +65,7 @@ $("#form").addEventListener("submit", e => {
   send({ type: "save_settings", values });
 });
 
+$("#wake_enabled").addEventListener("change", () => { wakeDirty = true; });
 $("#grants-clear").addEventListener("click", e => { if (e.isTrusted) send({ type: "clear_grants" }); });
 
 const ready = () => callApi("page_ready").then(() => send({ type: "open_settings" }));

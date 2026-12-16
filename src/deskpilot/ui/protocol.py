@@ -174,6 +174,16 @@ class VoiceReady(_Msg):
     auto_submit: bool
 
 
+class WakeState(_Msg):
+    """Whether the island listens for the wake phrase. `enabled` is the saved setting."""
+
+    type: Literal["wake_state"] = "wake_state"
+    state: Literal["off", "loading", "waiting", "listening", "error", "unavailable"]
+    enabled: bool
+    phrase: str = Field(default="", max_length=100)
+    message: str = Field(default="", max_length=200)
+
+
 class VoiceState(_Msg):
     type: Literal["voice_state"] = "voice_state"
     state: Literal["loading", "listening", "transcribing", "idle"]
@@ -218,6 +228,7 @@ class SettingsValues(_Msg):
     wake_enabled: StrictBool
     wake_phrase: str = Field(max_length=100)
     speech_enabled: StrictBool
+    voice_auto_submit: StrictBool = True
 
 
 class GrantRow(_Msg):
@@ -264,6 +275,7 @@ UiEvent = Annotated[
     | Say
     | Speaking
     | VoiceReady
+    | WakeState
     | VoiceState
     | VoicePartial
     | VoiceFinal
@@ -365,6 +377,13 @@ class VoiceStart(_Msg):
         return self
 
 
+class SetWake(_Msg):
+    """The island's switch: listen for the wake phrase or not. Saved by Python, not by the page."""
+
+    type: Literal["set_wake"] = "set_wake"
+    enabled: StrictBool
+
+
 class VoiceStop(_Msg):
     """Stop listening and transcribe what was heard."""
 
@@ -396,7 +415,8 @@ UiCommand = Annotated[
     | ClearGrants
     | VoiceStart
     | VoiceStop
-    | VoiceCancel,
+    | VoiceCancel
+    | SetWake,
     Field(discriminator="type"),
 ]
 

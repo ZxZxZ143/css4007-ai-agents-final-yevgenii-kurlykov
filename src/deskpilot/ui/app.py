@@ -68,6 +68,12 @@ class VoiceLike(Protocol):
 class WakeControl(Protocol):
     def configure_wake(self, enabled: bool, phrase: str) -> None: ...
 
+    def set_auto_submit(self, value: bool) -> None: ...
+
+
+class WakeSwitchLike(Protocol):
+    def set(self, enabled: bool) -> str: ...
+
 
 class Muteable(Protocol):
     def mute(self) -> None: ...
@@ -146,8 +152,10 @@ class Bridge:
         shell: Shell,
         open_settings: Callable[[], None] | None = None,
         voice: VoiceLike | None = None,
+        wake: WakeSwitchLike | None = None,
     ) -> None:
         self._voice = voice
+        self._wake = wake
         self._session = session
         self._pump = pump
         self._shell = shell
@@ -163,6 +171,8 @@ class Bridge:
             return self._settings_window()
         if isinstance(parsed, protocol.SaveSettings | protocol.RemoveGrant | protocol.ClearGrants):
             return "invalid command"  # only the settings window saves or edits permissions
+        if isinstance(parsed, protocol.SetWake):
+            return self._wake.set(parsed.enabled) if self._wake is not None else "voice unavailable"
         if isinstance(parsed, protocol.VoiceStart | protocol.VoiceStop | protocol.VoiceCancel):
             if self._voice is None:
                 return "voice unavailable"
@@ -457,7 +467,50 @@ class LiveSettings:
         if self._speech is not None:
             self._speech.set_enabled(values.speech_enabled)
         if self._voice is not None:
+            self._voice.set_auto_submit(values.voice_auto_submit)
             self._voice.configure_wake(values.wake_enabled, values.wake_phrase.strip())
+
+
+class WakeSwitch:
+    """The island's wake switch: refuse when voice is not usable, else save and apply at once.
+
+    The microphone stays closed unless the user turns this on. Only `wake_enabled` is written;
+    the controller reports the resulting state to the page.
+    """
+
+    def __init__(
+        self,
+        service: SettingsService,
+        voice: WakeControl,
+        emit: Callable[[UiEvent], None],
+        note: Callable[[], str],
+    ) -> None:
+        self._service = service
+        self._voice = voice
+        self._emit = emit
+        self._note = note
+
+    def _now(self) -> bool:
+        """Whether the controller really listens right now."""
+        return bool(getattr(self._voice, "wake_enabled", False))
+
+    def set(self, enabled: bool) -> str:
+        phrase = ""
+        if enabled and (reason := self._note()):
+            self._emit(
+                protocol.WakeState(state="unavailable", enabled=self._now(), message=reason[:200])
+            )
+            return ""
+        try:
+            saved = self._service.set_wake_enabled(enabled)
+            phrase = saved.wake_phrase
+        except Exception as exc:  # unreadable or unwritable file: nothing changed
+            self._emit(
+                protocol.WakeState(state="error", enabled=self._now(), message=str(exc)[:200])
+            )
+            return ""
+        self._voice.configure_wake(enabled, phrase)
+        return ""
 
 
 class SessionHolder:
@@ -686,7 +739,7 @@ def run_ui(
     """Open the island and block until it closes. `smoke` seconds: scripted session, then exit."""
     import webview  # lazy: the `ui` extra is optional
 
-    from deskpilot.ui.settings_window import SettingsWindow
+    from deskpilot.ui.settings_window import SettingsWindow, voice_note
     from deskpilot.ui.tray import Tray, TrayActions, Win32Tray
 
     pump = EventPump()
@@ -696,12 +749,19 @@ def run_ui(
         session = ScriptedSession(pump.push)
     else:
         session = holder = SessionHolder(session_factory, pump.push, speech)
+    settings_window: SettingsWindow | None = None
+
+    def island_sink(event: UiEvent) -> None:
+        pump.push(event)
+        if isinstance(event, protocol.WakeState) and settings_window is not None:
+            settings_window.notify(event)  # the open settings page follows the switch
+
     shell = WindowShell()
     controller: VoiceController | None = None
     if voice is not None and not smoke:
         from deskpilot.voice.controller import VoiceController
 
-        controller = VoiceController(session, pump.push, voice)
+        controller = VoiceController(session, island_sink, voice)
     gate = speech if isinstance(speech, SpeechGate) else None
     if gate is not None and controller is not None:
         gate.attach_mic(controller)
@@ -712,8 +772,12 @@ def run_ui(
             holder.settings_saved()
         live.apply(values)
 
-    settings_window = (
-        SettingsWindow(settings_service, settings_saved) if settings_service is not None else None
+    if settings_service is not None:
+        settings_window = SettingsWindow(settings_service, settings_saved)
+    switch = (
+        WakeSwitch(settings_service, controller, island_sink, voice_note)
+        if settings_service is not None and controller is not None
+        else None
     )
     emergency_stop = EmergencyStop(session, controller, speech)
     window = webview.create_window(
@@ -733,6 +797,7 @@ def run_ui(
             shell,
             settings_window.open if settings_window is not None else None,
             controller,
+            switch,
         ),
     )
     shell.bind(window)
