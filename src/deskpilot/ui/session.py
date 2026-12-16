@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import math
+import re
 import secrets
 import threading
 import time
@@ -217,6 +218,11 @@ class _Confirm:
     decision: Literal["save", "cancel", "timeout", "stopped", "closed"] = "timeout"
 
 
+def _words(text: str) -> list[str]:
+    """The words of a sentence, for "was this already said" whatever the punctuation."""
+    return re.findall(r"\w+", text.casefold())
+
+
 @dataclass
 class _Question:
     question_id: str
@@ -256,6 +262,7 @@ class AgentSession:
         self._approval_timeout_s = approval_timeout_s
         self._question_timeout_s = question_timeout_s
         self._speech: SpeechOutput | None = None
+        self._last_said = ""  # the last `user.say` of this run: the outcome does not repeat it
         self._text = _PHRASES[settings.language]
         self._history = SessionStore(
             self._base / "sessions" / ("mock.json" if mode == "mock" else "current.json")
@@ -538,6 +545,7 @@ class AgentSession:
         self._offers.reset()
         deps.approvals.on_request = self._offers.on_request
         self._run_id = deps.run_id
+        self._last_said = ""
         self._emit(RunStarted(run_id=deps.run_id, goal=goal))
         result = run_goal(goal, deps)
         if self._web is None and not missing_key and result.stop_reason != PREFILTER_REFUSED:
@@ -550,12 +558,13 @@ class AgentSession:
         report = getattr(result, "report", None)
         if not (isinstance(report, str) and report):
             report = report_for(result, self._settings.language)
+        speech = str(getattr(result, "speech", "") or "")[:TEXT_MAX]
         return RunOutcome(
             run_id=result.run_id,
             outcome=result.outcome.value,
             stop_reason=result.stop_reason,
             report=report[:TEXT_MAX],
-            speech=str(getattr(result, "speech", "") or "")[:TEXT_MAX],
+            speech="" if _words(speech) == _words(self._last_said) else speech,
             steps=len(result.steps),
             kept_urls=kept,
         )
@@ -794,6 +803,7 @@ class AgentSession:
         return UserAnswer(reason=asked.reason, text=asked.text)
 
     def say(self, text: str) -> bool:
+        self._last_said = text
         self._emit(Say(run_id=self._run_id, text=text[:TEXT_MAX]))
         self._speak(text)
         return True

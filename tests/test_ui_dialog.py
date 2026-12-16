@@ -190,6 +190,41 @@ def test_outcome_speech_is_spoken_after_the_outcome(tmp_path: Path) -> None:
     assert [t for t, _ in speech.spoken] == ["Short answer"]
 
 
+def test_a_sentence_already_said_is_not_spoken_twice(tmp_path: Path) -> None:
+    from test_agent_graph import PLAN, Chats, make_settings, sandbox
+
+    from deskpilot.fake_model import ai_tool_call
+
+    root = sandbox(tmp_path)
+    settings = make_settings(root, sandbox_dir=root)
+    speech, sink = FakeSpeech(), Sink()
+    session = AgentSession(
+        settings,
+        sink=sink,
+        chat_factory=Chats(
+            settings,
+            fast=[
+                PLAN,
+                ai_tool_call("user__say", {"text": "Short answer."}),
+                ai_tool_call(
+                    "finish", {"summary": "Done", "success": True, "speech": "Short answer"}
+                ),
+            ],
+        ),
+        mode="mock",
+        base_dir=tmp_path / "home",
+        use_cache=False,
+        speech=speech,
+    )
+    from deskpilot.ui.protocol import RunOutcome, SubmitGoal
+
+    session.handle(SubmitGoal(text="say hi"))
+    outcome = sink.wait(RunOutcome)
+    session.close()
+    assert outcome.speech == ""
+    assert [t for t, _ in speech.spoken] == ["Short answer."]
+
+
 def test_protocol_bounds() -> None:
     with pytest.raises(ValidationError):
         protocol.parse_command({"type": "answer_question", "question_id": "a", "text": ""})
