@@ -79,7 +79,6 @@ from deskpilot.agent.state import (
 )
 from deskpilot.agent.verify import decide_outcome, default_summary, evidence_steps, step_verified
 from deskpilot.cache import CandidateStep, Recipe, context_fingerprint
-from deskpilot.desktop.screen import data_url, estimate_tokens
 from deskpilot.model import ModelBadRequestError, ModelError, ModelResponse, ToolCallRequest
 from deskpilot.policy import (
     ActionRequest,
@@ -406,9 +405,11 @@ class AgentNodes:
             why = "superseded by a newer picture"
             if i == pending[-1]:
                 shot = self.d.images.get(shot_id) if self.d.images is not None else None
-                need = (
-                    estimate_tokens(shot.width, shot.height) + PICTURE_MARGIN_TOKENS if shot else 0
-                )
+                need = 0
+                if shot is not None:  # a picture exists, so Pillow is installed
+                    from deskpilot.desktop.screen import data_url, estimate_tokens
+
+                    need = estimate_tokens(shot.width, shot.height) + PICTURE_MARGIN_TOKENS
                 if self.s.pictures_off:
                     why = "pictures are unavailable for this run"
                 elif shot is None:
@@ -1104,7 +1105,7 @@ class AgentNodes:
             messages.append(HumanMessage(content=note))
             self._emit_recovery("action_blocked", action.tool, recovery.failure_count(ledger, key))
         upd: Update = {"messages": messages, **self._assess(state, rec.ok, rec.error_kind)}
-        if _stopped_by_user(outcome):
+        if self.d.desktop_stop or _stopped_by_user(outcome):
             upd.update(next_node="verify", stop_reason=STOPPED_BY_USER)
             return upd
         if self.s.still >= MAX_STILL_VIEWS:

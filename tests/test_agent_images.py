@@ -88,6 +88,9 @@ class Env:
         def elems(_a: LookArgs, _c: Any) -> ElemsResult:
             return ElemsResult(elements=[{"ref": f"r{self.looks}", "name": self.state}])
 
+        for name in [n for n in registry.tool_risks() if n.startswith("desktop.")]:
+            del registry._specs[name]  # these tests use fakes instead of the real tools
+            del registry._by_model_name[name.replace(".", "__")]
         for name, args, res, risk, fn, untrusted in (
             ("desktop.look", LookArgs, LookResult, RiskClass.READ, look, {"window", "marks"}),
             ("desktop.elements", LookArgs, ElemsResult, RiskClass.READ, elems, {"elements"}),
@@ -472,3 +475,14 @@ def test_after_user_runs_after_an_answered_question(tmp_path: Path) -> None:
     run_goal("tidy up the notes window", deps)
     assert order == ["answer", "after_user", "after_user"]  # the answer, then the act approval
     assert any("the blue one" in str(m.content) for m in model.received[-1])
+
+
+def test_stop_in_the_hand_over_card_ends_the_run(tmp_path: Path) -> None:
+    """The real runtime reports the stop through `deps.desktop_stop`, whatever the tool said."""
+    env = Env()
+    deps, model = build(tmp_path, [PLAN, act(), finish()], env)
+    assert deps.desktop is not None
+    deps.approver = lambda _request: (deps.desktop.stop.request(), True)[1]  # type: ignore[union-attr,func-returns-value]
+    result = run_goal("tidy up the notes window", deps)
+    assert result.stop_reason == "stopped_by_user"
+    assert len(model.received) == 2  # the plan and the action, nothing after the stop

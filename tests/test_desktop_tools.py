@@ -485,12 +485,12 @@ def test_dangerous_send_asks_every_time_with_the_real_label(rig: Rig) -> None:
 
 def test_label_changing_between_approval_and_dispatch_is_refused(rig: Rig) -> None:
     wid, win = rig.open_app("Chat")
-    send = rig.uia.add(win, "button", "Open", actions={"invoke"}, rect=box(0))
+    send = rig.uia.add(win, "button", "Bold", actions={"invoke"}, rect=box(0))
     rig.allow(wid)
     refs = rig.refs(wid)
     deps = rig.deps
     action = deps.registry.build_action(
-        deps.run_id, "desktop.act", {"ref": refs["Open"], "action": "invoke"}
+        deps.run_id, "desktop.act", {"ref": refs["Bold"], "action": "invoke"}
     )
     decision = deps.gate.evaluate(action)
     assert decision.verdict is Verdict.ALLOW
@@ -870,10 +870,10 @@ class SteppedInput(MockInput):
         super().__init__()
         self.after, self.event = after, event
 
-    def _batch(self, still_ok: Any, event: tuple[object, ...]) -> None:
+    def _batch(self, still_ok: Any) -> None:
         if len(self.events) >= self.after:
             self.event()
-        super()._batch(still_ok, event)
+        super()._batch(still_ok)
 
 
 def test_window_changing_between_batches_stops_typing(tmp_path: Path) -> None:

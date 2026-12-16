@@ -538,8 +538,8 @@ class DesktopRuntime:
     def input_error(self, exc: DesktopError) -> ToolError:
         """Translate a stopped input action by the reason `still_ok` recorded."""
         reason, self._abort = self._abort, None
-        if reason == "takeover":
-            return self.takeover_error()
+        if reason == "takeover" or (reason is None and self.input.user_active()):
+            return self.takeover_error()  # also when the person acted right after the check
         if reason == "cancel":
             return ToolError("permission", "The run was cancelled; input stopped.")
         if reason in ("window", "focus"):
