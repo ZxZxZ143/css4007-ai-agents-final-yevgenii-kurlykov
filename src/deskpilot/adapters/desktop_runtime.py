@@ -35,6 +35,7 @@ from deskpilot.adapters.texts import one_line, quote
 from deskpilot.desktop.policy import DesktopSession, window_problem
 from deskpilot.desktop.secret_fields import is_secret
 from deskpilot.desktop.types import (
+    MAX_VALUE_CHARS,
     AppWindow,
     DesktopError,
     InputLayer,
@@ -72,6 +73,16 @@ _MAX_FIELDS: Final = 2
 LIST_AGAIN: Final = "call desktop.windows (and desktop.elements) again"
 
 
+def read_key(el: UiElement) -> str:
+    """What a field holds, for comparing: the tag of the whole value, else its text."""
+    return el.value_tag or _norm(el.value)
+
+
+def clipped(el: UiElement) -> bool:
+    """The value is cut at the limit and no tag says what the rest is."""
+    return not el.value_tag and len(el.value) >= MAX_VALUE_CHARS
+
+
 def _norm(text: str) -> str:
     return " ".join(text.split())
 
@@ -87,7 +98,7 @@ def digest_of(elements: tuple[UiElement, ...]) -> str:
         (
             e.role,
             e.name,
-            "" if is_secret(e) else e.value,
+            "" if is_secret(e) else (e.value_tag or e.value),
             e.checked,
             e.expanded,
             e.selected,
@@ -166,6 +177,16 @@ class DesktopHooks:
     clock: Callable[[], float] = time.monotonic
 
 
+@dataclass(frozen=True)
+class Entered:
+    """Text DeskPilot put into one field, and what the field held right after."""
+
+    typed: str
+    key: str
+    rect: Rect
+    sole: bool  # the field holds nothing but DeskPilot's text
+
+
 @dataclass
 class _Win:
     win: AppWindow
@@ -176,7 +197,7 @@ class _Win:
     digest: str | None = None
     last_focus: UiElement | None = None
     shots: set[str] = field(default_factory=set)
-    own: dict[Sig, tuple[str, str]] = field(default_factory=dict)  # field -> (typed, read back)
+    own: dict[Sig, Entered] = field(default_factory=dict)  # fields DeskPilot wrote in
     recent: list[Sig] = field(default_factory=list)  # fields DeskPilot wrote, newest last
 
 
@@ -514,25 +535,62 @@ class DesktopRuntime:
 
     # -- text DeskPilot wrote in this run ------------------------------------------------------
 
-    def note_entered(self, wid: str, sig: Sig, typed: str, read_back: str) -> None:
+    def note_entered(
+        self, wid: str, typed: str, after: UiElement, *, before: UiElement | None = None
+    ) -> None:
+        """Remember text DeskPilot put into a field, with what the field held right after.
+
+        `before` is the field before keys were typed into it: earlier text of DeskPilot stays
+        part of what a card shows, and text of the person stays the person's. Without it the
+        text replaced the whole content.
+        """
         state = self.state(wid)
-        if not typed.strip():
+        if not typed.strip() or is_secret(after):
             return
-        state.own[sig] = (typed, read_back)
+        sig = sig_of(after)
+        sole = True
+        if before is not None:
+            sole = self.own_text(wid, before)
+            earlier = state.own.get(sig)
+            if earlier is not None and earlier.key == read_key(before):
+                typed = earlier.typed + typed
+        state.own[sig] = Entered(typed, read_key(after), after.rect, sole)
         state.recent = [*(s for s in state.recent if s != sig), sig][-_MAX_FIELDS:]
 
-    def entered_texts(self, wid: str) -> tuple[str, ...]:
-        """The last texts DeskPilot put into fields of this window (at most two)."""
+    def live_entered(self, wid: str, win: AppWindow) -> tuple[tuple[str, ...], bool]:
+        """Texts DeskPilot entered that the SAME fields still hold now (read again right now).
+
+        An entry is dropped when its field changed, is empty, is secret or is gone. When the
+        window cannot be read, the entries are kept and the second value is True ("may still
+        be in the field").
+        """
         state = self.state(wid)
-        return tuple(state.own[s][0] for s in state.recent if s in state.own)
+        if not state.recent:
+            return (), False
+        try:
+            elements = self.uia.snapshot(win).elements
+        except DesktopError:
+            return tuple(state.own[s].typed for s in state.recent if s in state.own), True
+        kept: list[str] = []
+        for sig in list(state.recent):
+            noted = state.own[sig]
+            found = [e for e in elements if sig_of(e) == sig]
+            el = next((e for e in found if e.rect == noted.rect), found[0] if found else None)
+            if el is None or is_secret(el) or read_key(el) != noted.key or not read_key(el):
+                state.own.pop(sig, None)
+                state.recent.remove(sig)
+                continue
+            kept.append(noted.typed)
+        return tuple(kept), False
 
     def own_text(self, wid: str, el: UiElement) -> bool:
         """The field is empty or holds what DeskPilot put there (and nobody changed it)."""
-        value = _norm(el.value)
-        if not value:
+        if not el.value and not el.value_tag:
             return True
+        if clipped(el):
+            return False  # the whole value is not known: ask
         known = self.state(wid).own.get(sig_of(el))
-        return known is not None and _norm(known[1]) == value
+        return known is not None and known.sole and known.key == read_key(el)
 
     # -- caps and ladder ---------------------------------------------------------------
 

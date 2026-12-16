@@ -291,6 +291,11 @@ def _view_digest(outcome: ToolOutcome, images: Any) -> tuple[str, str]:
     return view, hashlib.sha256(raw.encode()).hexdigest()
 
 
+def _window_of(outcome: ToolOutcome) -> str:
+    data = outcome.data if isinstance(outcome.data, dict) else {}
+    return str(data.get("window", ""))
+
+
 def _stopped_by_user(outcome: ToolOutcome) -> bool:
     error = outcome.error
     return (
@@ -1063,7 +1068,11 @@ class AgentNodes:
         s = self.s
         if tool in _DESKTOP_ACTIONS:
             s.desktop_keys.add(key)
-            s.views = {v: (d, True) for v, (d, _) in s.views.items()}
+            window = _window_of(outcome)  # only a view of the SAME window was acted on
+            s.views = {
+                v: (d, a or (outcome.ok and (not window or v.split("|", 1)[0] == window)))
+                for v, (d, a) in s.views.items()
+            }
         if not (outcome.ok and tool in _DESKTOP_VIEWS):
             return ledger
         view, digest = _view_digest(outcome, self.d.images)

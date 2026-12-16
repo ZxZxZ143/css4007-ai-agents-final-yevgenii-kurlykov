@@ -51,6 +51,7 @@ from deskpilot.desktop.types import (
     UiElement,
     UiSnapshot,
     WindowSource,
+    value_tag_of,
 )
 from deskpilot.desktop.windows import (
     MockWindowSource,
@@ -246,7 +247,10 @@ def to_element(raw: RawElement, key: str, parent_name: str = "") -> UiElement:
         actions=actions_of(raw),
         parent_name=parent_name,
     )
-    return replace(element, value="") if element.value and is_secret(element) else element
+    if is_secret(element):
+        return replace(element, value="", value_tag="")
+    tag = value_tag_of(raw.value) if raw.value else ""
+    return replace(element, value_tag=tag)
 
 
 def parent_names(raws: list[RawElement]) -> list[str]:
@@ -908,6 +912,13 @@ class _ComBackend:
 # -- mock -------------------------------------------------------------------------------
 
 
+def _tagged(el: UiElement) -> UiElement:
+    """The mock keeps what a real layer does: a clipped value plus the tag of the whole one."""
+    if not el.value or is_secret(el):
+        return replace(el, value_tag="")
+    return replace(el, value=el.value[:MAX_VALUE_CHARS], value_tag=value_tag_of(el.value))
+
+
 class MockUia:
     """In-memory `UiaLayer` for tests (end to end with `MockWindowSource`).
 
@@ -973,6 +984,7 @@ class MockUia:
             actions=offered,
             **fields,
         )
+        element = _tagged(element)
         self._elements.setdefault(win.hwnd, []).append(element)
         self._wins.setdefault(win.hwnd, win)
         self._seen[key] = (role, name)
@@ -982,7 +994,8 @@ class MockUia:
         for items in self._elements.values():
             for i, el in enumerate(items):
                 if el.key == key:
-                    items[i] = replace(el, **fields)
+                    new = replace(el, **fields)
+                    items[i] = _tagged(new) if "value" in fields else new
                     return items[i]
         raise KeyError(key)
 
@@ -1067,7 +1080,7 @@ class MockUia:
         elif action == "collapse":
             items[index] = replace(el, expanded=False)
         elif action == "set_text":
-            items[index] = replace(el, value=text[:MAX_VALUE_CHARS])
+            items[index] = _tagged(replace(el, value=text))
         elif action == "focus":
             items[:] = [replace(e, focused=e.key == key) for e in items]
         for effect in self._effects.get((key, action), []):

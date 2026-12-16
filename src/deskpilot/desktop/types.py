@@ -11,6 +11,7 @@ programs: untrusted data that can never grant permission or choose a risk class 
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 from typing import Final, Literal, Protocol
 
@@ -79,6 +80,11 @@ class AppWindow:
         )
 
 
+def value_tag_of(value: str) -> str:
+    """Length and a short hash of a whole value: a change beyond the clipped text still shows."""
+    return f"{len(value)}:{hashlib.sha256(value.encode('utf-8', 'replace')).hexdigest()[:12]}"
+
+
 @dataclass(frozen=True)
 class UiElement:
     """One UI Automation element as read in a snapshot. `key` is opaque, for its layer only."""
@@ -88,6 +94,7 @@ class UiElement:
     name: str  # untrusted, at most MAX_NAME_CHARS
     rect: Rect
     value: str = ""  # untrusted, at most MAX_VALUE_CHARS; always empty for passwords
+    value_tag: str = ""  # length + short hash of the FULL value (never shown); empty for secrets
     automation_id: str = ""
     enabled: bool = True
     offscreen: bool = False

@@ -26,7 +26,7 @@ VALUE_ROLES: Final = frozenset(
 )
 _POLICY_WORDS = label_matcher(
     exact=("pin", "otp", "totp", "mfa", "cvv", "cvc", "пин"),
-    prefixes=("passw", "passc", "парол", "secret", "секрет", "token", "токен", "apikey"),
+    prefixes=("passw", "passc", "парол", "apikey"),
     with_browser_words=False,
 )
 _SCREEN_WORDS: Final = frozenset({"pin", "cvv", "cvc", "passcode", "код", "кода", "коде"})
@@ -35,6 +35,17 @@ _ORDINARY_CODE: Final = (  # "Код города", "Код страны": a cod
     "город", "страны", "стран", "регион", "област", "район", "почтов", "индекс", "телефон",
     "товар", "валют", "язык", "подраздел", "организац",
 )  # fmt: skip
+_RU_SECRET: Final = "секрет(?:ы|а|у|ом|е|ов|ам|ами|ах|н(?:ый|ая|ое|ые|ого|ому|ым|ой|ую|ом|ых|ыми))?"
+# whole words only: "Secretary", "Секретарь" and "Tokenizer" are ordinary labels
+_SECRET_WORD: Final = re.compile(
+    rf"secrets?|tokens?|passphrases?|{_RU_SECRET}|токен(?:а|у|ом|е|ы|ов|ам|ами|ах)?"
+)
+_PHRASES: Final = (  # (first word, second word) as consecutive whole words, case forms by regex
+    (re.compile(r"recovery|security|backup|seed"), re.compile(r"codes?|phrases?")),
+    (re.compile(r"код\w*"), re.compile(r"восстановлени\w+")),
+    (re.compile(r"резервн\w+"), re.compile(r"код\w*")),
+    (re.compile(r"кодов\w+"), re.compile(r"слов\w*")),
+)
 _WORD_SPLIT: Final = re.compile(r"(?<=[a-zа-я0-9])(?=[A-ZА-Я])|[^\w]+|_+")
 
 
@@ -51,9 +62,22 @@ def _screen_words(text: str) -> bool:
     return False
 
 
+def _whole_words(text: str) -> bool:
+    words = [w.casefold() for w in _WORD_SPLIT.split(text) if w]
+    if any(_SECRET_WORD.fullmatch(w) for w in words):
+        return True
+    return any(
+        a.fullmatch(first) and b.fullmatch(second)
+        for first, second in zip(words, words[1:], strict=False)
+        for a, b in _PHRASES
+    )
+
+
 def policy_label(el: UiElement) -> bool:
     """The policy words (PIN, token, password ...) in the name or id, whatever the role."""
-    return any(_POLICY_WORDS(text) for text in (el.name, el.automation_id) if text)
+    return any(
+        _POLICY_WORDS(text) or _whole_words(text) for text in (el.name, el.automation_id) if text
+    )
 
 
 def secret_label(el: UiElement) -> bool:

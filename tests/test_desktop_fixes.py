@@ -474,10 +474,8 @@ def test_a_secret_field_text_never_reaches_the_card(tmp_path: Path) -> None:
     rig.uia.add(win, "button", "Send", actions={"invoke"}, rect=box(1))
     rig.allow(wid)
     refs = rig.refs(wid)
-    rig.runtime.note_entered(wid, ("edit", "API token", "", ""), "hunter2", "hunter2")
-    state = rig.runtime.state(wid)
-    assert state.recent  # even a stale record is only text of fields DeskPilot wrote itself
-    state.recent.clear()
+    rig.runtime.note_entered(wid, "hunter2", _el("API token", value="hunter2"))
+    assert not rig.runtime.state(wid).recent  # a secret field is never remembered
     card = rig.call("desktop.act", approve=False, ref=refs["Send"], action="invoke")
     assert "hunter2" not in card.action.summary
 
@@ -771,3 +769,328 @@ def test_importing_the_runtime_does_not_import_pillow() -> None:
         [sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=60
     )
     assert done.returncode == 0 and "ok" in done.stdout, done.stderr[-600:]
+
+
+# ---- round 2, item 7: whole-word secrets -------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Client secret", "client_secret", "apiToken", "API token", "Секретный ключ", "Токены",
+        "Recovery code", "Seed phrase", "Passphrase", "Security code", "Код восстановления",
+        "Резервный код", "Кодовое слово", "Секретная фраза", "Секрет",
+    ],
+)  # fmt: skip
+def test_round2_secret_words_and_phrases(name: str) -> None:
+    assert is_secret(_el(name)) and dp._is_secret(_el(name)), name
+
+
+@pytest.mark.parametrize(
+    "name", ["Secretary", "Секретарь", "Tokenizer", "Secretariat", "Токенайзер"]
+)
+def test_round2_lookalike_words_are_ordinary(name: str) -> None:
+    assert not is_secret(_el(name)) and not dp._is_secret(_el(name)), name
+
+
+# ---- round 2, items 1, 5: the whole entered text on the card, only while the field holds it ---
+
+
+def _chat2(
+    tmp_path: Path, language: str = "en", fields: int = 2
+) -> tuple[Rig, str, dict[str, str]]:
+    rig = Rig(tmp_path, language=language)
+    wid, win = rig.open_app("Chat")
+    for i in range(fields):
+        rig.uia.add(win, "edit", f"Message {i}", actions={"set_text", "focus"}, rect=box(i))
+    rig.uia.add(win, "button", "Send", actions={"invoke"}, rect=box(5))
+    rig.uia.add(win, "button", "Delete chat", actions={"invoke"}, rect=box(6))
+    rig.allow(wid)
+    return rig, wid, rig.refs(wid)
+
+
+def test_round2_card_shows_a_long_text_whole_with_visible_line_breaks(tmp_path: Path) -> None:
+    rig, _wid, refs = _chat2(tmp_path, fields=1)
+    text = "start " + "x" * 600 + "\nsecond line\twith tab END"
+    assert rig.call("desktop.set_text", ref=refs["Message 0"], text=text).outcome.ok  # type: ignore[union-attr]
+    card = rig.call("desktop.act", approve=False, ref=refs["Send"], action="invoke")
+    summary = card.action.summary
+    assert "x" * 600 in summary and "END" in summary and "\u23ce" in summary and "\u21e5" in summary
+    assert "\n" not in summary
+
+
+def test_round2_two_long_fields_that_do_not_fit_are_refused_with_a_clear_error(
+    tmp_path: Path,
+) -> None:
+    rig, _wid, refs = _chat2(tmp_path)
+    for i in range(2):
+        assert rig.call("desktop.set_text", ref=refs[f"Message {i}"], text=("a\n" * 500))
+    with pytest.raises(ToolError, match="shorter text"):
+        rig.call("desktop.act", approve=False, ref=refs["Send"], action="invoke")
+
+
+def test_round2_card_fits_two_texts_of_900_chars(tmp_path: Path) -> None:
+    rig, _wid, refs = _chat2(tmp_path)
+    for i in range(2):
+        rig.call("desktop.set_text", ref=refs[f"Message {i}"], text=chr(97 + i) * 900)
+    card = rig.call("desktop.act", approve=False, ref=refs["Send"], action="invoke")
+    assert "a" * 900 in card.action.summary and "b" * 900 in card.action.summary
+    assert len(card.action.summary) <= 2400
+
+
+def test_round2_text_is_dropped_when_the_field_changed_is_empty_or_gone(tmp_path: Path) -> None:
+    rig, wid, refs = _chat2(tmp_path)
+    win = rig.runtime.window_of(wid)
+    for i, word in enumerate(("alpha", "bravo")):
+        rig.call("desktop.set_text", ref=refs[f"Message {i}"], text=word)
+    els = {e.name: e for e in rig.uia.snapshot(win).elements}
+    rig.uia.change(els["Message 0"].key, value="alpha edited by the person")
+    card = rig.call("desktop.act", approve=False, ref=refs["Send"], action="invoke")
+    assert "bravo" in card.action.summary and "alpha" not in card.action.summary
+    rig.uia.change(els["Message 1"].key, value="")  # sent and cleared
+    later = rig.call("desktop.act", approve=False, ref=refs["Delete chat"], action="invoke")
+    assert "Text entered" not in later.action.summary
+    rig.call("desktop.set_text", ref=refs["Message 0"], text="charlie")
+    rig.uia.remove(els["Message 0"].key)
+    gone = rig.call("desktop.act", approve=False, ref=refs["Delete chat"], action="invoke")
+    assert "charlie" not in gone.action.summary
+
+
+def test_round2_unreadable_field_keeps_the_text_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig, _wid, refs = _chat2(tmp_path)
+    rig.call("desktop.set_text", ref=refs["Message 0"], text="maybe still here")
+    real = rig.runtime.live_entered
+
+    def unreadable(wid: str, win: Any) -> Any:
+        texts, _ = real(wid, win)
+        return texts, True
+
+    monkeypatch.setattr(rig.runtime, "live_entered", unreadable)
+    card = rig.call("desktop.act", approve=False, ref=refs["Send"], action="invoke")
+    assert "maybe still here" in card.action.summary and "may still be in it" in card.action.summary
+
+
+# ---- round 2, item 2: values beyond the clip ---------------------------------------------------
+
+
+def test_round2_change_after_character_200_is_seen(tmp_path: Path) -> None:
+    rig, wid, refs = _edit_rig(tmp_path, "")
+    long_text = "w" * 300
+    assert rig.call("desktop.set_text", ref=refs["Title"], text=long_text).outcome.ok  # type: ignore[union-attr]
+    again = rig.call("desktop.set_text", ref=refs["Title"], text="y" * 300)
+    assert again.risk is RiskClass.MODIFY and not again.asked  # still ours
+    win = rig.runtime.window_of(wid)
+    el = next(e for e in rig.uia.snapshot(win).elements if e.name == "Title")
+    assert len(el.value) == 200 and el.value_tag.startswith("300:")
+    rig.uia.change(el.key, value="y" * 299 + "Z")  # only the last character differs
+    third = rig.call("desktop.set_text", approve=False, ref=refs["Title"], text="n")
+    assert third.risk is RiskClass.DANGEROUS and third.asked
+
+
+def test_round2_clipped_value_without_a_tag_asks(tmp_path: Path) -> None:
+    rig, wid, refs = _edit_rig(tmp_path, "")
+    rig.call("desktop.set_text", ref=refs["Title"], text="k" * 300)
+    el = next(e for e in rig.uia.snapshot(rig.runtime.window_of(wid)).elements if e.name == "Title")
+    assert not rig.runtime.own_text(wid, replace(el, value_tag=""))
+
+
+def test_round2_digest_sees_a_change_after_the_clip_and_the_tag_is_never_shown(
+    tmp_path: Path,
+) -> None:
+    one = _el("Doc", value="a" * 200, value_tag="300:aaaa")
+    two = replace(one, value_tag="300:bbbb")
+    assert digest_of((one,)) != digest_of((two,))
+    rig, wid, refs = _edit_rig(tmp_path, "")
+    rig.call("desktop.set_text", ref=refs["Title"], text="k" * 300)
+    listing = rig.call("desktop.elements", window=wid).data
+    assert "300:" not in str(listing)
+    assert not _el("Pw", password=True, value="x").value_tag
+
+
+def test_round2_uia_tags_the_full_value_and_never_a_secret() -> None:
+    long = RawElement(
+        handle=object(), runtime_id=(3,), control_type=50004, name="Doc", value="d" * 500,
+        rect=Rect(0, 0, 5, 5),
+    )  # fmt: skip
+    el = to_element(long, "k")
+    assert len(el.value) <= 200 and el.value_tag.startswith("500:")
+    secret = replace(long, name="API token")
+    assert to_element(secret, "k").value_tag == ""
+
+
+# ---- round 2, item 3: no_visible_change counts only actions on the SAME window ------------------
+
+
+def test_round2_acting_on_b_and_listing_a_does_not_stop(tmp_path: Path) -> None:
+    from test_desktop_flows import Stage, start
+
+    stage = Stage(tmp_path)
+    a = stage.src.add("Window A", exe=APP_A)
+    for i in range(4):
+        stage.uia.add(a, "text", f"Label {i}", rect=box(i))
+    b = stage.src.add("Window B", exe=APP_B)
+    for i in range(4):
+        stage.uia.add(b, "button", f"Button {i}", actions={"invoke"}, rect=box(i))
+    steps = [
+        *start(stage),
+        stage.call("desktop.use", window="w2"),  # w1 is B (in front), w2 is A
+        stage.call("desktop.elements", window="w2"),
+    ]
+    for _ in range(4):
+        steps += [
+            stage.do("desktop.act", ref=lambda: stage.ref("Button 0"), action="invoke"),
+            stage.call("desktop.elements", window="w2"),
+        ]
+    flow = stage.run([*steps, FINISH_CALL])
+    assert flow.result.stop_reason != "no_visible_change"
+
+
+def test_round2_appending_to_a_long_document_does_not_stop(tmp_path: Path) -> None:
+    from test_desktop_flows import Stage, start
+
+    stage = Stage(tmp_path, renew=True)
+    win = stage.src.add("Doc", exe=APP_A)
+    stage.uia.add(win, "edit", "Body", actions={"set_text", "focus"}, rect=box(0), value="z" * 400)
+    for i in range(1, 4):
+        stage.uia.add(win, "text", f"Label {i}", rect=box(i))
+    steps = [*start(stage)]
+    for i in range(4):
+        steps += [
+            stage.do("desktop.set_text", ref=lambda: stage.ref("Body"), text="z" * 400 + str(i)),
+            stage.call("desktop.elements", window="w1"),
+        ]
+    flow = stage.run([*steps, FINISH_CALL])
+    assert flow.result.stop_reason != "no_visible_change"
+
+
+# ---- round 2, item 4: focus_ok refuses secret elements when no focus was reported ---------------
+
+
+def test_round2_a_secret_field_taking_the_focus_stops_the_input(tmp_path: Path) -> None:
+    stealer = FocusStealer()
+    rig = Rig(tmp_path, input_layer=stealer)
+    wid, win = rig.open_app("Canvas")
+    rig.uia.add(win, "text", "Caption", rect=win.rect)  # big enough to look window-level
+    secret = rig.uia.add(win, "edit", "Password", password=True, rect=win.rect)
+    rig.allow(wid)
+    rig.refs(wid)
+    stealer.steal = lambda: rig.uia.change(secret.key, focused=True)
+    out = rig.call("desktop.type", text="hunter2")
+    assert out.outcome is not None and not out.outcome.ok and not rig.input.events
+
+
+# ---- round 2, item 6: the title in the approval is compared in a stable form --------------------
+
+
+def _title_change(tmp_path: Path, before: str, after: str) -> bool:
+    rig = Rig(tmp_path)
+    wid, win = rig.open_app(before)
+    rig.uia.add(win, "button", "Send", actions={"invoke"}, rect=box(0))
+    rig.allow(wid)
+    refs = rig.refs(wid)
+    deps = rig.deps
+    action = deps.registry.build_action(
+        deps.run_id, "desktop.act", {"ref": refs["Send"], "action": "invoke"}
+    )
+    request = deps.gate.request_approval(action, deps.gate.evaluate(action))
+    deps.approvals.resolve_text(request.approval_id, True)
+    permit = deps.gate.authorize(action, approval_id=request.approval_id)
+    rig.src.update(rig.runtime.window_of(wid).hwnd, title=after)
+    return deps.registry.dispatch(action, permit, deps.ctx).ok
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("(3) Anna", "(4) Anna"),
+        ("notes.txt", "*notes.txt"),
+        ("Inbox [2] - Mail", "Inbox [12] - Mail"),
+    ],
+)
+def test_round2_counters_and_asterisks_pass(tmp_path: Path, before: str, after: str) -> None:
+    assert _title_change(tmp_path, before, after)
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [("Installer options", "Delete everything"), ("Anna", "Boris"), ("(3) Anna", "(3) Boris")],
+)
+def test_round2_real_title_changes_are_refused(tmp_path: Path, before: str, after: str) -> None:
+    assert not _title_change(tmp_path, before, after)
+
+
+def test_round2_stable_title_form() -> None:
+    from deskpilot.adapters.desktop_tools import stable_title
+
+    assert stable_title("(3)  Anna \u2022 chat") == "Anna chat" == stable_title("(14) Anna chat*")
+    assert stable_title("Installer options") != stable_title("Delete everything")
+
+
+APP_A, APP_B = "app_a.exe", "app_b.exe"
+FINISH_CALL = __import__("deskpilot.fake_model", fromlist=["ai_tool_call"]).ai_tool_call(
+    "finish", {"summary": "done", "success": True}
+)
+
+
+# ---- found while reading round 2: typed text in parts, beside the person's text, unverified ------
+
+
+class TypingInput(MockInput):
+    """Typed chunks really land in the focused field."""
+
+    land: Any = None
+
+    def type_text(self, text: str, still_ok: Any) -> None:
+        super().type_text(text, still_ok)
+        self.land(text)
+
+
+def _typing_rig(tmp_path: Path, value: str) -> tuple[Rig, dict[str, str]]:
+    keys = TypingInput()
+    rig = Rig(tmp_path, input_layer=keys)
+    wid, win = rig.open_app("Chat")
+    field = rig.uia.add(
+        win, "edit", "Note", actions={"set_text", "focus"}, rect=box(0), focused=True, value=value
+    )
+    rig.uia.add(win, "button", "Send", actions={"invoke"}, rect=box(1))
+    held = [value]
+
+    def land(text: str) -> None:
+        held[0] += text
+        rig.uia.change(field.key, value=held[0])
+
+    keys.land = land
+    rig.allow(wid)
+    return rig, rig.refs(wid)
+
+
+def test_text_typed_in_two_parts_is_shown_whole_on_the_send_card(tmp_path: Path) -> None:
+    rig, refs = _typing_rig(tmp_path, "")
+    for part in ("first part, ", "second part"):
+        assert rig.call("desktop.type", text=part).outcome.ok  # type: ignore[union-attr]
+    card = rig.call("desktop.act", approve=False, ref=refs["Send"], action="invoke")
+    assert "first part, second part" in card.action.summary
+
+
+def test_text_typed_beside_the_persons_text_does_not_make_it_deskpilots(tmp_path: Path) -> None:
+    rig, refs = _typing_rig(tmp_path, "my own words ")
+    assert rig.call("desktop.type", text="and an addition").outcome.ok  # type: ignore[union-attr]
+    out = rig.call("desktop.set_text", approve=False, ref=refs["Note"], text="replaced")
+    assert out.risk is RiskClass.DANGEROUS and out.asked
+
+
+def test_a_text_the_program_rewrites_is_still_shown_on_the_send_card(tmp_path: Path) -> None:
+    rig, refs = _typing_rig(tmp_path, "")
+    note = next(e for items in rig.uia._elements.values() for e in items if e.name == "Note")
+    text = "line one\nline two " + "y" * 300
+    rig.uia.on(
+        note,
+        "set_text",
+        lambda: rig.uia.change(note.key, value=text.replace("\n", "\r\n\r\n")) and None,
+    )
+    out = rig.call("desktop.set_text", ref=refs["Note"], text=text)
+    assert out.data["verified"] is False
+    card = rig.call("desktop.act", approve=False, ref=refs["Send"], action="invoke")
+    assert "line one" in card.action.summary and "y" * 300 in card.action.summary
