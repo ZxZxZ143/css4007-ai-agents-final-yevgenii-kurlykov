@@ -137,6 +137,7 @@ GRANTABLE_TOOLS: Final[frozenset[str]] = frozenset(
         "files.create_file",  # new file, fails if it exists
         "files.create_folder",  # new folder, fails if it exists
         "files.write",  # MODIFY only without overwrite (overwrite=true is computed DANGEROUS)
+        "files.append",  # adds to the end of an existing file; never replaces or creates
         "files.copy",  # never overwrites; copies into the scope
         "files.move",  # never overwrites; source and destination both inside the scope
         "files.rename",  # never overwrites; stays in its folder
@@ -147,6 +148,7 @@ GRANTABLE_TOOLS: Final[frozenset[str]] = frozenset(
 
 # Subset that can only create something new; these keep their grant after untrusted content
 # was read. files.write qualifies only while its validated args say overwrite=false.
+# files.append is not here: it changes an existing file, so its grant is suspended.
 CREATE_ONLY_TOOLS: Final[frozenset[str]] = frozenset(
     {"files.create_file", "files.create_folder", "files.write"}
 )

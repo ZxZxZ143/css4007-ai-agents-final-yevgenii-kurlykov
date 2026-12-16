@@ -94,12 +94,13 @@ def test_all_tools_register_and_are_model_visible() -> None:
         "files.create_folder",
         "files.create_file",
         "files.write",
+        "files.append",
         "files.rename",
         "files.move",
         "files.copy",
         "files.delete",
     }
-    assert len(registry.model_tools()) == 8
+    assert len(registry.model_tools()) == 9
 
 
 def test_risk_classes_and_declared_paths(env: Env) -> None:
@@ -467,6 +468,7 @@ def test_adapter_conformance_kit(env: Env) -> None:
             {"path": str(r / "w.txt"), "text": "x"},
             {"path": str(r / "src.txt"), "text": "y", "overwrite": True},
         ],
+        "files.append": [{"path": str(r / "src.txt"), "text": "more"}],
         "files.rename": [{"path": str(r / "src.txt"), "new_name": "renamed.txt"}],
         "files.move": [{"src": str(r / "src.txt"), "dst_dir": str(r / "dst")}],
         "files.copy": [{"src": str(r / "src.txt"), "dst_dir": str(r / "dst")}],

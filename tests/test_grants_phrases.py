@@ -249,7 +249,7 @@ def test_revoke_with_folder_all_and_apps(settings: Settings, tmp_path: Path) -> 
     assert tools(folder) == {"files.create_folder"}
     assert scopes(folder) == {str(tmp_path / "Downloads")}
     everything = parse_revoke_phrase("отмени все разрешения", settings)
-    assert everything is not None and len(everything) == 8
+    assert everything is not None and len(everything) == 9
     close = parse_revoke_phrase("ask me again before closing notepad", settings)
     assert {(o.tool, o.app) for o in close or ()} == {("app.close", "notepad")}
 

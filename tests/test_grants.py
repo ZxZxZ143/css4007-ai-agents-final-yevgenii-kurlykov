@@ -111,6 +111,7 @@ def test_constants_are_exact_and_nested() -> None:
         "files.create_file",
         "files.create_folder",
         "files.write",
+        "files.append",
         "files.copy",
         "files.move",
         "files.rename",

@@ -42,6 +42,7 @@ _VERBS: dict[str, tuple[str, str]] = {
     "files.create_file": ("Создавать файлы", "Create files"),
     "files.create_folder": ("Создавать папки", "Create folders"),
     "files.write": ("Записывать новые текстовые файлы", "Write new text files"),
+    "files.append": ("Дописывать в конец текстовых файлов", "Append to the end of text files"),
     "files.copy": ("Копировать файлы и папки", "Copy files and folders"),
     "files.move": ("Перемещать файлы и папки", "Move files and folders"),
     "files.rename": ("Переименовывать файлы и папки", "Rename files and folders"),

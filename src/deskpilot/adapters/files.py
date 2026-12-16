@@ -1,4 +1,4 @@
-"""Files adapter: search, create, write, rename, move, copy and delete (to the Recycle Bin).
+"""Files adapter: search, create, write, append, rename, move, copy and delete (to the Recycle Bin).
 
 Every path, source and destination, is resolved through the path policy before use and
 declared in `paths()` so the gate and dispatch zone-check it too. Nothing is overwritten
@@ -33,6 +33,7 @@ MAX_MATCHES: Final = 100
 MAX_VISITED: Final = 5000
 MAX_SEARCH_DEPTH: Final = 5
 MAX_WRITE_CHARS: Final = 100_000
+MAX_APPEND_FILE_BYTES: Final = 5 * 1024 * 1024  # existing file must be read to check it
 MAX_COPY_FILES: Final = 200
 MAX_COPY_BYTES: Final = 50 * 1024 * 1024
 SHARING_VIOLATIONS: Final = frozenset({32, 33})  # ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
@@ -80,6 +81,10 @@ class WriteArgs(CreateFileArgs):
     overwrite: bool = False
 
 
+class AppendArgs(PathArgs):
+    text: str = Field(min_length=1, max_length=MAX_WRITE_CHARS)
+
+
 class RenameArgs(PathArgs):
     new_name: str = Field(min_length=1, max_length=255)
 
@@ -115,6 +120,12 @@ class PathResult(BaseModel):
 class FileResult(BaseModel):
     path: str
     bytes: int
+
+
+class AppendResult(BaseModel):
+    path: str
+    bytes: int  # appended, including any inserted line break
+    size: int  # total file size after the append
 
 
 class RenameResult(BaseModel):
@@ -345,6 +356,57 @@ def _write(args: WriteArgs, ctx: ToolContext) -> FileResult:
     return _write_text(wanted, args.text, "w")
 
 
+def _is_reparse(path: Path) -> bool:
+    try:
+        attrs = os.lstat(path).st_file_attributes  # type: ignore[attr-defined]
+    except (OSError, AttributeError):
+        return False
+    return bool(attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT)  # type: ignore[attr-defined]
+
+
+def _newlines(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _append_payload(old: bytes, text: str) -> bytes:
+    """Bytes to add: a line break first if the file lacks a final one, in the file's own style."""
+    if b"\x00" in old or old.startswith((b"\xff\xfe", b"\xfe\xff")):
+        raise ToolError("unsupported", "the file is not UTF-8 text")
+    try:
+        old.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ToolError("unsupported", "the file is not UTF-8 text") from exc
+    lines, crlf = old.count(b"\n"), old.count(b"\r\n")
+    eol = "\r\n" if crlf * 2 > lines else "\n"
+    body = _newlines(text).replace("\n", eol) if lines else text
+    lead = eol if old and not old.endswith(b"\n") else ""
+    return (lead + body).encode("utf-8")
+
+
+@_guarded
+def _append(args: AppendArgs, ctx: ToolContext) -> AppendResult:
+    wanted = _resolve(ctx, args.path)
+    _guard(ctx, wanted)
+    _check_suffix(wanted.name)
+    if wanted.suffix.lower() not in WRITE_SUFFIXES:
+        raise ToolError("unsupported", "only plain text file types can be appended to")
+    raw = Path(os.path.expandvars(args.path))
+    if not os.path.lexists(wanted):
+        raise ToolError("not_found", "file not found; use files.create_file to make a new file")
+    if raw.is_symlink() or raw.is_junction() or _is_reparse(raw):
+        raise ToolError("unsupported", "path is a link, not a regular file")
+    if not wanted.is_file() or wanted.is_symlink():
+        raise ToolError("unsupported", "path is not a regular file")
+    if wanted.stat().st_nlink > 1:  # the other name may lie outside the allowed folders
+        raise ToolError("unsupported", "the file has several names (hard links)")
+    if wanted.stat().st_size > MAX_APPEND_FILE_BYTES:
+        raise ToolError("unsupported", "the file is too large to append to")
+    payload = _append_payload(wanted.read_bytes(), args.text)
+    with wanted.open("ab") as fh:
+        fh.write(payload)
+    return AppendResult(path=str(wanted), bytes=len(payload), size=wanted.stat().st_size)
+
+
 # -- rename / move / copy ----------------------------------------------------
 
 
@@ -516,6 +578,18 @@ def _verify_file(_a: Any, r: FileResult, _c: ToolContext) -> VerifyResult:
 
 
 @_safe_verify
+def _verify_append(a: AppendArgs, r: AppendResult, _c: ToolContext) -> VerifyResult:
+    p = Path(r.path)
+    if not p.is_file() or p.stat().st_size != r.size or r.bytes > r.size:
+        return VerifyResult(ok=False, detail="file missing or wrong size")
+    with p.open("rb") as fh:
+        fh.seek(r.size - r.bytes)
+        tail = _newlines(fh.read(r.bytes).decode("utf-8"))
+    ok = tail.endswith(_newlines(a.text))
+    return _verdict(ok, "text appended at the end", "end of file differs")
+
+
+@_safe_verify
 def _verify_moved(_a: Any, r: RenameResult, _c: ToolContext) -> VerifyResult:
     ok = not os.path.lexists(r.source) and os.path.lexists(r.path)
     return _verdict(ok, "source gone, destination exists", "source kept or destination missing")
@@ -596,6 +670,15 @@ def _write_summary(args: WriteArgs, lang: Lang = "en") -> str:
     return fit(f"{head}; {_text_part(args.text, lang)}")
 
 
+def _append_summary(args: AppendArgs, lang: Lang = "en") -> str:
+    head = tr(
+        lang,
+        f"Append to the end of file {quote(args.path)} (the old content is kept)",
+        f"Дописать в конец файла {quote(args.path)} (старое содержимое сохраняется)",
+    )
+    return fit(f"{head}; {_text_part(args.text, lang)}")
+
+
 def _rename_summary(args: RenameArgs, lang: Lang = "en") -> str:
     return fit(
         tr(lang, "Rename ", "Переименовать ")
@@ -672,12 +755,21 @@ def register_file_tools(registry: ToolRegistry) -> None:
         ),
         _spec(
             "files.write",
-            "Write UTF-8 text (max 100000 chars) to a plain text file. overwrite=true replaces "
-            "an existing file and is dangerous. Changes need user approval.",
+            "Write UTF-8 text (max 100000 chars) to a new plain text file. overwrite=true replaces "
+            "the old text of an existing file (dangerous); to add to a file use files.append. "
+            "Changes need user approval.",
             args_model=WriteArgs, result_model=FileResult, risk=_write_risk,
             max_risk=RiskClass.DANGEROUS, min_risk=RiskClass.MODIFY,
             execute=_write, mock=_write, verify=_verify_file, paths=_one_path,
             summary=_write_summary,
+        ),
+        _spec(
+            "files.append",
+            "Add UTF-8 text (max 100000 chars) to the end of an existing plain text file; old "
+            f"content is kept. Fails if the file is missing. {note}",
+            args_model=AppendArgs, result_model=AppendResult, risk=modify,
+            execute=_append, mock=_append, verify=_verify_append, paths=_one_path,
+            summary=_append_summary,
         ),
         _spec(
             "files.rename",

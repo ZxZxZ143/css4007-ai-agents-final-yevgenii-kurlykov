@@ -38,6 +38,10 @@ SAMPLES: dict[str, tuple[dict[str, Any], list[str]]] = {
         {"path": "C:\\Work\\a.txt", "text": "new", "overwrite": True},
         ["C:\\Work\\a.txt", "new"],
     ),
+    "files.append": (
+        {"path": "C:\\Work\\a.txt", "text": "more"},
+        ["C:\\Work\\a.txt", "more"],
+    ),
     "files.rename": (
         {"path": "C:\\Work\\a.txt", "new_name": "b.txt"},
         ["C:\\Work\\a.txt", "b.txt"],

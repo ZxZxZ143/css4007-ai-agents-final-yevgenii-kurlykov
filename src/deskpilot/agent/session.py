@@ -54,6 +54,7 @@ EFFECT_TOOLS = frozenset(
         "files.create_folder",
         "files.create_file",
         "files.write",
+        "files.append",
         "files.rename",
         "files.move",
         "files.copy",
@@ -98,7 +99,7 @@ def has_back_reference(goal: str) -> bool:
     return _BACKREF.search(goal) is not None
 
 
-_FILE_TOOLS = frozenset({"files.create_file", "files.write"})
+_FILE_TOOLS = frozenset({"files.create_file", "files.write", "files.append"})
 _APP_TOOLS = frozenset({"app.open", "app.type_text"})
 
 

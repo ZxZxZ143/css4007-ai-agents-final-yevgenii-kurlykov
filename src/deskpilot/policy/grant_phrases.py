@@ -86,9 +86,9 @@ _PLURAL = (
 )
 _HABITUAL = _rx(
     r"\b(?:создавай\w*|записывай\w*|копируй\w*|перемещай\w*|переименовывай\w*|закрывай\w*"
-    r"|печатай\w*|делай\w*|пиши\w*|переноси\w*)\b.*\b" + _PLURAL + r"\b",
+    r"|печатай\w*|делай\w*|пиши\w*|переноси\w*|дописывай\w*|добавляй\w*)\b.*\b" + _PLURAL + r"\b",
     r"\bзакрывай\w*\s+(?:" + "|".join(_APP_NAMES) + r")\w*\b",
-    r"^\s*(?:create|copy|move|rename|close|write|type|make)\s+(?:all\s+|any\s+|new\s+)?"
+    r"^\s*(?:create|copy|move|rename|close|write|type|make|append)\s+(?:to\s+)?(?:all\s+|any\s+|new\s+)?"
     + _PLURAL
     + r"\b",
 )
@@ -133,9 +133,9 @@ _ALL = re.compile(r"\b(?:все|всё|всего|любые|all|everything|any)
 
 _CREATE = re.compile(r"\b(?:созда\w*|делат\w*|make|making|creat\w*)\b")
 _WRITE = re.compile(
-    r"\b(?:записыва\w*|записать|писать|пиши|дописыва\w*|добавля\w*|сохраня\w*"
-    r"|write|writing|append\w*|save|saving)\b"
+    r"\b(?:записыва\w*|записать|писать|пиши|сохраня\w*|write|writing|save|saving)\b"
 )
+_APPEND = re.compile(r"\b(?:дописыва\w*|дописать|добавля\w*|добавить|append\w*)\b")
 _TYPE = re.compile(r"\b(?:печата\w*|напечата\w*|вводить|вводи|type|typing)\b")
 _COPY = re.compile(r"\b(?:\w*копир\w*|cop(?:y|ying|ies))\b")
 _MOVE = re.compile(r"\b(?:перемест\w*|перемеща\w*|перенос\w*|перенес\w*|mov(?:e|ing|es))\b")
@@ -338,6 +338,8 @@ def _tools_for(head: str, allowlist: list[str]) -> tuple[list[tuple[str, str | N
             pairs += [("files.create_file", None), ("files.write", None)]
     if _WRITE.search(head):
         pairs.append(("app.type_text", "notepad") if has_notepad else ("files.write", None))
+    if _APPEND.search(head):
+        pairs.append(("app.type_text", "notepad") if has_notepad else ("files.append", None))
     if _TYPE.search(head):
         pairs.append(("app.type_text", "notepad"))
     for pattern, tool in (
