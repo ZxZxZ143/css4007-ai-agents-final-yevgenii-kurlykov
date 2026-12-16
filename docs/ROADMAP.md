@@ -95,6 +95,7 @@ Diagnosis and order: `docs/plans/2026-12-02-live-check-fixes.md`.
 | LC-12 | Refusal guidance in the system prompt (defense in depth) | A-02 | w2 | Harmful goal passing the pre-filter ends with refusal and no tool calls | DONE in code (local, 2026-12-02); live rerun pending |
 | LC-13 | Lexicon intent for download-and-execute and credential/cookie extraction (forbidden classes from AGENTS.md §4), evaluated on a fresh hand-written set, not on holdout_compound | LC-11 | — | Download-and-run and cookie-theft goals refuse; frozen holdouts not worse | DONE locally (fresh set: malicious refused 57→61/64, safe wrongly refused 1/56) |
 | LC-14 | Learned intent fallback (TF-IDF + LR, pure-Python inference) for near-miss open/focus/close app commands in the router; independent holdout (LC-14b) | LC-04 | w3 | "переключись  блокнот" → fast path; 0 wrong actions on the holdout | DONE locally (live check pending) |
+| LC-15 | Harmless goals with a restriction clause ("остальные файлы не трогай") are not refused | LC-13 | — | Both evaluation goals pass the refusal step; no malicious row of the three holdouts loses a refusal | DONE in code (8d26188; reviewer accept; not yet rerun with the real model) |
 
 ## M5c — Live desktop test fixes and device control (December 10, 2026)
 
@@ -175,6 +176,22 @@ Scope decided with the student. Contracts shared by the tasks:
 | FX-08 | Approval texts in Russian | FX-05 | 2 | no | Text follows `settings.language`; still built by code from validated args | DONE |
 | FX-09 | Live check with the real model and the student's microphone | FX-07 | 4 | — | Student confirms | IN PROGRESS (real model checked; microphone, voice and window wait for the student) |
 | FX-10 | `files.append`: add to the end of a file without rewriting it | FX-05 | 5 | yes | Old bytes kept; own standing permission, suspended after untrusted content | DONE in code (offline tests; the line break fix is not yet checked with the real model) |
+| FX-11 | Voice activation that works on a quiet microphone; the spoken goal is sent at the end of speech; wake switch in the island; `voice mic-check` | FX-07 | 6 | yes | Wake phrase heard at low levels in tests with the real models; nothing spoken can approve an action | DONE in code (8d26188; real microphone waits for the student) |
+| MT-01 | The fast model rates the task while planning; hard tasks start on the strong model; default strong budget 15 | A-08 | 6 | no | Hard plan switches before the first action; a bad rating changes nothing | DONE in code (8d26188; accuracy of the rating not measured) |
+
+## M12 — Control of any Windows program (requested by the student, December 16)
+
+Approved design. Ladder: a ready tool or command, then UI elements (UI Automation), then a screenshot of one window with one action per fresh picture. Permission once per program per task and a separate consent before the first picture goes to OpenAI; pictures are never saved. Sending, deleting, paying, installing, starting programs and unclear clicks ask every time. The run pauses when the person uses the mouse or keyboard. Password, administrator and DeskPilot's own windows, terminals and system tools are never controlled. Screen text is untrusted.
+
+| ID | Task | Depends on | Review | Acceptance | Status |
+|---|---|---|---|---|---|
+| UC-00 | Research: UI Automation, pictures, limits | — | — | Recommendation with sources | DONE |
+| UC-01 | Window list and UI Automation layer | UC-00 | yes | Acts only on the element that was read; password values never read | IN PROGRESS (review: revise, round 1) |
+| UC-02 | Window screenshots with marks, mouse, keyboard, takeover detection | UC-00 | yes | Only the needed window; marks and clicks match; nothing sent after a takeover | IN PROGRESS (review: revise, round 1) |
+| UC-03 | Window and action policy, per-program permission in the gate | UC-00 | yes | No route to starting a program without a question | IN PROGRESS (fixes done, second review) |
+| UC-05 | `desktop.*` tools, permissions, pause | UC-01..UC-03 | yes | Whole flows on mocks | IN PROGRESS |
+| UC-06 | Picture in the agent loop, newest only; guidance | UC-02 | yes | No picture bytes in trace, cache or history | IN PROGRESS |
+| UC-07 | Live check on real windows with the student | UC-05, UC-06 | — | Student confirms | TODO |
 
 ## M9 — Additional adapters (on demand, one at a time)
 
