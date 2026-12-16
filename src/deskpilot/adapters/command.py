@@ -27,7 +27,6 @@ from deskpilot.command.ceilings import COMMAND_HARD_TIMEOUT_S, COMMAND_MAX_CHARS
 from deskpilot.command.classify import Classification, classify
 from deskpilot.command.parser import Parser
 from deskpilot.command.runner import ExecPlan, MockRunner, RealRunner, Runner, build_env
-from deskpilot.policy.approvals import SUMMARY_MAX
 from deskpilot.policy.paths import PathPolicy
 from deskpilot.policy.types import RiskClass
 
@@ -231,7 +230,7 @@ class CommandTools:
             if len(context) <= budget:
                 break
         text = f"{command}\n{context}"[:MAX_SUMMARY_CHARS]
-        if command not in text or len(text) > SUMMARY_MAX:
+        if command not in text:
             raise ToolError("permission", "approval text would hide the command")
         return text
 

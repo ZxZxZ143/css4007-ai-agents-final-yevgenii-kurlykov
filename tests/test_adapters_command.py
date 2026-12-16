@@ -525,7 +525,7 @@ def test_long_command_and_long_cwd_are_stored_verbatim_in_the_approval(tmp_path:
 def test_summary_refuses_when_the_approval_text_could_hide_the_command(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(command_module, "SUMMARY_MAX", 10)
+    monkeypatch.setattr(command_module, "MAX_SUMMARY_CHARS", 10)
     with pytest.raises(ToolError):
         env.tools.summary(CommandRunArgs(command=DANGEROUS_CMD))
     with pytest.raises(ToolError):

@@ -399,3 +399,9 @@ def test_a_task_before_the_statement_is_not_lost(settings: Settings, text: str, 
 def test_the_statement_itself_is_not_taken_for_a_task(settings: Settings, text: str) -> None:
     analysis = analyze_grant_phrase(text, settings)
     assert analysis is None or analysis.remainder == ""
+
+
+def test_a_long_remaining_task_is_not_cut(settings: Settings) -> None:
+    task = "создай файл a.txt с текстом " + "слово " * 150 + "конец"
+    analysis = analyze_grant_phrase(f"Файлы можно создавать без запроса. {task}", settings)
+    assert analysis is not None and analysis.remainder == task

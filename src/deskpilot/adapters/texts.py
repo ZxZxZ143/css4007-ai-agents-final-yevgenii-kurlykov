@@ -7,8 +7,9 @@ import unicodedata
 from typing import Final
 
 from deskpilot.adapters.base import Lang, ToolError, tr
+from deskpilot.limits import APPROVAL_SUMMARY_MAX
 
-SUMMARY_LIMIT: Final = 500  # ActionRequest.summary is stored up to this many characters
+SUMMARY_LIMIT: Final = APPROVAL_SUMMARY_MAX  # ActionRequest.summary keeps up to this many
 _BLANK: Final = ("Cc", "Cf", "Zl", "Zp", "Zs")
 
 

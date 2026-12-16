@@ -173,7 +173,7 @@ class ActionRequest(_Validated):
     args: dict[str, Any] = Field(default_factory=dict)
     paths: tuple[str, ...] = ()
     provenance: frozenset[ProvenanceFlag] = frozenset()
-    summary: str = Field(default="", max_length=500)
+    summary: str = Field(default="", max_length=limits.APPROVAL_SUMMARY_MAX)
 
     _canonical: str = PrivateAttr(default="")
     _fingerprint: str = PrivateAttr(default="")

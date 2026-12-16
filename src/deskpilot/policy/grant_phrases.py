@@ -281,7 +281,7 @@ def _remainder(parts: list[str]) -> str:
         text = text.strip(" ,;:.-")
         if any(c.isalnum() for c in text):
             cleaned.append(text)
-    return " ".join(cleaned)[:500]
+    return " ".join(cleaned)
 
 
 def _folders(

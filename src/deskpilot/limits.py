@@ -156,3 +156,6 @@ GRANT_APP_TOOLS: Final[frozenset[str]] = frozenset({"app.type_text", "app.close"
 
 MAX_GRANTS: Final = 50
 MAX_GRANTS_FILE_BYTES: Final = 64 * 1024
+
+# Approval text: two paths of the longest legal length (1024) and the words around them.
+APPROVAL_SUMMARY_MAX: Final = 2400

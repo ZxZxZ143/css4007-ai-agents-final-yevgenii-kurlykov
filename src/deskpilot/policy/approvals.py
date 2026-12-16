@@ -26,12 +26,13 @@ from typing import Final, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from deskpilot.limits import APPROVAL_SUMMARY_MAX
 from deskpilot.policy.types import ActionRequest, ApprovalChannel
 
 TEXT_TTL_S: Final = 120
 VOICE_TTL_S: Final = 30
 VOICE_MIN_CONFIDENCE: Final = 0.8
-SUMMARY_MAX: Final = 600
+SUMMARY_MAX: Final = APPROVAL_SUMMARY_MAX
 
 
 class ApprovalStatus(StrEnum):
