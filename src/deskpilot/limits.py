@@ -182,3 +182,14 @@ MAX_GRANTS_FILE_BYTES: Final = 64 * 1024
 
 # Approval text: two paths of the longest legal length (1024) and the words around them.
 APPROVAL_SUMMARY_MAX: Final = 2400
+
+# Desktop control caps (adapters/desktop*.py). Per run, not configurable.
+DESKTOP_MAX_ACTIONS: Final = 40  # act, set_text, scroll, click, type and key together
+DESKTOP_MAX_PICTURES: Final = 25  # desktop.look
+DESKTOP_MAX_LISTINGS: Final = 40  # desktop.elements
+DESKTOP_MAX_WINDOWS: Final = 25  # windows in one desktop.windows answer
+DESKTOP_RESULT_CHARS: Final = 2800  # one element listing or mark list
+DESKTOP_FEW_ELEMENTS: Final = 3  # at most this many usable elements opens the picture rung
+DESKTOP_SETTLE_S: Final = 1.0  # longest wait for a window to settle after an action
+DESKTOP_QUIET_S: Final = 0.7  # mouse and keyboard quiet this long after the person answered
+DESKTOP_QUIET_MAX_S: Final = 5.0  # longest wait for that quiet

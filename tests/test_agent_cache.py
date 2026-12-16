@@ -21,6 +21,7 @@ from deskpilot.adapters import (
     ToolRegistry,
     register_browser_tools,
     register_command_tools,
+    register_desktop_tools,
     register_device_tools,
     register_file_tools,
     register_search_tools,
@@ -29,6 +30,7 @@ from deskpilot.adapters import (
     register_user_tools,
     register_window_tools,
 )
+from deskpilot.adapters.desktop_runtime import DesktopRuntime
 from deskpilot.cache import CandidateStep, RecipeCache, context_fingerprint
 from deskpilot.command.parser import PowerShellParser
 from deskpilot.fake_model import ai_tool_call
@@ -129,6 +131,7 @@ def test_tampered_recipe_cannot_bypass_the_gate(tmp_path: Path) -> None:
     register_device_tools(registry)
     register_user_tools(registry)
     register_window_tools(registry)
+    register_desktop_tools(registry, DesktopRuntime(mode="mock"))
     register_browser_tools(registry)
     register_search_tools(registry)
     register_command(registry, settings)
@@ -202,6 +205,7 @@ def test_user_denial_during_replay_stops_without_invalidating(tmp_path: Path) ->
     register_device_tools(registry)
     register_user_tools(registry)
     register_window_tools(registry)
+    register_desktop_tools(registry, DesktopRuntime(mode="mock"))
     register_browser_tools(registry)
     register_search_tools(registry)
     register_command(registry, settings)
