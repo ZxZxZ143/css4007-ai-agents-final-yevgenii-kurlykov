@@ -141,14 +141,14 @@ def test_hard_plan_with_exhausted_strong_budget_falls_back(tmp_path: Path) -> No
     assert any(p.get("fallback") for p in escalations(result))
 
 
-def test_default_strong_budget_covers_five_act_steps_of_a_hard_run(tmp_path: Path) -> None:
+def test_default_strong_budget_covers_fifteen_act_steps_of_a_hard_run(tmp_path: Path) -> None:
     root = sandbox(tmp_path)
     settings = make_settings(root)
     listing = ai_tool_call("files__list", {"path": str(root)})
-    chats = Chats(settings, fast=[rated(), finish()], strong=[listing] * 5 + [finish()])
+    chats = Chats(settings, fast=[rated(), finish()], strong=[listing] * 15 + [finish()])
     result, deps, _ = run(tmp_path, PLAIN_GOAL, chats, settings=settings)
-    assert deps.budgets.snapshot()["used"]["strong_model_calls"] == 5
-    assert len(chats.strong.received) == 5  # five act calls, then the run goes back to fast
+    assert deps.budgets.snapshot()["used"]["strong_model_calls"] == 15
+    assert len(chats.strong.received) == 15  # fifteen act calls, then the run goes back to fast
     assert result.tier.final == "fast"
 
 

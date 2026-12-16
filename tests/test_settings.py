@@ -219,7 +219,7 @@ def test_credential_templates_present() -> None:
 def test_tier_and_cache_defaults() -> None:
     s = Settings()
     assert s.strong_model_id == "gpt-5.5"
-    assert s.budgets.strong_model_calls == 5
+    assert s.budgets.strong_model_calls == 15
     assert (s.cache.enabled, s.cache.ttl_days, s.cache.max_entries) == (True, 14, 200)
 
 
