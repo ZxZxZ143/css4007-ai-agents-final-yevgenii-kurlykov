@@ -126,6 +126,19 @@ def _last_state(graph: Any, config: Any, fallback: AgentState) -> AgentState:
         return fallback
 
 
+def _close_run(deps: RunDeps) -> None:
+    """Run every closer once, each isolated from the others' errors; drop the pictures."""
+    closers = list(deps.closers)
+    deps.closers.clear()
+    for closer in closers:
+        try:
+            closer()
+        except Exception:  # one failing closer must not stop the rest
+            log.warning("a run closer failed")
+    if deps.images is not None:
+        deps.images.clear()
+
+
 def run_goal(goal: str, deps: RunDeps) -> RunResult:
     """Run `goal` to an explicit outcome. Only KeyboardInterrupt escapes."""
     state: AgentState = {}
@@ -159,4 +172,7 @@ def run_goal(goal: str, deps: RunDeps) -> RunResult:
             deps, _last_state(graph, config, state), f"internal_error:{type(exc).__name__}"
         )
     finally:
-        deps.trace.close()
+        try:
+            _close_run(deps)
+        finally:
+            deps.trace.close()
