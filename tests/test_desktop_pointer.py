@@ -574,3 +574,18 @@ def test_live_real_input_manual() -> None:
     finally:
         layer.close()
         root.destroy()
+
+
+@pytest.mark.parametrize(("swapped", "left", "right"), [(0, 0x0002, 0x0008), (1, 0x0008, 0x0002)])
+def test_a_left_click_stays_a_left_click_with_swapped_buttons(swapped, left, right):
+    from types import SimpleNamespace
+
+    from deskpilot.desktop import pointer
+
+    system = object.__new__(pointer.Win32InputSystem)  # nothing is sent: only _build is used
+    system._u = SimpleNamespace(GetSystemMetrics=lambda index: swapped if index == 23 else 0)
+    flags = [
+        system._build(pointer.MouseEvent("down", b), (0, 0, 100, 100)).u.mi.dwFlags
+        for b in ("left", "right")
+    ]
+    assert flags == [left, right]

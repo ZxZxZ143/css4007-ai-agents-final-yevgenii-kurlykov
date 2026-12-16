@@ -321,6 +321,7 @@ _MOUSEEVENTF_MOVE, _MOUSEEVENTF_WHEEL, _MOUSEEVENTF_HWHEEL = 0x1, 0x800, 0x1000
 _MOUSEEVENTF_ABSOLUTE, _MOUSEEVENTF_VIRTUALDESK = 0x8000, 0x4000
 _WH_KEYBOARD_LL, _WH_MOUSE_LL = 13, 14
 _WM_MOUSEMOVE, _WM_QUIT = 0x0200, 0x0012
+_SM_SWAPBUTTON: Final = 23
 _MOUSE_UPS: Final = frozenset({0x0202, 0x0205, 0x0208, 0x020C})  # button-up messages
 _KEY_UPS: Final = frozenset({0x0101, 0x0105})  # WM_KEYUP, WM_SYSKEYUP
 _INJECTED_MOUSE, _INJECTED_KEY = 0x03, 0x12  # LLMHF_(LOWER_IL_)INJECTED, LLKHF_*
@@ -384,7 +385,10 @@ class Win32InputSystem:
             mouse.dx, mouse.dy = to_absolute(event.x, event.y, virtual)
             mouse.dwFlags = _MOUSEEVENTF_MOVE | _MOUSEEVENTF_ABSOLUTE | _MOUSEEVENTF_VIRTUALDESK
         elif event.kind in ("down", "up"):
-            mouse.dwFlags = _MOUSE_FLAGS[(event.kind, event.button)]
+            button = event.button
+            if self._u.GetSystemMetrics(_SM_SWAPBUTTON):  # SendInput means the physical button
+                button = "left" if button == "right" else "right"
+            mouse.dwFlags = _MOUSE_FLAGS[(event.kind, button)]
         else:
             mouse.mouseData = event.delta & 0xFFFFFFFF
             mouse.dwFlags = _MOUSEEVENTF_WHEEL if event.kind == "wheel" else _MOUSEEVENTF_HWHEEL
