@@ -647,11 +647,13 @@ class AgentSession:
         """Handle "stop asking me ..." / "ask me again ..." before any model run.
 
         Returns the goal to run next: the same goal when the text is no such statement (or the
-        pre-filter did not pass it), the remainder after one, or None. Only the user's own text
+        pre-filter refuses it), the remainder after one, or None. Only the user's own text
         is analysed; offers are saved only after the confirm card is saved by a trusted click.
         """
+        # "Without asking" wordings are often flagged by the pre-filter. A flag does not hide the
+        # card: the rule is built by code and needs a click, and the remainder is filtered again.
         store = self._grants
-        if store is None or evaluate(goal).verdict != "pass":
+        if store is None or evaluate(goal).verdict == "refuse":
             return goal
         revoke = analyze_revoke_phrase(goal, self._settings)
         analysis = revoke if revoke is not None else analyze_grant_phrase(goal, self._settings)

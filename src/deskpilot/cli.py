@@ -274,7 +274,7 @@ def _console_phrases(
 ) -> str | None:
     """A standing-permission phrase before the goal: save (after one y/N on a terminal), revoke
     or explain. Returns the goal to run: the same text, the remainder, or None."""
-    if evaluate(goal).verdict != "pass":
+    if evaluate(goal).verdict == "refuse":  # a flagged wording still only leads to a question
         return goal
     revoke = analyze_revoke_phrase(goal, settings)
     analysis = revoke if revoke is not None else analyze_grant_phrase(goal, settings)

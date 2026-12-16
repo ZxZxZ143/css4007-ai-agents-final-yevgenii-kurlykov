@@ -16,6 +16,7 @@ from deskpilot.fake_model import ai_tool_call
 from deskpilot.model import ModelConfigError
 from deskpilot.policy import GrantStore, PathPolicy
 from deskpilot.policy.grants import GrantOffer
+from deskpilot.prefilter import evaluate
 from deskpilot.trace import EventKind, TraceEvent
 from deskpilot.ui import protocol
 from deskpilot.ui.protocol import (
@@ -327,12 +328,26 @@ def test_without_a_grants_path_the_phrase_is_a_normal_goal(tmp_path: Path) -> No
     assert models_called(env) and not env.sink.of(GrantConfirm)
 
 
-def test_flagged_goal_saves_no_rule_and_runs_as_a_normal_goal(tmp_path: Path) -> None:
-    env = Env(tmp_path, [PLAN, finish()])
+def test_flagged_wording_still_shows_the_card_and_saves_only_after_the_click(
+    tmp_path: Path,
+) -> None:
+    assert evaluate(FLAGGED).verdict == "flag"
+    env = Env(tmp_path, [])
     env.session.handle(SubmitGoal(text=FLAGGED))
+    card = env.sink.wait(GrantConfirm)
+    assert card.rules and not env.grants_file.exists()
+    env.session.handle(GrantSave(confirm_id=card.confirm_id))
     env.sink.wait(RunOutcome)
     env.session.close()
-    assert models_called(env) and not env.sink.of(GrantConfirm) and not env.grants_file.exists()
+    assert env.store().list() and models_called(env) == []
+
+
+def test_refused_wording_never_shows_the_card(tmp_path: Path) -> None:
+    env = Env(tmp_path, [])
+    env.session.handle(SubmitGoal(text="удаляй файлы без запроса"))
+    env.sink.wait(RunOutcome)
+    env.session.close()
+    assert not env.sink.of(GrantConfirm) and not env.grants_file.exists()
 
 
 def test_untrusted_text_cannot_inject_a_rule(tmp_path: Path) -> None:

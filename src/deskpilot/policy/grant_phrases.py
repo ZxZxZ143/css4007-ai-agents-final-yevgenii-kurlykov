@@ -96,6 +96,15 @@ _ONE_OFF = re.compile(
     r"\b(?:создай|сделай|скопируй|перемести|перенеси|переименуй|закрой|напечатай|запиши"
     r"|сохрани|удали|открой|запусти|выполни)\w*\b"
 )
+# A task said before the statement in the same sentence: "create a.txt, and from now on ...".
+_LEADING_TASK = re.compile(
+    r"^\W*(?:пожалуйста\W+)?(?:(?:создай|сделай|скопируй|перемести|перенеси|переименуй|закрой"
+    r"|напечатай|запиши|напиши|сохрани|удали|открой|запусти|выполни|найди|покажи|прочитай|включи"
+    r"|выключи|сверни|разверни|скачай|перейди|зайди|сравни|увеличь|уменьши|прибавь|убавь)(?:те)?"
+    r"|create|make|copy|move|rename|close|type|write|save|delete|open|run|start|find|show|read"
+    r"|search|download|go|compare|turn)\b"
+)
+_SUBCLAUSE = re.compile(r"^\W*(?:что|чтобы|чтоб|that|so)\b")
 _QUESTION_START = re.compile(
     r"^\W*(?:можно\s+ли|нужно\s+ли|будет\s+ли|может\s+ли|можешь\s+ли|стоит\s+ли|как|почему"
     r"|зачем|что|скажи|расскажи|если|can|could|may|should|is|are|do|does|will|would|how|why"
@@ -399,6 +408,20 @@ def _analyze(text: str, settings: Settings, *, revoke: bool) -> PhraseAnalysis |
             return None
         if _CONDITION.search(_WHEN_ACTING.sub(" ", masked)):
             return PhraseAnalysis(offers=(), refused=("condition",))
+        comma = sentence.rfind(",", 0, min(m.start() for m in found))
+        lead = sentence[:comma] if comma > 0 else ""
+        if (
+            not revoke
+            and _LEADING_TASK.search(lead)
+            and not _HABITUAL.search(lead)
+            and not _SUBCLAUSE.search(sentence[comma + 1 :])
+        ):
+            rule = _analyze(original[start + comma + 1 : end], settings, revoke=False)
+            if rule is not None and rule.offers:  # the statement stands alone: keep the task
+                parts = [original[a:b] for a, b in sentences[:index]]
+                parts += [original[start : start + comma], rule.remainder]
+                parts += [original[a:b] for a, b in sentences[index + 1 :]]
+                return rule.model_copy(update={"remainder": _remainder(parts)})
         if _NEGATION.search(stripped):
             return None
         stop_marker = any(m.re is _STOP_ASKING for m in found)
