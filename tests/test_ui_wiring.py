@@ -339,7 +339,7 @@ def test_equal_or_bad_hotkeys_are_refused(monkeypatch: pytest.MonkeyPatch, tmp_p
         assert "hotkey" in out.getvalue().lower()
 
 
-def test_real_mode_passes_the_grants_file_when_the_session_accepts_it(
+def test_only_real_mode_passes_the_grants_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     run_cli(monkeypatch, tmp_path)  # sets APPDATA
@@ -350,21 +350,16 @@ def test_real_mode_passes_the_grants_file_when_the_session_accepts_it(
             super().__init__()
             created.append({"grants_path": grants_path, **kw})
 
-    class Without(FakeSession):
-        def __init__(self, settings: object, **kw: Any) -> None:
-            super().__init__()
-            created.append(kw)
-
     factories: list[Any] = []
     monkeypatch.setattr(app, "run_ui", lambda f, **k: factories.append(f) or 0)
-    for session_class in (WithGrants, Without):
-        module = types.ModuleType("deskpilot.ui.session")
-        module.AgentSession = session_class  # type: ignore[attr-defined]
-        monkeypatch.setitem(sys.modules, "deskpilot.ui.session", module)
-        assert main(["ui", "--no-cache"]) == 0
+    module = types.ModuleType("deskpilot.ui.session")
+    module.AgentSession = WithGrants  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "deskpilot.ui.session", module)
+    for argv in (["ui", "--no-cache"], ["ui", "--no-cache", "--mock"]):
+        assert main(argv) == 0
         factories[-1]([].append)
     assert created[0]["grants_path"] == default_grants_path()
-    assert "grants_path" not in created[1]
+    assert created[1]["grants_path"] is None  # the mock desktop never uses real rules
 
 
 # ---- run_ui ----
