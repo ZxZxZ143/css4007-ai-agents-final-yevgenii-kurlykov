@@ -142,8 +142,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ui.add_argument(
         "--voice-auto-submit",
-        action="store_true",
-        help="send a spoken goal at once instead of waiting for Enter",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="send a spoken goal at once (or wait for Enter) for this start, over the settings",
     )
     ui.add_argument(
         "--voice-debug-wav",
@@ -160,6 +161,11 @@ def build_parser() -> argparse.ArgumentParser:
     voice_commands.add_parser("download", help="download and verify the pinned STT models")
     voice_commands.add_parser("status", help="show which STT models are installed")
     voice_commands.add_parser("bench", help="measure load time, RTF and peak RSS per engine")
+    mic_check = voice_commands.add_parser(
+        "mic-check", help="measure the microphone: levels, speech, wake phrase (stores no audio)"
+    )
+    mic_check.add_argument("--seconds", type=float, default=8.0, help="speech phase length")
+    mic_check.add_argument("--settings", type=Path, help="settings TOML file")
     transcribe = voice_commands.add_parser("transcribe", help="transcribe a 16 kHz mono WAV")
     transcribe.add_argument("wav", type=Path)
     transcribe.add_argument("--engine", choices=("streaming", "final", "digits"), default="final")
@@ -506,7 +512,9 @@ def _ui(args: argparse.Namespace, chat_factory: ChatFactory | None, stdout: Text
 
             voice = VoiceOptions(
                 language=settings.language,
-                auto_submit=args.voice_auto_submit,
+                auto_submit=settings.voice_auto_submit
+                if args.voice_auto_submit is None
+                else args.voice_auto_submit,
                 debug_wav=args.voice_debug_wav,
                 wake_enabled=wake_on,
                 wake_phrase=settings.wake_phrase,
@@ -557,6 +565,10 @@ def _voice(args: argparse.Namespace, stdout: TextIO) -> int:
     from deskpilot.voice import bench, models, stt
 
     command = args.voice_command
+    if command == "mic-check":
+        from deskpilot.voice import mic_check
+
+        return mic_check.run(args.seconds, args.settings, stdout)
     if command == "status":
         print(f"models dir: {models.models_dir()}", file=stdout)
         for spec in models.MANIFEST:

@@ -182,6 +182,7 @@ class SettingsService:
             wake_enabled=settings.wake_enabled,
             wake_phrase=settings.wake_phrase,
             speech_enabled=settings.speech_enabled,
+            voice_auto_submit=settings.voice_auto_submit,
         )
         sandbox = self._effective.sandbox_dir
         return protocol.SettingsState(
@@ -254,6 +255,7 @@ class SettingsService:
                 wake_enabled=values.wake_enabled,
                 wake_phrase=values.wake_phrase.strip(),
                 speech_enabled=values.speech_enabled,
+                voice_auto_submit=values.voice_auto_submit,
             )
             raw["approvals"] = {
                 **_table(raw, "approvals"),
@@ -274,6 +276,18 @@ class SettingsService:
         except OSError:
             return _error("Не удалось сохранить файл настроек")
         return self._state(settings, values.hotkey, values.stop_hotkey, True)
+
+    def set_wake_enabled(self, enabled: bool) -> Settings:
+        """Save only `wake_enabled` (atomic); everything else in the file stays as it is."""
+        with self._lock:
+            raw = self._read_raw()
+            raw["wake_enabled"] = enabled
+            settings = Settings.from_mapping(raw)
+            try:
+                write_atomic(self._path, dump_toml(raw))
+            except OSError as exc:
+                raise SettingsError("не удалось сохранить файл настроек") from exc
+            return settings
 
     def _read_raw(self) -> dict[str, Any]:
         if not self._path.is_file():
@@ -326,6 +340,14 @@ class SettingsWindow:
         self._on_saved = on_saved
         self._lock = threading.Lock()
         self._window: Any = None
+        self._pump: Any = None
+
+    def notify(self, event: protocol.UiEvent) -> None:
+        """Tell an open settings window something changed outside it (the island's wake switch)."""
+        with self._lock:
+            pump = self._pump
+        if pump is not None:
+            pump.push(event)
 
     def open(self) -> None:
         from deskpilot.ui.app import EventPump
@@ -354,10 +376,12 @@ class SettingsWindow:
             bridge.attach = lambda: pump.attach(window.evaluate_js)
             window.events.closed += self._closed
             self._window = window
+            self._pump = pump
 
     def close(self) -> None:
         with self._lock:
             window, self._window = self._window, None
+            self._pump = None
         if window is not None:
             with contextlib.suppress(Exception):
                 window.destroy()
@@ -365,3 +389,4 @@ class SettingsWindow:
     def _closed(self) -> None:
         with self._lock:
             self._window = None
+            self._pump = None

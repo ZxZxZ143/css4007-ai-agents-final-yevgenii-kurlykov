@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from deskpilot.voice.audio import CHUNK_S, SAMPLE_RATE
+from deskpilot.voice.audio import CHUNK_S, SAMPLE_RATE, LevelTracker, rms_of
 from deskpilot.voice.stt import StreamingRecognizer
 
 if TYPE_CHECKING:
@@ -33,9 +33,6 @@ MUTE_TAIL_S = 0.4  # after DeskPilot stops speaking, its own echo is still in th
 PREROLL_S = 0.4
 END_SILENCE_S = 0.7
 MAX_WAIT_UTTERANCE_S = 10.0  # also the size of the controller's ring buffer
-GATE_MIN = 0.008
-GATE_RATIO = 2.5
-_FLOOR_ALPHA = 0.05
 
 _WORD = re.compile(r"[a-zа-яё]+", re.IGNORECASE)
 _LETTERS = re.compile(r"^[a-zа-яё\s\-]+$", re.IGNORECASE)
@@ -226,7 +223,7 @@ class WakeDetector:
         self._clock = clock
         self._mute_depth = 0
         self._mute_until = 0.0
-        self._floor = 0.0
+        self._level = LevelTracker()
         self._preroll: deque[tuple[int, np.ndarray]] = deque(maxlen=round(PREROLL_S / CHUNK_S))
         self._fed = 0
         self._clear()
@@ -237,8 +234,6 @@ class WakeDetector:
         self._utt_start = 0
         self._quiet_s = 0.0
         self._elapsed_s = 0.0
-        self._loud_sum = 0.0
-        self._loud_n = 0
         self._last_text = ""
 
     # -- mute -----------------------------------------------------------------
@@ -262,6 +257,11 @@ class WakeDetector:
     def muted(self) -> bool:
         return self._mute_depth > 0 or self._clock() < self._mute_until
 
+    @property
+    def floor(self) -> float | None:
+        """The room level measured while waiting (never from speech); seeds the next capture."""
+        return self._level.floor
+
     # -- audio ----------------------------------------------------------------
 
     def reset(self) -> None:
@@ -272,8 +272,6 @@ class WakeDetector:
         self._fed = 0
 
     def feed(self, chunk: np.ndarray) -> WakeMatch | None:
-        import numpy
-
         start = self._fed
         self._fed += len(chunk)
         if self.muted:
@@ -283,21 +281,14 @@ class WakeDetector:
             self._preroll.clear()
             return None
         seconds = len(chunk) / SAMPLE_RATE
-        rms = (
-            float(numpy.sqrt(numpy.mean(numpy.square(chunk, dtype="float64")))) if len(chunk) else 0
-        )
-        loud = rms >= max(GATE_MIN, GATE_RATIO * self._floor)
+        loud = self._level.observe(rms_of(chunk))
         if not self._active:
             if not loud:
-                self._floor += _FLOOR_ALPHA * (rms - self._floor)
                 self._preroll.append((start, chunk))
                 return None
             self._begin(start)
         self._elapsed_s += seconds
         self._quiet_s = 0.0 if loud else self._quiet_s + seconds
-        if loud:
-            self._loud_sum += rms
-            self._loud_n += 1
         if not self._skip:
             self._recognizer.accept(chunk)
             text = self._recognizer.partial()
@@ -325,8 +316,6 @@ class WakeDetector:
         """The utterance is over: one last look at the final text, then reset the stream."""
         final = self._recognizer.final().text
         hit = None if self._skip else self.matcher.find(final)
-        if self._elapsed_s >= MAX_WAIT_UTTERANCE_S and self._loud_n:
-            self._floor = self._loud_sum / self._loud_n  # steady noise: raise the gate
         start = self._utt_start
         self._clear()
         if hit is None:

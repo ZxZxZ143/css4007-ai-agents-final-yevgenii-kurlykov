@@ -35,6 +35,26 @@ const T = {
         gSaved: "Rule saved", gCancelled: "Rule not saved", gLate: "Offer closed: time ran out" },
 };
 const tr = k => (T[lang] || T.ru)[k];
+const WAKE = {
+  ru: { none: "Голос недоступен", off: "Фраза выкл", loading: "Загрузка…", waiting: "Жду «{p}»", listening: "Слушаю", error: "Ошибка микрофона", unavailable: "Недоступно",
+        t_off: "Прослушивание фразы «{p}» выключено. Нажмите, чтобы включить: микрофон будет открыт, пока вы не выключите.",
+        t_on: "Слушаю фразу «{p}». Нажмите, чтобы выключить и закрыть микрофон.", t_none: "Голосовой ввод не запущен" },
+  en: { none: "Voice unavailable", off: "Phrase off", loading: "Loading…", waiting: "Waiting for “{p}”", listening: "Listening", error: "Microphone error", unavailable: "Unavailable",
+        t_off: "Listening for “{p}” is off. Click to turn it on: the microphone stays open until you turn it off.",
+        t_on: "Listening for “{p}”. Click to turn it off and close the microphone.", t_none: "Voice input is not running" },
+};
+let wake = null; // last wake_state event from Python
+function renderWake() {
+  const t = WAKE[lang] || WAKE.ru, btn = $("#wake-btn"), dot = $("#wake-dot");
+  const st = wake ? wake.state : "none", p = wake && wake.phrase ? wake.phrase : "Джарвис";
+  const label = (t[st] || t.none).replace("{p}", p);
+  $("#wake-text").textContent = label;
+  btn.dataset.wake = dot.dataset.wake = st;
+  btn.disabled = !wake;
+  btn.setAttribute("aria-pressed", String(!!(wake && wake.enabled)));
+  const why = wake && wake.message ? " " + wake.message : "";
+  btn.title = dot.title = !wake ? t.t_none : (st === "off" ? t.t_off : st === "error" || st === "unavailable" ? label + "." + why + " " + (wake.enabled ? t.t_on : t.t_off) : t.t_on).replace("{p}", p);
+}
 let epoch = 0;       // bumped on "new dialog" to cancel running text streams
 const voice = { on: false, state: "idle", purpose: "goal" }; // mirrors the Python controller
 const VOICE_PLACEHOLDER = { loading: "Загружаю голосовую модель…", listening: "Слушаю…", transcribing: "Распознаю…" };
@@ -300,8 +320,10 @@ function toggleMic(e) {
   if (voice.state === "listening") send({ type: "voice_stop" });
   else if (voice.state !== "idle") send({ type: "voice_cancel" });
   else if (approval && approval.voice) send({ type: "voice_start", purpose: "approval", approval_id: approval.id });
-  else if (!running) send({ type: "voice_start", purpose: "goal" });
+  else if (!running || question) send({ type: "voice_start", purpose: "goal" });
 }
+let voiceDraft = null; // what the person had typed when the microphone opened
+let voiceSent = ""; // the text the microphone already sent: never sent a second time from the field
 function approvalNote(text) {
   if (!approval) return;
   const old = approval.card.querySelector(".ap-note");
@@ -314,6 +336,7 @@ function submitInput() {
     if (text && voice.state === "idle") { answerQuestion({ isTrusted: true }, question.id, text); input.value = ""; }
     return;
   }
+  if (text && text === voiceSent) { input.value = ""; return; }
   if (!text || running || voice.state !== "idle") return;
   send({ type: "submit_goal", text }).then(err => { if (err) setSub("ошибка команды", "var(--err)"); });
   input.value = ""; input.classList.remove("partial");
@@ -321,7 +344,8 @@ function submitInput() {
 
 /* ---------- events from Python ---------- */
 const handlers = {
-  ready(e) { lang = e.language === "en" ? "en" : "ru"; setSub(e.mode === "mock" ? "готов · mock" : "готов"); if (!running) setState("idle"); },
+  wake_state(e) { wake = e; renderWake(); },
+  ready(e) { lang = e.language === "en" ? "en" : "ru"; renderWake(); setSub(e.mode === "mock" ? "готов · mock" : "готов"); if (!running) setState("idle"); },
   run_started(e) {
     setRunning(true); addUser(e.goal); setSub("думает…", "var(--accent)");
     setThinking("Думаю…", ""); setState("thinking");
@@ -351,8 +375,14 @@ const handlers = {
   },
   voice_state(e) {
     voice.state = e.state; voice.purpose = e.purpose;
-    if (e.state === "listening" && e.purpose === "goal") { input.value = ""; input.classList.add("partial"); }
-    if (e.state === "idle") input.classList.remove("partial");
+    if (e.state === "listening" && e.purpose === "goal") {
+      if (voiceDraft === null) voiceDraft = input.classList.contains("partial") ? "" : input.value; // keep a typed draft
+      input.value = ""; input.classList.add("partial");
+    }
+    if (e.state === "idle") {
+      input.classList.remove("partial");
+      if (voiceDraft !== null) { input.value = voiceDraft; voiceDraft = null; } // nothing was sent: the draft comes back
+    }
     refreshInput();
     if (e.state === "idle" && e.message) setSub(e.message, "var(--muted)");
     else if (e.state !== "idle") setSub(VOICE_PLACEHOLDER[e.state].replace("…", ""), "var(--accent)");
@@ -362,7 +392,10 @@ const handlers = {
   voice_final(e) {
     if (e.purpose === "approval") { approvalNote("Услышано: «" + e.text + "»"); return; }
     input.classList.remove("partial");
-    input.value = e.submitted ? "" : e.text;
+    voiceSent = e.submitted ? e.text.trim() : "";
+    const draft = voiceDraft && voiceDraft.trim() !== e.text.trim() ? voiceDraft : "";
+    voiceDraft = null;
+    input.value = e.submitted ? draft : (draft ? draft + " " : "") + e.text;
     if (!e.submitted) setTimeout(() => input.focus(), 60); // Enter or the send button submits
   },
   outcome(e) {
@@ -398,11 +431,13 @@ window.deskpilot = {
 };
 
 /* ---------- user input ---------- */
+input.addEventListener("input", () => { voiceSent = ""; }); // a typed edit is a new text
 input.addEventListener("keydown", e => {
   if (e.key === "Enter" && !e.isComposing) submitInput();
 });
 $("#send-btn").onclick = e => { if (e.isTrusted) submitInput(); };
 $("#mic-btn").onclick = toggleMic;
+$("#wake-btn").onclick = e => { if (e.isTrusted && wake) send({ type: "set_wake", enabled: !wake.enabled }); };
 $("#collapse").onclick = collapse;
 $("#speak-stop").onclick = e => { if (e.isTrusted) send({ type: "stop_speech" }); };
 $("#open-settings").onclick = e => { if (e.isTrusted) send({ type: "open_settings" }); };

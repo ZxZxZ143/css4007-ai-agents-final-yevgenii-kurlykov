@@ -107,7 +107,7 @@ class Rig:
 
 
 def test_goal_flow_shows_states_partial_and_final_without_submitting() -> None:
-    rig = Rig()
+    rig = Rig(options=VoiceOptions(auto_submit=False))
     rig.start()
     final = rig.events.wait(protocol.VoiceFinal)
     rig.idle()

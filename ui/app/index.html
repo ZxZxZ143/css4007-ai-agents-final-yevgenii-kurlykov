@@ -18,6 +18,7 @@
 <div id="island" data-state="idle" role="region" aria-label="DeskPilot">
   <div class="view v-idle on" data-view="idle">
     <div class="orb"></div><div class="ready" title="Готов"></div>
+    <i class="wake-dot" id="wake-dot" data-wake="off" aria-hidden="true"></i>
   </div>
 
   <div class="view v-think" data-view="thinking">
@@ -41,6 +42,9 @@
         <div class="sub" id="ch-sub"><i></i>готов</div>
       </div>
       <div class="sp"></div>
+      <button class="wake-btn" id="wake-btn" data-wake="off" disabled aria-pressed="false" title="Голос недоступен">
+        <i></i><span id="wake-text">Голос недоступен</span>
+      </button>
       <button class="speak-btn" id="speak-stop" title="Остановить озвучивание" aria-label="Остановить озвучивание" hidden>
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4zM17 9l4 6M21 9l-4 6"/></svg>
       </button>
