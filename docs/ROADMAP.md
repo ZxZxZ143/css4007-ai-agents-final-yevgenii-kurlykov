@@ -183,6 +183,8 @@ Scope decided with the student. Contracts shared by the tasks:
 
 Approved design. Ladder: a ready tool or command, then UI elements (UI Automation), then a screenshot of one window with one action per fresh picture. Permission once per program per task and a separate consent before the first picture goes to OpenAI; pictures are never saved. Sending, deleting, paying, installing, starting programs and unclear clicks ask every time. The run pauses when the person uses the mouse or keyboard. Password, administrator and DeskPilot's own windows, terminals and system tools are never controlled. Screen text is untrusted.
 
+Decision (student, December 16): a request flagged by the pre-filter keeps the once-per-program permission; sending, deleting and other dangerous actions still ask every time.
+
 | ID | Task | Depends on | Review | Acceptance | Status |
 |---|---|---|---|---|---|
 | UC-00 | Research: UI Automation, pictures, limits | — | — | Recommendation with sources | DONE |
