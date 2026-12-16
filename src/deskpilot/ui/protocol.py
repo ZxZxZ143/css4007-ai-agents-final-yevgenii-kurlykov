@@ -9,7 +9,15 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    TypeAdapter,
+    model_validator,
+)
 
 GOAL_MAX = 2000
 TEXT_MAX = 4000
@@ -168,7 +176,18 @@ class SettingsValues(_Msg):
     approvals_modify: str = Field(max_length=8)
     approvals_dangerous: str = Field(max_length=8)
     hotkey: str = Field(min_length=1, max_length=40)
+    stop_hotkey: str = Field(min_length=1, max_length=40)
     command_timeout_s: StrictInt
+    wake_enabled: StrictBool
+    wake_phrase: str = Field(max_length=100)
+    speech_enabled: StrictBool
+
+
+class GrantRow(_Msg):
+    """One standing permission as shown in the settings window: its id and a text built by code."""
+
+    id: str = Field(max_length=40)
+    text: str = Field(max_length=1500)
 
 
 class SettingsState(_Msg):
@@ -177,6 +196,8 @@ class SettingsState(_Msg):
     allowed_roots: tuple[str, ...] = Field(max_length=50)  # read-only in v1
     sandbox_dir: str | None
     timeout_max_s: int
+    grants: tuple[GrantRow, ...] = Field(default=(), max_length=50)
+    voice_note: str = Field(default="", max_length=300)  # what hands-free listening still needs
     saved: bool = False
 
 
@@ -254,6 +275,17 @@ class SaveSettings(_Msg):
     values: SettingsValues
 
 
+class RemoveGrant(_Msg):
+    """Settings window only: delete one standing permission. Rules can never be added here."""
+
+    type: Literal["remove_grant"] = "remove_grant"
+    grant_id: str = Field(min_length=1, max_length=40)
+
+
+class ClearGrants(_Msg):
+    type: Literal["clear_grants"] = "clear_grants"
+
+
 class VoiceStart(_Msg):
     """Open the microphone. Carries no transcript: the answer to an approval is built in Python."""
 
@@ -292,6 +324,8 @@ UiCommand = Annotated[
     | NewSession
     | OpenSettings
     | SaveSettings
+    | RemoveGrant
+    | ClearGrants
     | VoiceStart
     | VoiceStop
     | VoiceCancel,

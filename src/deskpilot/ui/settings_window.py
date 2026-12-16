@@ -1,18 +1,22 @@
 """Minimal settings: validation and atomic save (pure Python) plus the second pywebview window.
 
-The page only sends `open_settings` and `save_settings`. Every value is validated here with the
-real `Settings` model, so a hard ceiling can never be relaxed: the page cannot send allowed
-roots or any other budget, `approvals.dangerous` cannot be `none` and the command timeout is
-capped by `HARD_MAX`. Invalid input saves nothing and returns a `SettingsError` event.
+The page only sends `open_settings`, `save_settings`, `remove_grant` and `clear_grants`. Every
+value is validated here with the real `Settings` model, so a hard ceiling can never be relaxed:
+the page cannot send allowed roots or any other budget, `approvals.dangerous` cannot be
+`none` and the command timeout is capped by `HARD_MAX`. Invalid input saves nothing and
+returns a `SettingsError` event. Standing permissions are listed with a description built by
+code; they can be deleted here, never added or changed (only the approval card creates them).
 
 How a saved change takes effect: the file is the source of truth. The island swaps its session
-for a new one built from the file at the next goal (never in the middle of a run). The hotkey
-lives in `ui.toml` next to the settings file and applies after the next start.
+for a new one built from the file at the next goal (never in the middle of a run). The wake
+phrase and speech apply at once through `on_saved`. The hotkeys live in `ui.toml` next to the
+settings file and apply after the next start.
 """
 
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import json
 import os
 import re
@@ -25,11 +29,15 @@ from typing import Any
 from pydantic import ValidationError
 
 from deskpilot.limits import HARD_MAX
+from deskpilot.policy import GrantStore, PathPolicy
+from deskpilot.policy.grants import GrantError
 from deskpilot.settings import Settings, SettingsError, load_settings
 from deskpilot.ui import protocol, win32
+from deskpilot.voice import models
+from deskpilot.voice.wake import validate_phrase
 
 SETTINGS_TITLE = "DeskPilot Settings"
-SETTINGS_SIZE = (520, 680)
+SETTINGS_SIZE = (520, 860)
 UI_DIR = Path(__file__).resolve().parents[3] / "ui" / "app"
 TIMEOUT_MAX_S = HARD_MAX["command_timeout_s"]
 _MESSAGE_MAX = 500
@@ -40,10 +48,10 @@ def prefs_path(settings_path: Path) -> Path:
     return settings_path.with_name("ui.toml")
 
 
-def load_hotkey(path: Path) -> str | None:
-    """The saved hotkey, or None when missing or invalid."""
+def load_hotkey(path: Path, key: str = "hotkey") -> str | None:
+    """The saved hotkey (`hotkey` or `stop_hotkey`), or None when missing or invalid."""
     try:
-        value = tomllib.loads(path.read_text(encoding="utf-8")).get("hotkey")
+        value = tomllib.loads(path.read_text(encoding="utf-8")).get(key)
         if isinstance(value, str):
             win32.parse_hotkey(value)
             return value
@@ -96,6 +104,18 @@ def write_atomic(path: Path, text: str) -> None:
         temp.unlink(missing_ok=True)
 
 
+def voice_note() -> str:
+    """What hands-free listening still lacks, in the voice modules' words ('' when ready)."""
+    if any(importlib.util.find_spec(m) is None for m in ("numpy", "sounddevice", "sherpa_onnx")):
+        return (
+            "sherpa-onnx is missing: run `uv sync --extra voice`, then `deskpilot voice download`"
+        )
+    spec = models.spec_for("streaming")
+    if not models.is_installed(spec):
+        return f"model missing: {models.model_path(spec.key)} (run `deskpilot voice download`)"
+    return ""
+
+
 def _error(message: str) -> protocol.SettingsError:
     return protocol.SettingsError(message=message[:_MESSAGE_MAX])
 
@@ -103,17 +123,47 @@ def _error(message: str) -> protocol.SettingsError:
 class SettingsService:
     """Reads and saves the editable settings of one settings file."""
 
-    def __init__(self, path: Path, effective: Settings, default_hotkey: str) -> None:
+    def __init__(
+        self,
+        path: Path,
+        effective: Settings,
+        default_hotkey: str,
+        default_stop_hotkey: str,
+        grants_path: Path | None = None,
+    ) -> None:
         self._path = path
         self._effective = effective  # shown read-only: allowed roots and sandbox
         self._default_hotkey = default_hotkey
+        self._default_stop_hotkey = default_stop_hotkey
+        self._grants_path = grants_path
+        self._store: GrantStore | None = None
         self._lock = threading.Lock()
 
     def state(self, *, saved: bool = False) -> protocol.SettingsState:
         settings = load_settings(self._path).settings if self._path.is_file() else Settings()
-        return self._state(settings, load_hotkey(prefs_path(self._path)), saved)
+        prefs = prefs_path(self._path)
+        return self._state(settings, load_hotkey(prefs), load_hotkey(prefs, "stop_hotkey"), saved)
 
-    def _state(self, settings: Settings, hotkey: str | None, saved: bool) -> protocol.SettingsState:
+    def _grant_store(self) -> GrantStore | None:
+        if self._grants_path is None:
+            return None
+        if self._store is None:
+            paths = PathPolicy(
+                self._effective.allowed_roots,
+                self._effective.sandbox_dir,
+                settings_dir=self._path.parent,
+            )
+            self._store = GrantStore(self._grants_path, paths)
+        return self._store
+
+    def _state(
+        self, settings: Settings, hotkey: str | None, stop_hotkey: str | None, saved: bool
+    ) -> protocol.SettingsState:
+        store = self._grant_store()
+        grants = tuple(
+            protocol.GrantRow(id=g.id, text=g.offer().describe(settings.language))
+            for g in (store.list() if store else ())
+        )
         values = protocol.SettingsValues(
             language=settings.language,
             model_id=settings.model_id,
@@ -121,7 +171,11 @@ class SettingsService:
             approvals_modify=settings.approvals.modify,
             approvals_dangerous=settings.approvals.dangerous,
             hotkey=hotkey or self._default_hotkey,
+            stop_hotkey=stop_hotkey or self._default_stop_hotkey,
             command_timeout_s=settings.budgets.command_timeout_s,
+            wake_enabled=settings.wake_enabled,
+            wake_phrase=settings.wake_phrase,
+            speech_enabled=settings.speech_enabled,
         )
         sandbox = self._effective.sandbox_dir
         return protocol.SettingsState(
@@ -129,32 +183,53 @@ class SettingsService:
             allowed_roots=tuple(str(p) for p in self._effective.allowed_roots),
             sandbox_dir=str(sandbox) if sandbox else None,
             timeout_max_s=TIMEOUT_MAX_S,
+            grants=grants,
+            voice_note=voice_note(),
             saved=saved,
         )
 
     def handle(self, command: object) -> protocol.SettingsState | protocol.SettingsError:
-        """`open_settings` returns the state; `save_settings` validates, saves, returns it."""
+        """`open_settings` returns the state; `save_settings` validates, saves, returns it.
+
+        `remove_grant` and `clear_grants` delete standing permissions and return the new state.
+        """
         try:
             parsed = protocol.parse_command(command)
         except ValidationError:
             return _error("Недопустимые значения настроек")
-        if isinstance(parsed, protocol.OpenSettings):
-            try:
-                return self.state()
-            except SettingsError as exc:
-                return _error(f"Файл настроек не читается: {exc}")
         if isinstance(parsed, protocol.SaveSettings):
             with self._lock:
                 return self._save(parsed.values)
-        return _error("Недопустимая команда")
+        if isinstance(parsed, protocol.RemoveGrant | protocol.ClearGrants):
+            store = self._grant_store()
+            if store is None:
+                return _error("Постоянные разрешения недоступны")
+            try:
+                if isinstance(parsed, protocol.RemoveGrant):
+                    store.remove(parsed.grant_id)
+                else:
+                    store.clear()
+            except GrantError:
+                return _error("Не удалось изменить список разрешений")
+        elif not isinstance(parsed, protocol.OpenSettings):
+            return _error("Недопустимая команда")
+        try:
+            return self.state()
+        except SettingsError as exc:
+            return _error(f"Файл настроек не читается: {exc}")
 
     def _save(
         self, values: protocol.SettingsValues
     ) -> protocol.SettingsState | protocol.SettingsError:
         try:
-            win32.parse_hotkey(values.hotkey)
+            keys = [win32.parse_hotkey(spec) for spec in (values.hotkey, values.stop_hotkey)]
         except ValueError as exc:
             return _error(f"Горячая клавиша: {exc}")
+        if keys[0] == keys[1]:
+            return _error("Горячие клавиши должны различаться")
+        phrase = validate_phrase(values.wake_phrase, "en" if values.language == "en" else "ru")
+        if not phrase.ok:
+            return _error(f"Фраза активации: {phrase.reason}")
         if not 1 <= values.command_timeout_s <= TIMEOUT_MAX_S:
             return _error(f"Таймаут команды: от 1 до {TIMEOUT_MAX_S} с")
         try:
@@ -163,6 +238,9 @@ class SettingsService:
                 language=values.language,
                 model_id=values.model_id,
                 strong_model_id=values.strong_model_id,
+                wake_enabled=values.wake_enabled,
+                wake_phrase=values.wake_phrase.strip(),
+                speech_enabled=values.speech_enabled,
             )
             raw["approvals"] = {
                 **_table(raw, "approvals"),
@@ -178,10 +256,11 @@ class SettingsService:
             return _error(str(exc))
         try:
             write_atomic(self._path, dump_toml(raw))
-            write_atomic(prefs_path(self._path), dump_toml({"hotkey": values.hotkey}))
+            hotkeys = {"hotkey": values.hotkey, "stop_hotkey": values.stop_hotkey}
+            write_atomic(prefs_path(self._path), dump_toml(hotkeys))
         except OSError:
             return _error("Не удалось сохранить файл настроек")
-        return self._state(settings, values.hotkey, True)
+        return self._state(settings, values.hotkey, values.stop_hotkey, True)
 
     def _read_raw(self) -> dict[str, Any]:
         if not self._path.is_file():
@@ -204,7 +283,7 @@ class SettingsBridge:
         self,
         service: SettingsService,
         push: Callable[[protocol.UiEvent], None],
-        on_saved: Callable[[], None],
+        on_saved: Callable[[protocol.SettingsValues], None],
     ) -> None:
         self._service = service
         self._push = push
@@ -214,7 +293,8 @@ class SettingsBridge:
     def send(self, command: object) -> str:
         event = self._service.handle(command)
         if isinstance(event, protocol.SettingsState) and event.saved:
-            self._on_saved()
+            with contextlib.suppress(Exception):  # a failed apply must not hide the saved state
+                self._on_saved(event.values)
         self._push(event)
         return ""
 
@@ -226,7 +306,9 @@ class SettingsBridge:
 class SettingsWindow:
     """Opens (or raises) the settings window. pywebview is imported only when it opens."""
 
-    def __init__(self, service: SettingsService, on_saved: Callable[[], None]) -> None:
+    def __init__(
+        self, service: SettingsService, on_saved: Callable[[protocol.SettingsValues], None]
+    ) -> None:
         self._service = service
         self._on_saved = on_saved
         self._lock = threading.Lock()

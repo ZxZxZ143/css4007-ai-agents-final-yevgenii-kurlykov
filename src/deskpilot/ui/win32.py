@@ -40,7 +40,7 @@ _WM_HOTKEY, _WM_QUIT = 0x0312, 0x0012
 MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, _MOD_NOREPEAT = 0x1, 0x2, 0x4, 0x8, 0x4000
 
 _MODIFIERS = {"ctrl": MOD_CONTROL, "alt": MOD_ALT, "shift": MOD_SHIFT, "win": MOD_WIN}
-_NAMED_KEYS = {"space": 0x20, "esc": 0x1B, "enter": 0x0D}
+_NAMED_KEYS = {"space": 0x20, "esc": 0x1B, "enter": 0x0D, "backspace": 0x08}
 
 
 class Win32Unavailable(RuntimeError):

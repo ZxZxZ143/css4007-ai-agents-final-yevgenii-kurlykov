@@ -6,6 +6,7 @@ only inside `run_ui`, so this module (and `deskpilot ui --help`) works without t
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import threading
@@ -23,13 +24,15 @@ from deskpilot.ui.protocol import UiEvent
 
 if TYPE_CHECKING:
     from deskpilot.ui.settings_window import SettingsService
-    from deskpilot.voice.controller import VoiceOptions
+    from deskpilot.voice.controller import VoiceController, VoiceOptions
     from deskpilot.voice.tts import SpeechOutput
 
 WINDOW_TITLE = "DeskPilot Island"
 WINDOW_CSS_W, WINDOW_CSS_H = 500, 660  # fits the largest state (chat panel 468 x 600)
 TOP_MARGIN_CSS = 8
 DEFAULT_HOTKEY = "ctrl+shift+space"
+DEFAULT_STOP_HOTKEY = "ctrl+shift+backspace"  # the emergency stop, works in any application
+STOP_HOTKEY_ID = 0x4451
 UI_DIR = Path(__file__).resolve().parents[3] / "ui" / "app"
 _STATES = frozenset({"idle", "thinking", "error", "chat"})
 _QUEUE_MAX = 500
@@ -60,6 +63,16 @@ class VoiceLike(Protocol):
     def announce(self) -> None: ...
 
     def close(self, timeout_s: float = 5.0) -> None: ...
+
+
+class WakeControl(Protocol):
+    def configure_wake(self, enabled: bool, phrase: str) -> None: ...
+
+
+class Muteable(Protocol):
+    def mute(self) -> None: ...
+
+    def unmute(self) -> None: ...
 
 
 SessionFactory = Callable[[Callable[[UiEvent], None]], SessionLike]
@@ -148,8 +161,8 @@ class Bridge:
             return "invalid command"
         if isinstance(parsed, protocol.OpenSettings):
             return self._settings_window()
-        if isinstance(parsed, protocol.SaveSettings):
-            return "invalid command"  # only the settings window saves
+        if isinstance(parsed, protocol.SaveSettings | protocol.RemoveGrant | protocol.ClearGrants):
+            return "invalid command"  # only the settings window saves or edits permissions
         if isinstance(parsed, protocol.VoiceStart | protocol.VoiceStop | protocol.VoiceCancel):
             if self._voice is None:
                 return "voice unavailable"
@@ -283,6 +296,149 @@ class WindowShell:
         )
 
 
+def make_windows_speech(on_error: Callable[[str], None]) -> SpeechOutput:
+    if not win32.IS_WINDOWS:
+        raise RuntimeError("speech output needs Windows")
+    from deskpilot.voice.tts import WindowsSpeech
+
+    return WindowsSpeech(on_error=on_error)
+
+
+class SpeechGate:
+    """The speech output the session sees: switchable at run time, and it mutes the wake loop.
+
+    `on_change` belongs to the session (it emits `speaking`). The engine's own `on_change` is
+    owned here: each True/False pair is passed on once, and the microphone that was muted is the
+    one that is unmuted, whatever happens in between (stop, switching off, closing).
+    """
+
+    def __init__(
+        self,
+        factory: Callable[[], SpeechOutput],
+        enabled: bool,
+        report: Callable[[str], None],
+    ) -> None:
+        self.on_change: Callable[[bool], None] | None = None
+        self._factory = factory
+        self._enabled = enabled
+        self._report = report
+        self._lock = threading.RLock()
+        self._engine: SpeechOutput | None = None
+        self._failed = False
+        self._closed = False
+        self._active = False
+        self._mic: Muteable | None = None
+        self._muted: Muteable | None = None
+
+    @classmethod
+    def windows(cls, enabled: bool, report: Callable[[str], None]) -> SpeechGate:
+        return cls(lambda: make_windows_speech(report), enabled, report)
+
+    @property
+    def speaking(self) -> bool:
+        engine = self._engine
+        return engine is not None and engine.speaking
+
+    def attach_mic(self, mic: Muteable) -> None:
+        self._mic = mic
+
+    def prepare(self) -> None:
+        """Create the engine now (or say once that answers stay text-only)."""
+        self._engine_if_enabled()
+
+    def set_enabled(self, enabled: bool) -> None:
+        with self._lock:
+            self._enabled = enabled
+            self._failed = False
+        if enabled:
+            self.prepare()
+        else:
+            self.stop()
+
+    def speak(self, text: str, language: str) -> None:
+        engine = self._engine_if_enabled()
+        if engine is not None:
+            engine.speak(text, language)
+
+    def stop(self) -> None:
+        engine = self._engine
+        if engine is not None:
+            engine.stop()
+        self._changed(False)  # the engine may never report the end of a cut sentence
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            engine, self._engine = self._engine, None
+        if engine is not None:
+            engine.close()
+        self._changed(False)
+
+    def _engine_if_enabled(self) -> SpeechOutput | None:
+        with self._lock:
+            if self._engine is None and self._enabled and not self._failed and not self._closed:
+                try:
+                    engine = self._factory()
+                except Exception:
+                    self._failed = True
+                    self._report("Озвучивание недоступно: ответы будут только текстом.")
+                    return None
+                engine.on_change = self._changed
+                self._engine = engine
+            return self._engine if self._enabled else None
+
+    def _changed(self, active: bool) -> None:
+        with self._lock:
+            if active == self._active:
+                return
+            self._active = active
+            mic = self._mic if active else self._muted
+            self._muted = mic if active else None
+        notify = self.on_change
+        if active and mic is not None:
+            with contextlib.suppress(Exception):
+                mic.mute()
+        if notify is not None:
+            with contextlib.suppress(Exception):
+                notify(active)
+        if not active and mic is not None:
+            with contextlib.suppress(Exception):
+                mic.unmute()
+
+
+class EmergencyStop:
+    """One call stops everything: speech, a microphone capture, the run, a waiting approval or
+    question. It never touches the page or the window and never blocks on the worker."""
+
+    def __init__(
+        self, session: SessionLike, voice: VoiceLike | None, speech: SpeechOutput | None
+    ) -> None:
+        self._steps: list[Callable[[], None]] = [lambda: session.handle(protocol.Stop())]
+        if voice is not None:
+            self._steps.insert(0, voice.cancel)
+        if speech is not None:
+            self._steps.insert(0, speech.stop)
+
+    def __call__(self) -> None:
+        for step in self._steps:
+            with contextlib.suppress(Exception):
+                step()
+
+
+class LiveSettings:
+    """Applies a saved wake phrase and speech switch to the running program, no restart."""
+
+    def __init__(self, voice: WakeControl | None, speech: SpeechGate | None) -> None:
+        self._voice = voice
+        self._speech = speech
+
+    def apply(self, values: protocol.SettingsValues) -> None:
+        if self._speech is not None:
+            self._speech.set_enabled(values.speech_enabled)
+        if self._voice is not None:
+            self._voice.configure_wake(values.wake_enabled, values.wake_phrase.strip())
+
+
 class SessionHolder:
     """The session the window talks to. Saved settings take effect with the next goal.
 
@@ -369,8 +525,8 @@ class Closable(Protocol):
 class Lifecycle:
     """Orderly shutdown, shared by window close and the tray Quit item.
 
-    Order: close the microphone, stop the run and deny any pending approval (`session.close`,
-    the same path as a window close), remove the tray icon, stop the hotkey thread, then close
+    Order: the wake loop and the microphone, speech, the run and any pending approval
+    (`session.close`, the same path as a window close), the tray icon, the hotkey threads, then
     the windows.
     """
 
@@ -381,8 +537,13 @@ class Lifecycle:
         hotkey: Stoppable,
         close_windows: Callable[[], None],
         voice: Closable | None = None,
+        *,
+        speech: Closable | None = None,
+        stop_hotkey: Stoppable | None = None,
     ) -> None:
         self._voice = voice
+        self._speech = speech
+        self._stop_hotkey = stop_hotkey
         self._session = session
         self._tray = tray
         self._hotkey = hotkey
@@ -398,10 +559,14 @@ class Lifecycle:
             self._cleaned = True
         if self._voice is not None:
             self._voice.close()  # the microphone first, then no spoken answer can arrive late
+        if self._speech is not None:
+            self._speech.close()
         self._session.close()
         if self._tray is not None:
             self._tray.stop()
         self._hotkey.stop()
+        if self._stop_hotkey is not None:
+            self._stop_hotkey.stop()
 
     def quit(self) -> None:
         self.cleanup()
@@ -492,6 +657,7 @@ def run_ui(
     *,
     smoke: float | None = None,
     hotkey_spec: str = DEFAULT_HOTKEY,
+    stop_hotkey_spec: str = DEFAULT_STOP_HOTKEY,
     settings_service: SettingsService | None = None,
     voice: VoiceOptions | None = None,
     speech: SpeechOutput | None = None,
@@ -510,16 +676,25 @@ def run_ui(
     else:
         session = holder = SessionHolder(session_factory, pump.push, speech)
     shell = WindowShell()
-    controller: VoiceLike | None = None
+    controller: VoiceController | None = None
     if voice is not None and not smoke:
         from deskpilot.voice.controller import VoiceController
 
         controller = VoiceController(session, pump.push, voice)
+    gate = speech if isinstance(speech, SpeechGate) else None
+    if gate is not None and controller is not None:
+        gate.attach_mic(controller)
+    live = LiveSettings(controller, gate)
+
+    def settings_saved(values: protocol.SettingsValues) -> None:
+        if holder is not None:
+            holder.settings_saved()
+        live.apply(values)
+
     settings_window = (
-        SettingsWindow(settings_service, holder.settings_saved if holder else lambda: None)
-        if settings_service is not None
-        else None
+        SettingsWindow(settings_service, settings_saved) if settings_service is not None else None
     )
+    emergency_stop = EmergencyStop(session, controller, speech)
     window = webview.create_window(
         WINDOW_TITLE,
         url=str(UI_DIR / "index.html"),
@@ -542,6 +717,7 @@ def run_ui(
     shell.bind(window)
     window.events.closed += pump.detach
     hotkey = win32.HotkeyListener(hotkey_spec, shell.show_chat)
+    stop_hotkey = win32.HotkeyListener(stop_hotkey_spec, emergency_stop, hotkey_id=STOP_HOTKEY_ID)
 
     def close_windows() -> None:
         if settings_window is not None:
@@ -558,10 +734,13 @@ def run_ui(
             new_session=lambda: session.handle(protocol.NewSession()),
             settings=in_thread(settings_window.open) if settings_window else lambda: None,
             quit=in_thread(lambda: lifecycle.quit()),
+            stop=in_thread(emergency_stop),
         ),
         Win32Tray(),
     )
-    lifecycle = Lifecycle(session, tray, hotkey, close_windows, controller)
+    lifecycle = Lifecycle(
+        session, tray, hotkey, close_windows, controller, speech=speech, stop_hotkey=stop_hotkey
+    )
 
     def boot() -> None:
         try:
@@ -573,14 +752,24 @@ def run_ui(
                     "окно открывается кликом. Другая комбинация: deskpilot ui --hotkey ctrl+alt+d",
                     flush=True,
                 )
+            if not stop_hotkey.start():
+                print(
+                    f"Аварийная клавиша {stop_hotkey_spec} недоступна (занята другим приложением): "
+                    "остановка через значок в трее. Другая комбинация: "
+                    "deskpilot ui --stop-hotkey ctrl+alt+x",
+                    flush=True,
+                )
             tray_ok = tray.start()
             if not tray_ok:
                 print("Значок в трее недоступен: окно управляется горячей клавишей.", flush=True)
             if smoke:
                 print(f"[smoke] tray icon added: {tray_ok}", flush=True)
             session.start()
+            if gate is not None:
+                gate.prepare()
             if controller is not None:
                 controller.announce()
+                controller.start_wake()  # a no-op unless the user enabled the phrase
             if isinstance(session, ScriptedSession):
                 _smoke(shell, session, smoke or 0.0, window)
         except Exception:
@@ -592,6 +781,4 @@ def run_ui(
     finally:
         lifecycle.cleanup()
         pump.detach()
-        if speech is not None:
-            speech.close()  # the session stopped it already; this releases the engine
     return 0

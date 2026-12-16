@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import inspect
 import sys
 from collections.abc import Callable
 from datetime import date
@@ -20,7 +21,7 @@ from deskpilot.agent.runner import PREFILTER_REFUSED, report_for
 from deskpilot.agent.session import SessionStore
 from deskpilot.cache import RecipeCache
 from deskpilot.model import ModelConfig, ModelConfigError, create_openai_chat, load_api_key
-from deskpilot.policy import ApprovalRequest
+from deskpilot.policy import ApprovalRequest, default_grants_path
 from deskpilot.prefilter import evaluate
 from deskpilot.settings import Settings, SettingsError, default_settings_path, load_settings
 from deskpilot.testing.web_fixtures import fixture_web, serve_fixtures
@@ -97,6 +98,23 @@ def build_parser() -> argparse.ArgumentParser:
         "--hotkey",
         default=None,
         help="global hotkey that opens the chat (default ctrl+shift+space)",
+    )
+    ui.add_argument(
+        "--stop-hotkey",
+        default=None,
+        help="global emergency-stop hotkey (default ctrl+shift+backspace)",
+    )
+    ui.add_argument(
+        "--wake",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="listen for the wake phrase for this start, whatever the settings say",
+    )
+    ui.add_argument(
+        "--speech",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="speak answers aloud for this start, whatever the settings say",
     )
     ui.add_argument(
         "--voice",
@@ -333,12 +351,20 @@ def _ui(args: argparse.Namespace, chat_factory: ChatFactory | None, stdout: Text
         print(UI_HINT, file=stdout)
         return EXIT_USAGE
     settings_path = args.settings or default_settings_path()
-    saved_hotkey = settings_window.load_hotkey(settings_window.prefs_path(settings_path))
-    hotkey = args.hotkey or saved_hotkey or app.DEFAULT_HOTKEY
+    prefs = settings_window.prefs_path(settings_path)
+    hotkey = args.hotkey or settings_window.load_hotkey(prefs) or app.DEFAULT_HOTKEY
+    stop_hotkey = (
+        args.stop_hotkey
+        or settings_window.load_hotkey(prefs, "stop_hotkey")
+        or app.DEFAULT_STOP_HOTKEY
+    )
     try:
-        win32.parse_hotkey(hotkey)
+        keys = [win32.parse_hotkey(spec) for spec in (hotkey, stop_hotkey)]
     except ValueError as exc:
-        print(f"Ошибка --hotkey: {exc}. Пример: ctrl+alt+d", file=stdout)
+        print(f"Ошибка горячей клавиши: {exc}. Пример: ctrl+alt+d", file=stdout)
+        return EXIT_USAGE
+    if keys[0] == keys[1]:
+        print("Ошибка: --hotkey и --stop-hotkey должны различаться.", file=stdout)
         return EXIT_USAGE
     with contextlib.ExitStack() as stack:
         web: WebHooks | None = None
@@ -352,11 +378,16 @@ def _ui(args: argparse.Namespace, chat_factory: ChatFactory | None, stdout: Text
             name = "mock.json" if args.mock else "current.json"
             SessionStore(base / "sessions" / name).clear()
         make_chat = chat_factory or _chat_factory([])
+        grants_path = None if args.mock else default_grants_path()
 
         def make_session(sink: Callable[[Any], None]) -> app.SessionLike:
             from deskpilot.ui.session import AgentSession
 
             fresh = _prepare_settings(args)  # re-read: a saved change applies to the next goal
+            # FX-06.2 adds AgentSession(grants_path=); after the merge replace the next two lines
+            # by `grants = {"grants_path": grants_path}` and drop the `inspect` import.
+            accepts = "grants_path" in inspect.signature(AgentSession).parameters
+            grants = {"grants_path": grants_path} if grants_path and accepts else {}
             if web is not None:
                 fresh = _with(fresh, browser_allow_loopback=True, browser="managed")
             return AgentSession(
@@ -368,9 +399,14 @@ def _ui(args: argparse.Namespace, chat_factory: ChatFactory | None, stdout: Text
                 web=web,
                 kept=kept,
                 use_cache=not args.no_cache,
+                **grants,
             )
 
-        service = settings_window.SettingsService(settings_path, settings, hotkey)
+        service = settings_window.SettingsService(
+            settings_path, settings, hotkey, stop_hotkey, grants_path
+        )
+        wake_on = settings.wake_enabled if args.wake is None else args.wake
+        speech_on = settings.speech_enabled if args.speech is None else args.speech
         voice = None
         if args.voice:
             from deskpilot.voice.controller import VoiceOptions
@@ -379,13 +415,20 @@ def _ui(args: argparse.Namespace, chat_factory: ChatFactory | None, stdout: Text
                 language=settings.language,
                 auto_submit=args.voice_auto_submit,
                 debug_wav=args.voice_debug_wav,
+                wake_enabled=wake_on,
+                wake_phrase=settings.wake_phrase,
             )
+        speech = app.SpeechGate.windows(
+            speech_on, lambda message: print(message, file=stdout, flush=True)
+        )
         return app.run_ui(
             make_session,
             smoke=args.smoke,
             hotkey_spec=hotkey,
+            stop_hotkey_spec=stop_hotkey,
             settings_service=service,
             voice=voice,
+            speech=speech,
         )
 
 

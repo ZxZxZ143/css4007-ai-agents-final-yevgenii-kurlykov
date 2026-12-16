@@ -31,14 +31,21 @@ def make_tray(calls: list[str], native: FakeNative | None = None) -> tray.Tray:
         new_session=record("new_session"),
         settings=record("settings"),
         quit=record("quit"),
+        stop=record("stop"),
     )
     return tray.Tray(actions, native or FakeNative())
 
 
-def test_menu_lists_the_four_items_in_order() -> None:
+def test_menu_lists_the_items_in_order_with_the_emergency_stop() -> None:
     labels = [label for _, label in tray.MENU_ITEMS]
-    assert [i for i, _ in tray.MENU_ITEMS] == [1, 2, 3, 4]
-    assert labels == ["Показать / скрыть остров", "Новый диалог", "Настройки…", "Выход"]
+    assert [i for i, _ in tray.MENU_ITEMS] == [1, 2, 5, 3, 4]
+    assert labels == [
+        "Показать / скрыть остров",
+        "Новый диалог",
+        "Остановить задачу",
+        "Настройки…",
+        "Выход",
+    ]
 
 
 def test_menu_items_dispatch_to_their_actions() -> None:
@@ -50,7 +57,7 @@ def test_menu_items_dispatch_to_their_actions() -> None:
     for item_id, _ in tray.MENU_ITEMS:
         native.on_menu(item_id)
     native.on_menu(99)  # unknown id: ignored
-    assert calls == ["toggle", "new_session", "settings", "quit"]
+    assert calls == ["toggle", "new_session", "stop", "settings", "quit"]
 
 
 def test_left_click_toggles_the_island() -> None:
@@ -68,7 +75,9 @@ def test_failing_action_does_not_escape_the_tray_thread() -> None:
 
     def noop() -> None: ...
 
-    tray.Tray(tray.TrayActions(boom, noop, noop, noop), FakeNative()).on_menu(tray.MENU_TOGGLE)
+    tray.Tray(tray.TrayActions(boom, noop, noop, noop, noop), FakeNative()).on_menu(
+        tray.MENU_TOGGLE
+    )
 
 
 def test_start_reports_a_missing_icon_and_stop_is_forwarded() -> None:
@@ -261,3 +270,26 @@ def test_bridge_without_settings_reports_it() -> None:
 @pytest.mark.parametrize("name", ["send", "report_box", "page_ready", "activate"])
 def test_island_bridge_api_is_unchanged(name: str) -> None:
     assert callable(getattr(app.Bridge, name))
+
+
+def test_full_shutdown_order_is_voice_speech_session_tray_hotkeys_windows() -> None:
+    log: list[str] = []
+    lifecycle = app.Lifecycle(
+        Recorder("session", log),  # type: ignore[arg-type]
+        Recorder("tray", log),
+        Recorder("hotkey", log),
+        lambda: log.append("windows.close"),
+        Recorder("voice", log),
+        speech=Recorder("speech", log),
+        stop_hotkey=Recorder("stop_hotkey", log),
+    )
+    lifecycle.quit()
+    assert log == [
+        "voice.close",
+        "speech.close",
+        "session.close",
+        "tray.stop",
+        "hotkey.stop",
+        "stop_hotkey.stop",
+        "windows.close",
+    ]
