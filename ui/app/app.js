@@ -18,14 +18,21 @@ let state = "idle";
 let running = false;
 let approval = null; // { id, card } while the user is asked
 let question = null; // { id, card } while the agent waits for an answer (never an approval)
+let grantAsk = null; // { id, card } while a typed standing-permission phrase waits for the buttons
 let lang = "ru";
 const T = {
   ru: { ask: "Вопрос агента", ph: "Ваш ответ…", send: "Отправить ответ", waiting: "Жду ответа…", sub: "ждёт ответа",
         think: "Думаю…", sent: "Ответ отправлен", late: "Вопрос закрыт: время вышло", closed: "Вопрос закрыт",
-        stop: "Остановить озвучивание", field: "Ответ на вопрос агента" },
+        stop: "Остановить озвучивание", field: "Ответ на вопрос агента",
+        always: "Разрешать всегда", rule: "Правило", gHead: "Постоянное разрешение", gSave: "Сохранить правило",
+        gCancel: "Отмена", gNot: "Не сохранится", gRest: "Остальная часть запроса выполнится после вашего ответа.",
+        gSaved: "Правило сохранено", gCancelled: "Правило не сохранено", gLate: "Предложение закрыто: время вышло" },
   en: { ask: "Agent question", ph: "Your answer…", send: "Send answer", waiting: "Waiting for your answer…", sub: "waiting for an answer",
         think: "Thinking…", sent: "Answer sent", late: "Question closed: time ran out", closed: "Question closed",
-        stop: "Stop speaking", field: "Answer to the agent's question" },
+        stop: "Stop speaking", field: "Answer to the agent's question",
+        always: "Always allow", rule: "Rule", gHead: "Standing permission", gSave: "Save rule",
+        gCancel: "Cancel", gNot: "Will not be saved", gRest: "The rest of your request runs after your answer.",
+        gSaved: "Rule saved", gCancelled: "Rule not saved", gLate: "Offer closed: time ran out" },
 };
 const tr = k => (T[lang] || T.ru)[k];
 let epoch = 0;       // bumped on "new dialog" to cancel running text streams
@@ -86,12 +93,12 @@ function setRunning(on) {
   refreshInput();
 }
 function openChat(userInitiated) {
-  setState("chat", approval ? "warn" : question ? "ask" : undefined);
+  setState("chat", approval || grantAsk ? "warn" : question ? "ask" : undefined);
   if (userInitiated) callApi("activate").then(() => setTimeout(() => input.focus(), 60));
 }
 function collapse() {
   if (voice.state !== "idle") send({ type: "voice_cancel" }); // Esc / collapse stop listening
-  if (approval || question) return; // an open request stays visible until answered
+  if (approval || question || grantAsk) return; // an open request stays visible until answered
   setState(running ? "thinking" : "idle");
 }
 
@@ -178,6 +185,13 @@ function showApproval(a) {
   card.append(head, rows);
   if (isVoice) card.append(el("div", "ap-code", a.prompt));
   card.append(timer, btns);
+  if (a.grant_offer && !isVoice) { // the rule is shown exactly as Python built it; the page never sends one
+    const always = el("button", "ap-always", tr("always")); always.type = "button";
+    always.setAttribute("aria-label", tr("always") + ": " + a.grant_offer);
+    always.onclick = e => { if (e.isTrusted && approval && approval.id === a.approval_id) send({ type: "approve_always", approval_id: a.approval_id }); };
+    const wrap = el("div", "ap-grant"); wrap.append(always, el("div", "ap-rule", tr("rule") + ": " + a.grant_offer));
+    card.append(wrap);
+  }
   history.appendChild(card); scrollDown();
   approval = { id: a.approval_id, card, voice: isVoice, anchor: timer };
   // Approvals leave only through an explicit click on this card's own buttons.
@@ -199,6 +213,39 @@ function resolveApproval(d) {
   card.replaceChildren(done);
   setSub(running ? "работает…" : "готов", running ? "var(--accent)" : undefined);
   if (running) setState("thinking");
+}
+
+/* ---------- typed standing-permission phrase: grantAsk card (buttons only, never voice) ---------- */
+function showConfirm(c) {
+  openChat(false);
+  island.dataset.tone = "warn"; setSub(tr("gHead"), "var(--warn)");
+  const card = el("div", "approve grant"); card.setAttribute("role", "group"); card.setAttribute("aria-label", tr("gHead"));
+  const head = el("div", "ap-head"); head.append(el("div", "ic", "!"), tr("gHead"));
+  const list = el("ul", "gr-rules"); c.rules.forEach(r => list.appendChild(el("li", "", r)));
+  card.append(head, list);
+  if (c.refused.length) card.append(el("div", "ap-note", tr("gNot") + ": " + c.refused.join(", ")));
+  if (c.has_remainder) card.append(el("div", "ap-note", tr("gRest")));
+  const timer = el("div", "ap-timer"); const bar = el("i");
+  const left = Math.max(1, (Date.parse(c.expires_at) - Date.now()) / 1000);
+  if (isFinite(left)) bar.style.setProperty("--ap-s", Math.min(left, 3600) + "s");
+  timer.appendChild(bar);
+  const btns = el("div", "ap-btns");
+  const no = el("button", "deny", tr("gCancel")), yes = el("button", "allow", tr("gSave"));
+  [no, yes].forEach(b => { b.type = "button"; });
+  btns.append(no, yes); card.append(timer, btns);
+  history.appendChild(card); scrollDown();
+  grantAsk = { id: c.confirm_id, card };
+  const act = (e, type) => { if (e.isTrusted && grantAsk && grantAsk.id === c.confirm_id) send({ type, confirm_id: c.confirm_id }); };
+  yes.onclick = e => act(e, "grant_save");
+  no.onclick = e => act(e, "grant_cancel");
+}
+function resolveConfirm(d) {
+  if (!grantAsk || grantAsk.id !== d.confirm_id) return;
+  const { card } = grantAsk; grantAsk = null;
+  const label = d.reason === "saved" ? tr("gSaved") : d.reason === "timeout" ? tr("gLate") : tr("gCancelled");
+  card.className = "approve";
+  card.replaceChildren(el("div", "ap-done", label));
+  setSub(running ? "работает…" : "готов", running ? "var(--accent)" : undefined);
 }
 
 /* ---------- question card (the user's own words; never an approval) ---------- */
@@ -282,9 +329,14 @@ const handlers = {
   progress(e) { setThinking(progressLabel(e), e.tool); },
   approval_request: showApproval,
   approval_resolved: resolveApproval,
+  grant_confirm: showConfirm,
+  grant_resolved: resolveConfirm,
   question_request: showQuestion,
   question_resolved: resolveQuestion,
-  say(e) { agentShell().textContent = e.text; scrollDown(); },
+  say(e) {
+    agentShell().textContent = e.text; scrollDown();
+    if (state === "thinking") setThinking(e.text.replace(/\s+/g, " ").slice(0, 60), ""); // the collapsed pill shows it too
+  },
   speaking(e) { $("#speak-stop").hidden = !e.active; },
   approval_fallback(e) { // one spoken try per approval: the text buttons stay
     if (!approval || approval.id !== e.approval_id) return;
@@ -314,7 +366,7 @@ const handlers = {
     if (!e.submitted) setTimeout(() => input.focus(), 60); // Enter or the send button submits
   },
   outcome(e) {
-    setRunning(false); approval = null; question = null;
+    setRunning(false); approval = null; question = null; grantAsk = null;
     openChat(false); setSub("готов");
     const my = epoch;
     stream(e.report, my).then(() => {
@@ -326,8 +378,17 @@ const handlers = {
       scrollDown();
     });
   },
+  new_dialog() {
+    epoch++; history.replaceChildren(); approval = null; question = null; grantAsk = null;
+  },
   error(e) {
-    setRunning(false); approval = null; question = null;
+    const idle = !running && !approval && !question && !grantAsk && state !== "chat";
+    if (!e.ends_run && !idle) { // not the end of the run: keep any waiting card alive
+      history.appendChild(el("div", "meta err-note", e.message)); scrollDown();
+      if (!approval && !question && !grantAsk) setSub(e.message.slice(0, 60), "var(--err)");
+      return;
+    }
+    setRunning(false); approval = null; question = null; grantAsk = null;
     $("#err-text").textContent = e.message; setState("error");
   },
 };
@@ -347,10 +408,9 @@ $("#speak-stop").onclick = e => { if (e.isTrusted) send({ type: "stop_speech" })
 $("#open-settings").onclick = e => { if (e.isTrusted) send({ type: "open_settings" }); };
 $("#err-close").onclick = () => setState("idle");
 $("#th-stop").onclick = $("#ch-stop").onclick = () => send({ type: "stop" });
-$("#new-session").onclick = () => {
-  epoch++; history.replaceChildren(); approval = null; question = null;
-  send({ type: "new_session" });
-};
+// Nothing is cleared here: the page clears on `new_dialog`, which Python sends only when the
+// history really was cleared. During a run, a question or an approval Python answers "busy".
+$("#new-session").onclick = () => { send({ type: "new_session" }); };
 island.addEventListener("click", () => { if (state === "idle") openChat(true); });
 addEventListener("keydown", e => { if (e.key === "Escape") collapse(); });
 // Clicking anywhere outside the capsule deactivates the window: fold back into the capsule.

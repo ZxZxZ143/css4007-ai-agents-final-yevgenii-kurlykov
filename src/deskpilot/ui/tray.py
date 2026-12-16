@@ -22,10 +22,11 @@ log = logging.getLogger(__name__)
 
 IS_WINDOWS = sys.platform == "win32"
 
-MENU_TOGGLE, MENU_NEW_SESSION, MENU_SETTINGS, MENU_QUIT = 1, 2, 3, 4
+MENU_TOGGLE, MENU_NEW_SESSION, MENU_SETTINGS, MENU_QUIT, MENU_STOP = 1, 2, 3, 4, 5
 MENU_ITEMS: tuple[tuple[int, str], ...] = (
     (MENU_TOGGLE, "Показать / скрыть остров"),
     (MENU_NEW_SESSION, "Новый диалог"),
+    (MENU_STOP, "Остановить задачу"),
     (MENU_SETTINGS, "Настройки…"),
     (MENU_QUIT, "Выход"),
 )
@@ -39,6 +40,7 @@ class TrayActions:
     new_session: Callable[[], None]
     settings: Callable[[], None]
     quit: Callable[[], None]
+    stop: Callable[[], None]  # the emergency stop: run, question, approval, speech, microphone
 
 
 class NativeTray(Protocol):
@@ -59,6 +61,7 @@ class Tray:
             MENU_NEW_SESSION: actions.new_session,
             MENU_SETTINGS: actions.settings,
             MENU_QUIT: actions.quit,
+            MENU_STOP: actions.stop,
         }
 
     def start(self) -> bool:

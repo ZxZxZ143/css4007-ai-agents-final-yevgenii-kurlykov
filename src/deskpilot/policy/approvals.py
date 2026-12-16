@@ -12,6 +12,7 @@ is treated as monotonic, so a clock moving backwards cannot revive an approval.
 
 from __future__ import annotations
 
+import contextlib
 import math
 import re
 import secrets
@@ -25,12 +26,13 @@ from typing import Final, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from deskpilot.limits import APPROVAL_SUMMARY_MAX
 from deskpilot.policy.types import ActionRequest, ApprovalChannel
 
 TEXT_TTL_S: Final = 120
 VOICE_TTL_S: Final = 30
 VOICE_MIN_CONFIDENCE: Final = 0.8
-SUMMARY_MAX: Final = 600
+SUMMARY_MAX: Final = APPROVAL_SUMMARY_MAX
 
 
 class ApprovalStatus(StrEnum):
@@ -238,6 +240,9 @@ class ApprovalStore:
         self._last_seen: datetime | None = None
         self._lock = threading.Lock()
         self._entries: dict[str, _Entry] = {}
+        # Called (outside the lock) with the action and the new request: lets a UI find out what
+        # an ApprovalRequest is about (e.g. to offer a standing permission). Never raises out.
+        self.on_request: Callable[[ActionRequest, ApprovalRequest], None] | None = None
 
     def request(
         self, action: ActionRequest, channel: ApprovalChannel, summary: str | None = None
@@ -278,7 +283,10 @@ class ApprovalStore:
                 display_text=display,
             )
             self._entries[req.approval_id] = _Entry(req)
-            return req
+        if self.on_request is not None:
+            with contextlib.suppress(Exception):
+                self.on_request(action, req)
+        return req
 
     def get(self, approval_id: str) -> ApprovalRequest:
         """Current request (channel, expiry and prompt change after a voice fallback)."""

@@ -16,6 +16,7 @@ from deskpilot.adapters.base import tr
 from deskpilot.adapters.command import CommandRunArgs
 from deskpilot.adapters.texts import fit, preview, quote
 from deskpilot.agent import build_deps
+from deskpilot.limits import APPROVAL_SUMMARY_MAX
 from deskpilot.policy import (
     ActionRequest,
     ApprovalChannel,
@@ -171,14 +172,14 @@ def test_hostile_file_name_and_text_cannot_forge_another_sentence(tmp_path: Path
 
 def test_too_long_values_are_refused_never_cut() -> None:
     with pytest.raises(ToolError):
-        fit("x" * 501)
-    assert len(quote("x" * 2000)) <= 502
+        fit("x" * (APPROVAL_SUMMARY_MAX + 1))
+    assert len(quote("x" * 5000)) <= APPROVAL_SUMMARY_MAX + 2
     assert preview("abc", "en").endswith("(3 chars)") and "символов: 3" in preview("abc", "ru")
 
 
-def test_a_long_path_pair_is_refused_not_hidden(tmp_path: Path) -> None:
+def test_a_path_pair_over_the_limit_is_refused_not_hidden(tmp_path: Path) -> None:
     reg = registries(tmp_path)["ru"]
-    long = "C:\\" + "d" * 300
+    long = "C:\\" + "d" * 1300
     with pytest.raises(ToolError):
         reg.build_action("r", "files.move", {"src": long, "dst_dir": long})
 
@@ -254,3 +255,13 @@ def test_a_page_label_cannot_imitate_the_rest_of_the_prompt(tmp_path: Path) -> N
     assert "\n" not in text and "\u202e" not in text
     assert text.count("\u00ab") == text.count("\u00bb")
     assert "evil.example" in text and text.startswith("Нажать")
+
+
+def test_long_but_legal_paths_are_shown_in_full() -> None:
+    from deskpilot.adapters.files import TransferArgs, _copy_summary, _move_summary
+
+    src, dst = "C:\\" + "a" * 1000 + "\\x.txt", "C:\\" + "b" * 1000
+    for build in (_move_summary, _copy_summary):
+        for lang in ("ru", "en"):
+            text = build(TransferArgs(src=src, dst_dir=dst), lang)
+            assert src in text and dst in text

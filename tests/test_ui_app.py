@@ -323,7 +323,7 @@ def test_hotkey_option_is_passed_and_validated(
     assert main(["ui", "--mock", "--hotkey", "ctrl+alt+d"]) == 0 and seen == ["ctrl+alt+d"]
     out = io.StringIO()
     assert main(["ui", "--mock", "--hotkey", "banana"], stdout=out) == 2
-    assert "--hotkey" in out.getvalue() and seen == ["ctrl+alt+d"]
+    assert "hotkey" in out.getvalue() and seen == ["ctrl+alt+d"]
 
 
 class NoTray:
@@ -355,7 +355,7 @@ def _run_ui_with(monkeypatch: pytest.MonkeyPatch, setup: Any, hotkey_ok: bool) -
             state["destroyed"] += 1
 
     class Listener:
-        def __init__(self, spec: str, cb: Any) -> None:
+        def __init__(self, spec: str, cb: Any, hotkey_id: int = 0) -> None:
             state["specs"].append(spec)
 
         def start(self) -> bool:
@@ -375,7 +375,7 @@ def _run_ui_with(monkeypatch: pytest.MonkeyPatch, setup: Any, hotkey_ok: bool) -
         def close(self, timeout_s: float = 5.0) -> None:
             state["closed"] += 1
 
-    app.run_ui(lambda sink: Session(), hotkey_spec="ctrl+alt+d")
+    app.run_ui(lambda sink: Session(), hotkey_spec="ctrl+alt+d", stop_hotkey_spec="ctrl+alt+x")
     return state
 
 
@@ -396,7 +396,8 @@ def test_failed_hotkey_registration_names_the_hotkey(
     state = _run_ui_with(monkeypatch, lambda self: None, hotkey_ok=False)
     out = capsys.readouterr().out
     assert "ctrl+alt+d" in out and "--hotkey" in out
-    assert state["specs"] == ["ctrl+alt+d"] and state["destroyed"] == 0
+    assert "ctrl+alt+x" in out and "--stop-hotkey" in out  # a taken key never stops the program
+    assert state["specs"] == ["ctrl+alt+d", "ctrl+alt+x"] and state["destroyed"] == 0
 
 
 # ---- page hardening ----

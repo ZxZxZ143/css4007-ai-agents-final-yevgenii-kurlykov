@@ -40,6 +40,7 @@ from deskpilot.policy import (
     ApprovalRequest,
     ApprovalStore,
     BudgetTracker,
+    GrantStore,
     PathPolicy,
 )
 from deskpilot.settings import Settings
@@ -107,6 +108,7 @@ def build_deps(
     trace_listener: Callable[[TraceEvent], None] | None = None,
     cancel: threading.Event | None = None,
     user: UserChannel | None = None,
+    grants: GrantStore | None = None,
 ) -> RunDeps:
     """Build everything one run needs. `extra_tools` lets tests or later adapters add tools."""
     registry = ToolRegistry(settings.language)
@@ -157,6 +159,7 @@ def build_deps(
         approvals=approvals,
         trace=trace,
         file_ops=registry.file_ops,
+        grants=grants,
     )
     tiers = TierController(settings, budgets, trace=trace, start=initial_tier(goal))
     start_tier = tiers.tier.value

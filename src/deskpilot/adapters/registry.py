@@ -22,12 +22,13 @@ from deskpilot.adapters.base import (
     VerifyResult,
     bound_data,
 )
+from deskpilot.limits import APPROVAL_SUMMARY_MAX
 from deskpilot.policy.gate import Permit
 from deskpilot.policy.types import ActionRequest, ProvenanceFlag, RiskClass, Verdict
 
 _NAME_RE = re.compile(TOOL_NAME_PATTERN)
 _MODEL_SEP = "__"
-_MAX_SUMMARY = 500
+_MAX_SUMMARY = APPROVAL_SUMMARY_MAX
 _ORDER = {RiskClass.READ: 0, RiskClass.MODIFY: 1, RiskClass.DANGEROUS: 2}
 
 

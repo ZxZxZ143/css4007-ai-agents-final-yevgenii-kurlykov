@@ -372,3 +372,36 @@ def test_close_one_named_app_in_the_habitual_form(settings: Settings) -> None:
     offers = parse_grant_phrase("закрывай блокнот без запроса", settings)
     assert [(o.tool, o.app) for o in offers or ()] == [("app.close", "notepad")]
     assert parse_grant_phrase("закрой блокнот без запроса", settings) is None  # one-off
+
+
+@pytest.mark.parametrize(
+    ("text", "task"),
+    [
+        ("создай файл a.txt, и дальше файлы можно создавать без запроса", "создай файл a.txt"),
+        ("Открой блокнот, и больше не спрашивай про создание файлов", "Открой блокнот"),
+        ("create a.txt, and from now on you can create files without asking", "create a.txt"),
+    ],
+)
+def test_a_task_before_the_statement_is_not_lost(settings: Settings, text: str, task: str) -> None:
+    analysis = analyze_grant_phrase(text, settings)
+    assert analysis is not None and tools(analysis.offers) == CREATE
+    assert analysis.remainder == task
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "сделай так, чтобы можно было создавать файлы без запроса",
+        "запиши, что файлы можно создавать без запроса",
+        "create files, copy files without asking",
+    ],
+)
+def test_the_statement_itself_is_not_taken_for_a_task(settings: Settings, text: str) -> None:
+    analysis = analyze_grant_phrase(text, settings)
+    assert analysis is None or analysis.remainder == ""
+
+
+def test_a_long_remaining_task_is_not_cut(settings: Settings) -> None:
+    task = "создай файл a.txt с текстом " + "слово " * 150 + "конец"
+    analysis = analyze_grant_phrase(f"Файлы можно создавать без запроса. {task}", settings)
+    assert analysis is not None and analysis.remainder == task

@@ -85,3 +85,12 @@ def test_hotkey_listener_is_a_noop_off_windows(monkeypatch: pytest.MonkeyPatch) 
     listener = win32.HotkeyListener("ctrl+alt+space", lambda: None)
     assert listener.start() is False
     listener.stop()  # nothing to stop; must not raise
+
+
+def test_the_emergency_stop_hotkey_parses_and_differs_from_the_chat_hotkey() -> None:
+    stop = win32.parse_hotkey("ctrl+shift+backspace")
+    assert stop == (win32.MOD_CONTROL | win32.MOD_SHIFT, 0x08)
+    assert stop != win32.parse_hotkey("ctrl+shift+space")
+    assert win32.parse_hotkey("Shift+CTRL+Backspace") == stop
+    with pytest.raises(ValueError):
+        win32.parse_hotkey("ctrl+shift+delete")  # only the keys that are needed

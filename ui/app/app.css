@@ -259,6 +259,17 @@ details.steps[open] summary .chev { transform: rotate(90deg); }
 .ap-mic { width: 34px; flex: none !important; padding: 0; background: var(--accent3); color: var(--accent-ink); border: 0; }
 .ap-mic[data-voice="listening"] { background: var(--rec); color: #fff; }
 
+/* approval card: secondary "always allow" and the typed-phrase confirm card */
+.ap-grant { margin-top: 10px; }
+.ap-always { height: 28px; padding: 0 12px; border-radius: 8px; border: 1px dashed var(--line); background: transparent;
+  color: var(--muted); font: 500 12px var(--font); cursor: pointer; }
+.ap-always:hover { color: var(--text); background: var(--s2); }
+.ap-always:focus-visible { outline: 2px solid var(--accent3); outline-offset: 2px; }
+.ap-rule { margin-top: 5px; font-size: 11.5px; line-height: 1.4; color: var(--faint); overflow-wrap: anywhere; }
+.gr-rules { margin: 10px 0; padding-left: 18px; font-size: 12.5px; line-height: 1.45; color: var(--text2); overflow-wrap: anywhere; max-height: 220px; overflow-y: auto; }
+.approve button:focus-visible { outline: 2px solid var(--accent3); outline-offset: 2px; }
+.err-note { color: var(--err); overflow-wrap: anywhere; }
+
 /* agent question: neutral card, unlike the orange approval card */
 .ask {
   align-self: stretch; border-radius: 10px; padding: 12px 14px; border: 1px solid rgba(var(--accent-rgb), .22);

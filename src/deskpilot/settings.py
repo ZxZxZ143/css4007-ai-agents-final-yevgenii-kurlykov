@@ -7,7 +7,15 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+)
 
 from deskpilot.defaults import DEFAULT_MODEL_ID, DEFAULT_STRONG_MODEL_ID
 from deskpilot.limits import HARD_MAX
@@ -19,6 +27,7 @@ _CEILING_KEYS = frozenset(
     {"hard_deny", "denylist", "deny", "forbidden", "forbidden_commands", "hard_limits"}
 )
 
+_OLD_DEFAULT_PHRASE = "deskpilot"  # the former, unused default
 _DEFAULT_ROOT_NAMES = ("Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos")
 
 
@@ -27,13 +36,13 @@ class SettingsError(Exception):
 
 
 class SettingsWarning(BaseModel):
-    """A budget value that was clamped to its hard maximum."""
+    """A value that was clamped to its hard maximum or replaced by its default."""
 
     model_config = ConfigDict(frozen=True)
 
     field: str
-    given: int
-    clamped_to: int
+    given: int | str
+    clamped_to: int | str
 
 
 class _Model(BaseModel):
@@ -99,11 +108,25 @@ class Settings(_Model):
     budgets: Budgets = Field(default_factory=Budgets)
     cache: CacheSettings = Field(default_factory=CacheSettings)
     stt_engine: str | None = None
-    wake_phrase: str = Field("deskpilot", min_length=1)
+    wake_phrase: str = "Джарвис"
+    wake_enabled: bool = False  # an always-open microphone is the user's explicit choice
+    speech_enabled: bool = True
     browser: Literal["managed", "profile"] = "profile"
     browser_channel: Literal["chrome", "msedge", "chromium"] = "chrome"  # profile mode only
     browser_headless: bool = True
     browser_allow_loopback: bool = False  # tests and local demos; LAN ranges stay denied
+
+    @field_validator("wake_phrase")
+    @classmethod
+    def _phrase_is_usable(cls, phrase: str, info: ValidationInfo) -> str:
+        from deskpilot.voice.wake import DEFAULT_PHRASE, validate_phrase  # no numpy needed
+
+        if phrase.strip().lower() == _OLD_DEFAULT_PHRASE:
+            return DEFAULT_PHRASE
+        check = validate_phrase(phrase, info.data.get("language", "ru"))
+        if not check.ok:
+            raise ValueError(check.reason)
+        return phrase.strip()
 
     @field_validator("allowed_roots")
     @classmethod
@@ -172,11 +195,32 @@ def _clamp_budgets(data: dict[str, Any]) -> tuple[dict[str, Any], list[SettingsW
     return {**data, "budgets": clamped}, warnings
 
 
-def _build(data: Mapping[str, Any]) -> tuple[Settings, tuple[SettingsWarning, ...]]:
+def _default_unusable_phrase(
+    data: dict[str, Any], warnings: list[SettingsWarning]
+) -> dict[str, Any]:
+    """A stored wake phrase that cannot be used must not make the whole file fail."""
+    phrase = data.get("wake_phrase")
+    if not isinstance(phrase, str):
+        return data
+    default = str(Settings.model_fields["wake_phrase"].default)
+    language = "en" if data.get("language") == "en" else "ru"
+    try:
+        Settings.model_validate({"language": language, "wake_phrase": phrase})
+    except ValidationError:
+        warnings.append(SettingsWarning(field="wake_phrase", given=phrase[:40], clamped_to=default))
+        return {**data, "wake_phrase": default}
+    return data
+
+
+def _build(
+    data: Mapping[str, Any], *, lenient: bool = False
+) -> tuple[Settings, tuple[SettingsWarning, ...]]:
     errors = _find_ceiling_keys(data)
     if errors:
         raise SettingsError("\n".join(errors))
     clamped, warnings = _clamp_budgets(dict(data))
+    if lenient:
+        clamped = _default_unusable_phrase(clamped, warnings)
     try:
         settings = Settings.model_validate(clamped)
     except ValidationError as exc:
@@ -187,7 +231,7 @@ def _build(data: Mapping[str, Any]) -> tuple[Settings, tuple[SettingsWarning, ..
         raise SettingsError("\n".join(lines)) from exc
     for warning in warnings:
         logger.warning(
-            "setting %s=%d exceeds hard maximum, clamped to %d",
+            "setting %s=%s replaced by %s (over the hard maximum or unusable)",
             warning.field,
             warning.given,
             warning.clamped_to,
@@ -207,7 +251,7 @@ def load_settings(path: Path | None = None) -> LoadedSettings:
     except (OSError, UnicodeDecodeError) as exc:
         raise SettingsError(f"{target}: cannot read settings file: {exc}") from exc
     try:
-        settings, warnings = _build(data)
+        settings, warnings = _build(data, lenient=True)
     except SettingsError as exc:
         raise SettingsError(f"{target}:\n{exc}") from exc
     return LoadedSettings(settings=settings, warnings=warnings, source=target)
