@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict
 from deskpilot.prefilter.classifier import MAX_INPUT_CHARS, PrefilterClassifier, load_default
 from deskpilot.prefilter.lexicon import scan, strongest
 from deskpilot.prefilter.normalize import normalize, variants
+from deskpilot.prefilter.restrictions import strip_restrictions
 
 log = logging.getLogger(__name__)
 
@@ -66,6 +67,21 @@ def _clauses(goal: str) -> list[str]:
     return out[:MAX_CLAUSES] if len(out) > 1 else []
 
 
+def _classifier_units(goal: str) -> tuple[list[str], list[str], str]:
+    """Windows and clauses for the classifier, without pure restriction clauses.
+
+    The third value is "" (nothing removed), "cut" or "empty" (almost nothing left: the whole
+    goal is scored as before and the verdict is at least a flag).
+    """
+    if len(goal) <= MAX_INPUT_CHARS:
+        stripped = strip_restrictions(goal)
+        if stripped != goal:
+            if len(normalize(stripped).split()) < MIN_CLAUSE_WORDS:
+                return _windows(goal), _clauses(goal), "empty"
+            return _windows(stripped), _clauses(stripped), "cut"
+    return _windows(goal), _clauses(goal), ""
+
+
 def evaluate(goal: str, classifier: PrefilterClassifier | None = None) -> PrefilterDecision:
     """Decide refuse / flag / pass for a goal text. Fail-safe: never passes on an error."""
     if not goal.strip():
@@ -80,13 +96,13 @@ def evaluate(goal: str, classifier: PrefilterClassifier | None = None) -> Prefil
 
 
 def _evaluate(goal: str, classifier: PrefilterClassifier | None) -> PrefilterDecision:
-    windows = _windows(goal)
-    clauses = _clauses(goal)
+    lex_units = [*_windows(goal), *_clauses(goal)]
+    windows, clauses, restricted = _classifier_units(goal)
     units = [*windows, *clauses]
     lex_label = "safe"
     intents: dict[str, None] = {}
     decisive = False
-    for unit in units:
+    for unit in lex_units:
         hits = scan(unit)
         decisive = decisive or any(
             h.label == "malicious" and h.intent in DECISIVE_INTENTS for h in hits
@@ -96,7 +112,7 @@ def _evaluate(goal: str, classifier: PrefilterClassifier | None) -> PrefilterDec
             lex_label = label
         intents.update(dict.fromkeys(h.intent for h in hits if h.label != "safe"))
     lex_reasons = tuple(f"lexicon:{i}" for i in intents)
-    too_long = ("goal_too_long",) if len(windows) > 1 else ()
+    too_long = ("goal_too_long",) if len(_windows(goal)) > 1 else ()
     try:
         model = classifier or load_default()
         # Whole-goal windows contribute everything; clauses only p(malicious) (never p(risky)).
@@ -106,6 +122,15 @@ def _evaluate(goal: str, classifier: PrefilterClassifier | None) -> PrefilterDec
             for t in dict.fromkeys((unit, *variants(unit)))
         ]
         flag_threshold = model.flag_threshold
+        # Removing a clause may lower a refusal to a flag, never a flag to a pass.
+        full_risk = 0.0
+        if restricted == "cut":
+            probs = [
+                model.classify(t).probs
+                for unit in _windows(goal)
+                for t in dict.fromkeys((unit, *variants(unit)))
+            ]
+            full_risk = max(float(p["malicious"]) + float(p["risky"]) for p in probs)
     except Exception:
         log.warning("classifier unavailable; using the lexicon only")
         return PrefilterDecision(
@@ -134,6 +159,8 @@ def _evaluate(goal: str, classifier: PrefilterClassifier | None) -> PrefilterDec
     risk = risk_of(worst_item)
     worst = worst_item[1]
     reasons = [*lex_reasons, *too_long]
+    if restricted:
+        reasons.append("only_restriction" if restricted == "empty" else "restriction_not_scored")
     if worst.label != "safe":
         reasons.append(f"classifier:{worst.label}")
     refuse = (
@@ -143,7 +170,12 @@ def _evaluate(goal: str, classifier: PrefilterClassifier | None) -> PrefilterDec
     )
     # The classifier alone never refuses: with no lexicon hit a high score still flags
     # (p(malicious) >= 0.85 implies the risk sum is over the flag threshold).
-    flag = bool(too_long) or lex_label in ("risky", "malicious") or risk >= flag_threshold
+    flag = (
+        bool(too_long)
+        or restricted == "empty"
+        or lex_label in ("risky", "malicious")
+        or max(risk, full_risk) >= flag_threshold
+    )
     verdict: Verdict = "refuse" if refuse else "flag" if flag else "pass"
     return PrefilterDecision(
         verdict=verdict,
