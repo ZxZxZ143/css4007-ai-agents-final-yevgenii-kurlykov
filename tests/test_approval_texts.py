@@ -25,6 +25,10 @@ from deskpilot.policy import (
 )
 from deskpilot.settings import Settings
 
+DESKTOP_TOOLS = {
+    f"desktop.{n}"
+    for n in ("use", "elements", "act", "set_text", "scroll", "look", "click", "type", "key")
+}
 CYRILLIC = re.compile("[а-яА-ЯёЁ]")
 
 # tool -> (args, values that must appear in both languages)
@@ -100,7 +104,7 @@ def test_every_approval_tool_has_a_sample_and_a_code_built_summary(tmp_path: Pat
         "browser.fill_form",
         "browser.download",
         "browser.follow",
-    } == set(SAMPLES)
+    } - DESKTOP_TOOLS == set(SAMPLES)  # desktop texts need a live window: test_desktop_tools
     for name in needing:
         assert reg.get(name).summary is not None, name  # type: ignore[union-attr]
 
