@@ -13,14 +13,14 @@ Read after `AGENTS.md`. Updated December 16, 2026 (semester Week 16).
   - All tool output, typed/read window text and transcripts are untrusted.
 - **Workflow:** orchestrator + Sonnet subagents in worktrees, logged in `docs/orchestration-log.md`; security/policy code always reviewed; briefs start with `git merge --ff-only main`. `uv` is not on PATH here: use `.venv\Scripts\python.exe` (all extras are installed).
 - **State:**
-  - M5c (device control, Notepad) and M6b (interactive browser profile, BR-01..BR-05, BR-07) are merged and pushed; the Week 15 report is written.
-  - Local only, not pushed: BR-08 (`browser.close`, checkboxes and radios in `fill_form`); real GPT headless 3 of 3 for each goal; C-03a (evaluation harness `deskpilot eval`, 37 scenarios, see `evaluation/README.md`), tested with scripted models only.
-  - Full local suite: 4629 passed, 14 skipped (December 16). Live PowerShell parser tests and real-browser tests are skipped on the GitHub runner, so run them locally.
-  - Live browser test (December 13): 8 of 10 goals completed. The failed PDF download was fixed in BR-07 and reran 3 of 3 headless with real GPT.
-- **Blockers:** none for code; real-microphone accuracy and sign-in persistence are not yet checked.
+  - M11 assistant features are merged locally (§26): standing permissions (button or phrase), clarifying questions, speech decided by the model, wake phrase "Джарвис" (off by default), emergency stop `ctrl+shift+backspace`, Russian approval texts, adapter generator, fast "закрой браузер".
+  - Checked with the real model in a sandbox: 3 of 3 goals. The wake phrase was tested on synthetic speech only.
+  - Local only, not pushed: M11, BR-08, C-03a (evaluation harness `deskpilot eval`, 37 scenarios, scripted models only).
+  - Real-browser, PowerShell parser and voice-model tests are skipped on the GitHub runner, so run them locally.
+- **Blockers:** none for code; the real microphone, the voices and sign-in persistence are not yet checked.
 - **Next:**
-  1. Student reruns the PDF goal in the visible window and checks sign-in (BR-06).
-  2. C-03: small paid pilot of `deskpilot eval`, then the full run (needs the student's OK for token cost; `--out` must not be under AppData). Then a live run of SY-05 and `command.run`.
-  3. Demo (C-04), PACE explanation, Week 16 and final reports.
-  4. Optional: Russian approval texts, a CI job with a real browser.
+  1. FX-09: the student checks the wake phrase with a real microphone, the spoken answers, the stop hotkey and the cards. Also the PDF goal in the visible window and sign-in (BR-06).
+  2. C-03: small paid pilot of `deskpilot eval`, then the full run (needs the student's OK for token cost; `--out` must not be under AppData).
+  3. Push on the student's request, then check CI.
+  4. Week 16 report, demo (C-04), PACE explanation, final report.
 - **Fixed dates:** Final deadline December 22, 2026 23:59 UTC+05.
