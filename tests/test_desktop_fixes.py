@@ -309,6 +309,27 @@ def test_own_window_over_the_click_point_is_moved_away_and_restored(tmp_path: Pa
     assert restored is not None and restored.rect == island.rect
 
 
+def test_another_dangerous_button_below_the_own_window_is_not_clicked(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, source=TopSource())
+    wid, win = rig.open_app("Canvas app")
+    rig.uia.add(win, "button", "Delete draft", actions={"invoke"}, rect=box(0))
+    wide = replace(box(0), right=box(0).right + 5)  # really on top, seen only once uncovered
+    rig.uia.add(win, "button", "Delete account", actions={"invoke"}, rect=wide)
+    rig.allow(wid)
+    rig.refs(wid)
+    shot = rig.call("desktop.look", window=wid).data
+    rig.src.add("DeskPilot", exe="deskpilot.exe", own=True, front=False, rect=box(0))
+    x, y = box(0).center
+    picture = rig.runtime.images.get(shot["shot_id"])
+    assert picture is not None
+    px = round((x - win.rect.left) * picture.width / win.rect.width)
+    py = round((y - win.rect.top) * picture.height / win.rect.height)
+    out = rig.call("desktop.click", shot_id=shot["shot_id"], x=px, y=py)
+    assert "Delete draft" in out.action.summary
+    assert out.outcome is not None and not out.outcome.ok and "target changed" in out.error
+    assert not rig.input.events
+
+
 def test_own_window_that_cannot_move_gives_a_clear_error(tmp_path: Path) -> None:
     rig, shot, _island = _covered_rig(tmp_path, Rect(100, 100, 500, 200))
     rig.src.work_area = Rect(100, 100, 500, 200)  # no room anywhere

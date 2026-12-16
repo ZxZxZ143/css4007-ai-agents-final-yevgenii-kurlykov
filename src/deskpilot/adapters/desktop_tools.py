@@ -580,10 +580,14 @@ class DesktopTools:
             raise rt.input_error(exc, ev.wid) from None
         return self._finish(ev.wid, before)
 
-    @staticmethod
-    def _same(old: _Eval, new: _Eval) -> _Eval:
+    def _same(self, old: _Eval, new: _Eval) -> _Eval:
         """After DeskPilot's window was moved away the target must still be the approved one."""
-        if _ORDER[new.risk] > _ORDER[old.risk] or new.point != old.point:
+        if (
+            new.risk is RiskClass.FORBIDDEN
+            or _ORDER[new.risk] > _ORDER[old.risk]
+            or new.point != old.point
+            or (new.risk is RiskClass.DANGEROUS and self._bound(new) != self._bound(old))
+        ):
             raise ToolError(
                 "not_found", "The target changed when DeskPilot's window moved; look again."
             )
