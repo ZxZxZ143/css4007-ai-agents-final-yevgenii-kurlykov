@@ -25,20 +25,32 @@ from deskpilot.desktop.types import AppWindow, DesktopError, Rect, Shot
 
 
 class FakeSystem:
+    """Stands in for the OS and for the hooks: every send is reported to the tracker as our own
+    event unless `deaf` (a hook that sees nothing)."""
+
     def __init__(self) -> None:
         self.sent: list[list[Event]] = []
         self.held = False
+        self.deaf = False
+        self.cursor: tuple[int, int] | None = (7, 8)
         self.watching = 0
         self.closed = False
+        self.tracker: TakeoverTracker | None = None
 
     def send(self, events: Sequence[Event]) -> None:
         self.sent.append(list(events))
+        if self.tracker is not None and not self.deaf:
+            self.tracker.on_press(ours=True)
 
-    def modifiers_held(self) -> bool:
+    def person_holding(self) -> bool:
         return self.held
+
+    def cursor_pos(self) -> tuple[int, int] | None:
+        return self.cursor
 
     def watch(self, tracker: TakeoverTracker) -> None:
         self.watching += 1
+        self.tracker = tracker
 
     def close(self) -> None:
         self.closed = True
@@ -50,7 +62,7 @@ def always() -> bool:
 
 def make() -> tuple[Win32Input, FakeSystem]:
     system = FakeSystem()
-    return Win32Input(system), system
+    return Win32Input(system, sleep=lambda _s: None), system
 
 
 # -- coordinates ---------------------------------------------------------------
@@ -299,16 +311,16 @@ def test_held_modifier_refuses_every_kind_of_action() -> None:
 
 def test_own_injected_events_never_count() -> None:
     t = TakeoverTracker()
-    t.on_move(0, 0, injected=False)
-    t.on_move(500, 500, injected=True)
-    t.on_press(injected=True)
-    t.on_move(502, 501, injected=False)  # jitter around our last position
+    t.on_move(0, 0, ours=False)
+    t.on_move(500, 500, ours=True)
+    t.on_press(ours=True)
+    t.on_move(502, 501, ours=False)  # jitter around our last position
     assert not t.active
 
 
 def test_jitter_is_ignored_but_a_real_move_counts() -> None:
     t = TakeoverTracker()
-    t.on_move(100, 100, False)
+    t.on_move(100, 100, ours=False)
     for dx, dy in [(1, 0), (-2, 1), (JITTER_PX, 0), (0, -JITTER_PX), (2, 2)]:
         t.on_move(100 + dx, 100 + dy, False)
     assert not t.active
@@ -348,6 +360,124 @@ def test_win32_input_reports_takeover_and_mark_idle() -> None:
     assert system.closed
 
 
+def test_foreign_injected_input_counts_as_a_takeover() -> None:
+    t = TakeoverTracker()
+    t.on_move(0, 0, ours=False)
+    t.on_press(ours=False)  # an on-screen keyboard or AutoHotkey: injected but not our cookie
+    assert t.active
+    t2 = TakeoverTracker()
+    t2.mark_idle((0, 0))
+    t2.on_move(500, 500, ours=False)
+    assert t2.active
+
+
+def test_release_events_alone_never_count() -> None:
+    t = TakeoverTracker()
+    t.on_press(ours=False, up=True)
+    assert not t.active
+    t.on_press(ours=False, up=False)
+    assert t.active
+
+
+def test_anchor_comes_from_the_cursor_position_at_mark_idle() -> None:
+    t = TakeoverTracker()
+    t.mark_idle((100, 100))
+    t.on_move(102, 101, ours=False)  # the very first event after mark_idle is already judged
+    assert not t.active
+    t.on_move(140, 100, ours=False)
+    assert t.active
+    layer, system = make()
+    system.cursor = (300, 300)
+    layer.mark_idle()
+    layer._tracker.on_move(302, 301, ours=False)
+    assert not layer.user_active()
+    layer._tracker.on_move(330, 300, ours=False)
+    assert layer.user_active()
+
+
+def test_own_cookie_is_random_per_process_and_set_on_our_events() -> None:
+    from deskpilot.desktop import pointer
+
+    assert pointer._COOKIE > 1 << 16 and pointer._COOKIE & 1
+
+
+def test_run_aborts_before_every_batch_while_the_tracker_is_active() -> None:
+    layer, system = make()
+    layer.mark_idle()
+    system.tracker.on_press(ours=False)  # the person pressed a key
+    with pytest.raises(DesktopError) as err:
+        layer.click(10, 10, "left", always)  # still_ok says yes, the tracker says no
+    assert err.value.kind == "transient" and system.sent == []
+    layer.mark_idle()
+    answers = []
+
+    def person_acts_after_the_first_batch() -> bool:
+        answers.append(1)
+        if len(answers) == 2:
+            system.tracker.on_press(ours=False)
+        return True
+
+    with pytest.raises(DesktopError):
+        layer.click(10, 10, "left", person_acts_after_the_first_batch)
+    assert len(system.sent) == 1  # only the move went out
+
+
+def test_deaf_hook_aborts_the_action_and_releases() -> None:
+    layer, system = make()
+    system.deaf = True
+    with pytest.raises(DesktopError, match="watcher"):
+        layer.key("ctrl+a", always)
+    assert system.sent == [[KeyEvent(0x11)], [KeyEvent(0x11, up=True)]]
+
+
+def test_physically_held_button_or_key_is_waited_for_then_refused() -> None:
+    system = FakeSystem()
+    waits: list[float] = []
+    layer = Win32Input(system, sleep=waits.append)
+    polls = iter([True, True, False])
+    system.person_holding = lambda: next(polls)  # type: ignore[method-assign]
+    layer.click(5, 5, "left", always)  # let go after two polls: fine
+    assert len(waits) >= 2 and system.sent
+    system.held = True
+    system.person_holding = lambda: True  # type: ignore[method-assign]
+    sent = len(system.sent)
+    with pytest.raises(DesktopError, match="held"):
+        layer.click(5, 5, "left", always)
+    assert len(system.sent) == sent
+
+
+def test_dead_watcher_restart_leaves_the_tracker_active() -> None:
+    from deskpilot.desktop.pointer import Win32InputSystem
+
+    class Dead:
+        def is_alive(self) -> bool:
+            return False
+
+    class Fake(Win32InputSystem):
+        def __init__(self) -> None:  # no Windows needed
+            self._thread = Dead()  # type: ignore[assignment]
+            self._hooked = True
+            self._thread_id = 0
+            self.started = 0
+
+        def close(self) -> None:
+            self._thread = None
+            self._hooked = False
+
+        def _pump(self) -> None:
+            self.started += 1
+            self._hooked = True
+            self._ready.set()
+
+    import threading
+
+    fake = Fake()
+    fake._ready = threading.Event()
+    tracker = TakeoverTracker()
+    fake.watch(tracker)
+    assert fake.started == 1 and tracker.active  # nothing may be sent until mark_idle()
+
+
 # -- mock ----------------------------------------------------------------------
 
 
@@ -371,16 +501,44 @@ def test_mock_input_records_and_simulates() -> None:
         mock.type_text("a\nb", always)
 
 
-def test_mock_input_still_ok_failure() -> None:
+def test_mock_input_still_ok_failure_and_batch_counts() -> None:
     mock = MockInput()
     with pytest.raises(DesktopError) as err:
         mock.click(1, 1, "left", lambda: False)
     assert err.value.kind == "transient" and mock.events == []
-    mock.fail_after = 1
-    mock.click(1, 1, "left", always)
+    asked: list[int] = []
+
+    def counting() -> bool:
+        asked.append(1)
+        return True
+
+    mock.click(1, 1, "left", counting)  # move + press
+    mock.click(1, 1, "hover", counting)  # move
+    mock.wheel(1, 1, "down", 7, counting)  # move + 5 + 2
+    mock.key("ctrl+a", counting)  # modifier + tap
+    mock.key("enter", counting)
+    assert len(asked) == 2 + 1 + 3 + 2 + 1
+    mock.fail_after = len(asked) + 1
     with pytest.raises(DesktopError):
+        mock.click(2, 3, "left", always)  # the move went out, the press did not
+    assert mock.events[-1] == ("move", 2, 3)
+
+
+def test_mock_input_refuses_what_the_real_layer_refuses() -> None:
+    mock = MockInput()
+    for act in (
+        lambda: mock.click(1, 1, "triple", always),  # type: ignore[arg-type]
+        lambda: mock.click("1", 1, "left", always),  # type: ignore[arg-type]
+        lambda: mock.wheel(1, 1, "sideways", 1, always),  # type: ignore[arg-type]
+        lambda: mock.wheel(1, 1, "up", 99, always),
+    ):
+        with pytest.raises(DesktopError) as err:
+            act()
+        assert err.value.kind == "unsupported"
+    mock.simulate_takeover()
+    with pytest.raises(DesktopError) as taken:
         mock.click(1, 1, "left", always)
-    assert len(mock.events) == 1
+    assert taken.value.kind == "transient" and mock.events == []
 
 
 # -- manual live check ---------------------------------------------------------
