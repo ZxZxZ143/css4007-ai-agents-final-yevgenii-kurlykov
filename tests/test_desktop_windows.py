@@ -260,6 +260,57 @@ def test_activate_stops_if_the_window_changes_while_waiting() -> None:
     assert src.activate(target) is False
 
 
+def test_window_applies_the_same_filters_as_windows() -> None:
+    layer = _layer()
+    layer.table[3] = Window(3, 30, "x.exe", "Cls", cloaked=True)
+    layer.titles[3], layer.frames[3] = "Other desktop", Rect(0, 0, 50, 50)
+    layer.add(4, 40, "tray.exe", "Taskbar", Rect(0, 0, 50, 50), cls="Shell_TrayWnd")
+    layer.add(5, 50, "x.exe", "Desktop", Rect(0, 0, 50, 50), cls="Progman")
+    src, _ = _source(layer)
+    assert [src.window(h) is None for h in (3, 4, 5, 99)] == [True] * 4
+    assert src.window(1) is not None and src.window(2) is not None
+
+
+def test_a_minimized_cloaked_window_is_still_found() -> None:
+    layer = _layer()
+    layer.table[3] = Window(3, 30, "x.exe", "Cls", cloaked=True)
+    layer.titles[3], layer.frames[3] = "Packaged app", Rect(0, 0, 50, 50)
+    layer.minimized.add(3)
+    src, _ = _source(layer)
+    found = src.window(3)
+    assert found is not None and found.minimized
+
+
+def test_elevated_closes_the_process_handle_on_every_path() -> None:
+    class Kernel:
+        def __init__(self, handle: int) -> None:
+            self.handle, self.closed = handle, []
+
+        def OpenProcess(self, *_a: object) -> int:  # noqa: N802
+            return self.handle
+
+        def CloseHandle(self, handle: int) -> None:  # noqa: N802
+            self.closed.append(handle)
+
+    def build(handle: int, own: int | None, owner: int | None) -> tuple[w._Layer, Kernel]:
+        layer = object.__new__(w._Layer)
+        kernel = Kernel(handle)
+        layer._kernel32 = kernel  # type: ignore[attr-defined]
+        layer._own_integrity = own
+        layer._integrity = lambda _h, close=True: owner  # type: ignore[method-assign]
+        return layer, kernel
+
+    for own, owner, expected in [(0x2000, 0x3000, True), (0x2000, 0x2000, False)]:
+        layer, kernel = build(7, own, owner)
+        assert layer.elevated(1) is expected and kernel.closed == [7]
+    layer, kernel = build(7, None, 0x2000)  # our own level unknown: fail closed
+    assert layer.elevated(1) is True and kernel.closed == [7]
+    layer, kernel = build(7, 0x2000, None)  # the owner's level unreadable: fail closed
+    assert layer.elevated(1) is True and kernel.closed == [7]
+    layer, kernel = build(0, 0x2000, 0x2000)  # cannot open the process: fail closed, no handle
+    assert layer.elevated(1) is True and kernel.closed == []
+
+
 def test_non_windows_is_unsupported(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
     with pytest.raises(DesktopError) as err:
@@ -287,7 +338,7 @@ def test_live_our_window_is_listed_activated_and_measured() -> None:
         src = Win32WindowSource()
         win = src.window(window.hwnd)
         assert win is not None and win.title == window.title
-        assert win.own and not win.elevated and not win.minimized
+        assert not win.own and not win.elevated and not win.minimized
         assert win.exe.endswith(".exe") and win.pid > 0
         assert (win.rect.left, win.rect.top, win.rect.width, win.rect.height) == (
             200,

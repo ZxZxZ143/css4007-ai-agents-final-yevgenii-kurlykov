@@ -161,10 +161,13 @@ class _Layer(Win32WindowLayer):
     def elevated(self, pid: int) -> bool:
         """Higher integrity than this process, or unknown (fail closed)."""
         handle = self._kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-        if not handle or self._own_integrity is None:
+        if not handle:
             return True
-        owner = self._integrity(handle)
-        return owner is None or owner > self._own_integrity
+        try:
+            owner = self._integrity(handle, close=False)
+        finally:
+            self._kernel32.CloseHandle(handle)
+        return owner is None or self._own_integrity is None or owner > self._own_integrity
 
     def front_hwnd(self) -> int:
         return int(self._user32.GetForegroundWindow() or 0)
@@ -251,7 +254,11 @@ class Win32WindowSource:
     def window(self, hwnd: int) -> AppWindow | None:
         with physical_pixels():
             win = self._layer._window(hwnd) if self._layer.exists(hwnd) else None
-            return self._build(win, self._layer.front_hwnd()) if win else None
+            if win is None or win.class_name.casefold() in _SHELL_CLASSES:
+                return None
+            if win.cloaked and self._layer.state(hwnd) != "minimized":
+                return None  # on another virtual desktop (or hidden by the system)
+            return self._build(win, self._layer.front_hwnd())
 
     def foreground(self) -> AppWindow | None:
         top = self._layer.foreground()
