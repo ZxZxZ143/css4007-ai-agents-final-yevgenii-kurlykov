@@ -18,7 +18,12 @@ from types import MappingProxyType
 
 from pydantic import BaseModel, ConfigDict
 
-from deskpilot.limits import ALWAYS_APPROVE_TOOLS, GRANTABLE_TOOLS, REVERSIBLE_SETTING_TOOLS
+from deskpilot.limits import (
+    ALWAYS_APPROVE_TOOLS,
+    APP_SESSION_TOOLS,
+    GRANTABLE_TOOLS,
+    REVERSIBLE_SETTING_TOOLS,
+)
 from deskpilot.policy.approvals import ApprovalRequest, ApprovalStore
 from deskpilot.policy.budgets import BudgetExhausted, BudgetTracker
 from deskpilot.policy.grants import GrantStore
@@ -96,6 +101,7 @@ class ActionGate:
         trace: TraceRecorder | None = None,
         file_ops: Callable[[ActionRequest], int] | None = None,
         grants: GrantStore | None = None,
+        app_session: Callable[[ActionRequest], bool] | None = None,
     ) -> None:
         self._settings = settings
         self._tool_risks = MappingProxyType(dict(tool_risks))
@@ -105,6 +111,7 @@ class ActionGate:
         self._trace = trace
         self._file_ops = file_ops or _file_ops_default
         self._grants = grants
+        self._app_session = app_session
         self._risky = False
         self._flagged = False  # pre-filter flag: suspends every standing permission
         self._untrusted = False  # untrusted content seen: only create-only grants survive
@@ -236,9 +243,11 @@ class ActionGate:
         standing = self._standing_permission(action, declared, risk)
         if standing is not None:
             return _make(action, risk, ReasonCode.STANDING_PERMISSION, detail=f"grant {standing}")
+        if self._app_session_covers(action, declared, risk, fast):
+            return _make(action, risk, ReasonCode.APP_SESSION)
         if risk is RiskClass.MODIFY:
             channel = self._settings.approvals.modify
-            if action.tool in ALWAYS_APPROVE_TOOLS:  # code ceiling: settings cannot waive it
+            if action.tool in ALWAYS_APPROVE_TOOLS | APP_SESSION_TOOLS:  # code ceiling
                 chosen = ApprovalChannel.TEXT if channel == "none" else ApprovalChannel(channel)
                 return _make(action, risk, ReasonCode.MODIFY_APPROVAL_REQUIRED, chosen)
             if channel == "none" and fast:  # fast-path MODIFY always needs approval
@@ -255,6 +264,29 @@ class ActionGate:
         voice = self._settings.approvals.dangerous == "voice"
         channel = ApprovalChannel.VOICE if voice else ApprovalChannel.TEXT
         return _make(action, risk, ReasonCode.DANGEROUS_APPROVAL_REQUIRED, channel)
+
+    def _app_session_covers(
+        self, action: ActionRequest, declared: RiskClass, risk: RiskClass, fast: bool
+    ) -> bool:
+        """The per-program permission of this run covers a MODIFY desktop action. Fails closed.
+
+        It survives untrusted content and a flagged request (the person gave it in this run),
+        but never covers the fast path, a cache replay or anything above MODIFY.
+        """
+        if (
+            self._app_session is None
+            or fast
+            or ProvenanceFlag.CACHE_REPLAY in action.provenance
+            or risk is not RiskClass.MODIFY
+            or declared is not RiskClass.MODIFY
+            or action.risk_class is not RiskClass.MODIFY
+            or action.tool not in APP_SESSION_TOOLS
+        ):
+            return False
+        try:
+            return self._app_session(action) is True
+        except Exception:
+            return False
 
     def _standing_permission(
         self, action: ActionRequest, declared: RiskClass, risk: RiskClass
