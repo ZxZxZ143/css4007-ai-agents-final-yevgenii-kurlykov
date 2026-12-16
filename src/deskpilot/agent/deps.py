@@ -34,6 +34,7 @@ from deskpilot.adapters.user import bind_user_channel
 from deskpilot.agent.dialog import UserChannel, WaitClock
 from deskpilot.cache import RecipeCache
 from deskpilot.command.parser import PowerShellParser
+from deskpilot.desktop.screen import ImageStore
 from deskpilot.model import ModelClient, ModelConfig
 from deskpilot.policy import (
     ActionGate,
@@ -86,6 +87,9 @@ class RunDeps:
     taint: WebTaint = field(default_factory=WebTaint)  # what this run has seen (egress rule)
     user: UserChannel | None = None  # asks questions and speaks; None: the user is unavailable
     waits: WaitClock = field(default_factory=lambda: WaitClock(time.monotonic))
+    images: ImageStore | None = None  # window pictures of this run, in memory only
+    after_user: Callable[[], None] | None = None  # the person has just answered a card
+    closers: list[Callable[[], None]] = field(default_factory=list)  # run once when the run ends
 
     @property
     def run_id(self) -> str:
