@@ -71,7 +71,7 @@ class Budgets(_Model):
     command_timeout_s: StrictInt = Field(30, gt=0)
     run_seconds: StrictInt = Field(600, gt=0)
     tokens: StrictInt = Field(200_000, gt=0)
-    strong_model_calls: StrictInt = Field(5, gt=0)
+    strong_model_calls: StrictInt = Field(15, gt=0)
 
 
 class CacheSettings(_Model):

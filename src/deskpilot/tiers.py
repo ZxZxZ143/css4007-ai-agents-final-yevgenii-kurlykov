@@ -18,7 +18,8 @@ ESCALATION_TOOL_NAME: Final = "request_stronger_model"
 REASON_MAX_CHARS: Final = 200
 FAILURES_BEFORE_ESCALATION: Final = 2
 
-EscalationSource = Literal["model", "auto", "rule"]
+EscalationSource = Literal["model", "auto", "rule", "plan"]
+DIFFICULTIES: Final = ("simple", "hard")
 
 
 class Tier(StrEnum):
@@ -137,7 +138,10 @@ class TierController:
         self._escalated = False
         self._failures = 0
         self._no_strong = False
+        self._strong_calls = 0
+        self._source: EscalationSource | None = None
         if self._tier is Tier.STRONG and start is not None:
+            self._source = "rule"
             self._emit({"tier": "strong", "source": "rule", "reason": start.reason})
 
     @property
@@ -154,16 +158,51 @@ class TierController:
     def escalated(self) -> bool:
         return self._escalated
 
+    @property
+    def source(self) -> EscalationSource | None:
+        """Why the strong model was chosen (rule, plan, model, auto); None if it never was."""
+        return self._source
+
     def _emit(self, payload: dict[str, Any]) -> None:
         if self._trace is not None:
             self._trace.emit(EventKind.MODEL_ESCALATED, payload)
 
-    def request_escalation(self, reason: str, source: EscalationSource) -> bool:
+    def request_escalation(
+        self, reason: str, source: EscalationSource, difficulty: str | None = None
+    ) -> bool:
         if self._escalated or self._no_strong or self._tier is Tier.STRONG:
             return False
         self._tier = Tier.STRONG
         self._escalated = True
-        self._emit({"tier": "strong", "source": source, "reason": reason[:REASON_MAX_CHARS]})
+        self._source = source
+        payload = {"tier": "strong", "source": source, "reason": reason[:REASON_MAX_CHARS]}
+        self._emit({**payload, "difficulty": difficulty} if difficulty else payload)
+        return True
+
+    def rate_plan(self, difficulty: str | None, reason: str) -> None:
+        """The fast model's rating of the goal. Only model choice; a bad rating is ignored."""
+        if difficulty not in DIFFICULTIES:
+            return
+        reason = reason[:REASON_MAX_CHARS]
+        if difficulty == "hard" and self.request_escalation(reason, "plan", difficulty):
+            return
+        self._emit(
+            {
+                "tier": self._tier.value,
+                "source": "plan",
+                "difficulty": difficulty,
+                "reason": reason,
+                "escalated": False,
+            }
+        )
+
+    def strong_unavailable(self) -> bool:
+        """The strong model failed on its very first call: go back to fast, once."""
+        if self._tier is not Tier.STRONG or self._strong_calls:
+            return False
+        self._tier = Tier.FAST
+        self._no_strong = True
+        self._emit({"tier": "fast", "fallback": True, "reason": "strong model unavailable"})
         return True
 
     def record_assessment(self, success: bool, error_kind: str | None = None) -> None:
@@ -185,6 +224,8 @@ class TierController:
         return self._tier
 
     def charge(self, usage: TokenUsage | None = None) -> None:
+        if self._tier is Tier.STRONG:
+            self._strong_calls += 1
         self._budgets.charge_model_call(usage, strong=self._tier is Tier.STRONG)
 
     def model_tools(self, base_tools: Sequence[Any]) -> list[Any]:

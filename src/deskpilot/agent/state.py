@@ -99,6 +99,7 @@ class TierInfo(BaseModel):
     start: str
     final: str
     escalated: bool
+    reason: str = ""  # why the strong model was used: rule, plan, model or auto
 
 
 class RunResult(BaseModel):

@@ -154,6 +154,22 @@ _LABELS = {
 }
 
 
+_TIER_REASONS = {
+    "ru": {
+        "rule": "по ключевым словам",
+        "plan": "оценка плана",
+        "model": "запрос модели",
+        "auto": "после ошибок",
+    },
+    "en": {
+        "rule": "code words",
+        "plan": "plan rated hard",
+        "model": "model request",
+        "auto": "after failures",
+    },
+}
+
+
 def _clip(text: str, limit: int) -> str:
     # Terminal-safe: no control or format chars (ANSI escapes, bidi overrides).
     one_line = " ".join(_clean(text).split())
@@ -199,8 +215,12 @@ def build_report(result: RunResult, language: Literal["ru", "en"]) -> str:
         lines.append(f"{labels['not_done']} {_clip(names, 200)}")
     lines.append(f"{labels['stop']}: {_stop_text(result.stop_reason, language)}.")
     tier = result.tier.final
+    reason = _TIER_REASONS[language].get(result.tier.reason, "")
     if result.tier.escalated:
-        tier += f" ({labels['escalated'].format(start=result.tier.start)})"
+        note = labels["escalated"].format(start=result.tier.start)
+        tier += f" ({note}: {reason})" if reason else f" ({note})"
+    elif reason:
+        tier += f" ({reason})"
     lines.append(
         labels["usage"].format(
             calls=result.model_calls, tokens=result.tokens, cache=result.cache, tier=tier

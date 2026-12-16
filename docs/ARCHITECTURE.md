@@ -185,7 +185,7 @@ Choice: **the model decides itself through an escalation tool, plus a small rule
 - **Rule-based start.** Obvious code goals (code fences, "напиши код/скрипт/функцию", "отладь", "regex", "write a script", "debug", "refactor", source file extensions) start on `strong` directly, saving the wasted fast call.
 - **Escalation tool.** The fast model gets one control tool, `request_stronger_model(reason)`. It has no side effects, so it does not pass through the action gate, but it is bounded: at most one escalation per run, and it is traced (`model_escalated`).
 - **Automatic escalation.** After two consecutive failed assessments on `fast` the run switches to `strong` once.
-- **Bounds.** Strong calls count as model calls and tokens and also against `budgets.strong_model_calls` (default 5, hard max 20). When that budget is exhausted the run returns to `fast` and the trace says so. Escalation is one-way within a run.
+- **Bounds.** Strong calls count as model calls and tokens and also against `budgets.strong_model_calls` (default 15, hard max 20). When that budget is exhausted the run returns to `fast` and the trace says so. Escalation is one-way within a run.
 
 ## 14. M2 implementation decisions (November 25, 2026)
 

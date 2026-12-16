@@ -235,9 +235,13 @@ def _action_summary(tool: str, args: dict[str, Any]) -> str:
     return f"{tool} {json.dumps(args, ensure_ascii=False, default=str)}"[:200]
 
 
+_RATING_KEYS: Final = ("difficulty", "difficulty_reason")
+
+
 def _parse_plan(args: dict[str, Any]) -> list[PlanItem]:
+    plan_args = {k: v for k, v in args.items() if k not in _RATING_KEYS}
     try:
-        parsed = PlanArgs.model_validate(args)
+        parsed = PlanArgs.model_validate(plan_args)
         return [PlanItem(text=t.strip()) for t in parsed.subgoals]
     except ValidationError:
         return []
@@ -314,6 +318,11 @@ class AgentNodes:
                     "tier": d.tiers.tier.value,
                 }
                 self._emit(EventKind.ERROR, {**info, "status_code": exc.status_code}, op)
+                if not exc.retryable and d.tiers.strong_unavailable():
+                    tools = d.tiers.model_tools(base_tools)
+                    client = d.pool.get(d.tiers.model_id)
+                    names = [t["function"]["name"] for t in tools]
+                    continue
                 decision = recovery.retry_model(exc, d.budgets, op)
                 if not decision.retry:
                     reason = decision.stop_reason or f"model_error:{type(exc).__name__}"
@@ -521,6 +530,15 @@ class AgentNodes:
         self.s.replay_i += 1
         return {"next_node": "gate"}
 
+    def _rate(self, args: dict[str, Any]) -> None:
+        """The model's own difficulty rating of a valid plan; a bad one is ignored."""
+        difficulty = args.get("difficulty")
+        reason = args.get("difficulty_reason")
+        self.d.tiers.rate_plan(
+            difficulty if isinstance(difficulty, str) else None,
+            reason if isinstance(reason, str) else "",
+        )
+
     @_guarded
     def plan(self, state: AgentState) -> Update:
         resp, msgs = self._ask(state["messages"], self._plan_tools())
@@ -538,6 +556,8 @@ class AgentNodes:
                 parsed = _parse_plan(call.args)
                 text = "plan accepted" if parsed else "invalid plan; the goal is the plan"
                 items = parsed or items
+                if parsed:
+                    self._rate(call.args)
             msgs.append(ToolMessage(content=text, tool_call_id=_call_id(call, i)))
         return {"plan": [p.model_dump() for p in items], "messages": msgs, "next_node": "act"}
 

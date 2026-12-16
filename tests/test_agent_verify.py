@@ -173,3 +173,22 @@ def test_clip_strips_terminal_control_and_bidi_characters() -> None:
     from deskpilot.agent.verify import _clip
 
     assert _clip("ok[31mred‮evil", 100) == "ok[31mredevil"
+
+
+@pytest.mark.parametrize(
+    ("language", "expected"),
+    [
+        ("en", "tier: strong (escalated from fast: plan rated hard)"),
+        ("ru", "уровень: strong (повышен с fast: оценка плана)"),
+    ],
+)
+def test_usage_line_shows_why_the_strong_model_was_used(language: str, expected: str) -> None:
+    tier = TierInfo(start="fast", final="strong", escalated=True, reason="plan")
+    assert expected in build_report(result(Outcome.COMPLETED, (step(),), tier=tier), language)
+
+
+def test_usage_line_shows_a_rule_start() -> None:
+    tier = TierInfo(start="strong", final="strong", escalated=False, reason="rule")
+    assert "tier: strong (code words)" in build_report(
+        result(Outcome.COMPLETED, (step(),), tier=tier), "en"
+    )
