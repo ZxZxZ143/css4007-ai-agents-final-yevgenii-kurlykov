@@ -347,3 +347,19 @@ One tool, `command.run(command, cwd, timeout_s)`, in `adapters/command.py`. It n
 - **Emergency stop.** A second global hotkey (default `ctrl+shift+backspace`) and a tray item stop speech, capture and the run, and deny a waiting request. Neither depends on the page.
 - **Approval texts** follow `settings.language`; tools build them in code from validated arguments (`adapters/texts.py`).
 - **Adapter generator.** `deskpilot adapter new` creates an adapter with tests that pass the conformance kit; see `docs/ADAPTER_SDK.md`.
+
+## 27. Control of any Windows program (December 16-17, 2026)
+
+Offline tests on mock layers only. Real windows, clicks and the model's image input are not checked yet.
+
+- **Layers** (`src/deskpilot/desktop/`). `windows.py` lists and identifies windows; `uia.py` reads and operates UI Automation elements (raw `comtypes`); `screen.py` takes a picture of one window with numbered marks; `pointer.py` sends mouse and keyboard input and watches for the person's input with low-level hooks; `policy.py` decides windows and risk; `secret_fields.py` is the one test for secret fields. Pillow and comtypes load on first use; without Pillow there are no pictures, mouse or keyboard.
+- **Ladder in code** (`adapters/desktop_runtime.py`). Ready tools first, then `desktop.elements` with `act` / `set_text`. Pictures, mouse and keyboard open only after the elements were read and are few, failed, or the model gave a reason. One action per fresh picture.
+- **Permission.** `desktop.use` asks once per program per task; the gate reason is `APP_SESSION` and covers only MODIFY actions of `APP_SESSION_TOOLS`. The first picture of a program needs a separate consent. A request flagged by the pre-filter keeps this permission (student's decision).
+- **Always asked.** Sending, deleting, paying, installing, starting programs, printing, recording, links, unclear targets, and replacing text that DeskPilot did not write. The labels are matched by words in Russian and English; another language or a paraphrase is not recognized.
+- **Never.** Password and other secret fields, administrator windows, DeskPilot's own windows, terminals, system tools, the taskbar, desktop and Start menu.
+- **Approval binding.** The card names the real action and shows the whole text DeskPilot entered in that window. Before execution the window, element, risk and text are read again; a different target is refused. Records are used once.
+- **Pictures** go to OpenAI inside one request only: never to disk, trace, history, cache or results. Only the newest is sent. Secret fields are painted over; a window without UI elements cannot be checked for them, and the consent card says so.
+- **Takeover.** Any input of the person stops the action and asks. Only "Continue" goes on, and the interrupted action is not repeated. After any other answer no desktop tool acts or reads.
+- **Loop guard.** Three views of one window without a change after actions end the run as `no_visible_change`.
+- **Known limits.** Large windows read slowly (about 3 ms per element, at most 400 elements). Programs with few UI elements need pictures. DeskPilot moves its own window away from a click point and puts it back at the end.
+

@@ -188,11 +188,11 @@ Decision (student, December 16): a request flagged by the pre-filter keeps the o
 | ID | Task | Depends on | Review | Acceptance | Status |
 |---|---|---|---|---|---|
 | UC-00 | Research: UI Automation, pictures, limits | — | — | Recommendation with sources | DONE |
-| UC-01 | Window list and UI Automation layer | UC-00 | yes | Acts only on the element that was read; password values never read | IN PROGRESS (review: revise, round 1) |
-| UC-02 | Window screenshots with marks, mouse, keyboard, takeover detection | UC-00 | yes | Only the needed window; marks and clicks match; nothing sent after a takeover | IN PROGRESS (review: revise, round 1) |
-| UC-03 | Window and action policy, per-program permission in the gate | UC-00 | yes | No route to starting a program without a question | IN PROGRESS (fixes done, second review) |
-| UC-05 | `desktop.*` tools, permissions, pause | UC-01..UC-03 | yes | Whole flows on mocks | IN PROGRESS |
-| UC-06 | Picture in the agent loop, newest only; guidance | UC-02 | yes | No picture bytes in trace, cache or history | IN PROGRESS |
+| UC-01 | Window list and UI Automation layer | UC-00 | yes | Acts only on the element that was read; password values never read | DONE in code (offline) |
+| UC-02 | Window screenshots with marks, mouse, keyboard, takeover detection | UC-00 | yes | Only the needed window; marks and clicks match; nothing sent after a takeover | DONE in code (offline) |
+| UC-03 | Window and action policy, per-program permission in the gate | UC-00 | yes | No route to starting a program without a question | DONE in code (offline) |
+| UC-05 | `desktop.*` tools, permissions, pause | UC-01..UC-03 | yes | Whole flows on mocks | DONE in code (offline; whole-loop review, 2 rounds) |
+| UC-06 | Picture in the agent loop, newest only; guidance | UC-02 | yes | No picture bytes in trace, cache or history | DONE in code (offline; image input of the model not checked) |
 | UC-07 | Live check on real windows with the student | UC-05, UC-06 | — | Student confirms | TODO |
 
 ## M9 — Additional adapters (on demand, one at a time)
