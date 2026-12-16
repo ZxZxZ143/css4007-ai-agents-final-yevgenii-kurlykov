@@ -126,7 +126,28 @@ REVERSIBLE_SETTING_TOOLS: Final[frozenset[str]] = frozenset(
 
 # MODIFY tools that always need approval, even when settings.approvals.modify is "none".
 # Not configurable.
-ALWAYS_APPROVE_TOOLS: Final[frozenset[str]] = frozenset({"device.lock", "device.radio_off"})
+# "desktop.use" asks for the per-program permission to control one window.
+ALWAYS_APPROVE_TOOLS: Final[frozenset[str]] = frozenset(
+    {"device.lock", "device.radio_off", "desktop.use"}
+)
+
+# Desktop tools that a per-program permission (desktop/policy.py DesktopSession) may allow when
+# they are MODIFY both as declared and as computed. Without that permission they always ask, even
+# when settings.approvals.modify is "none" (the gate treats them as a code ceiling). They are
+# never grantable, reversible or create-only. DANGEROUS and FORBIDDEN stay as they are.
+# Not configurable.
+APP_SESSION_TOOLS: Final[frozenset[str]] = frozenset(
+    {
+        "desktop.act",
+        "desktop.set_text",
+        "desktop.scroll",
+        "desktop.click",
+        "desktop.type",
+        "desktop.key",
+        "desktop.look",
+        "desktop.elements",
+    }
+)
 
 # Standing permissions (policy/grants.py). Only these tools can ever be covered by a user grant;
 # all are MODIFY both as declared and as computed, and stay on local files in the allowed roots

@@ -448,6 +448,28 @@ def _risky_words(*values: str | None) -> bool:
     )
 
 
+def label_matcher(
+    *,
+    exact: Iterable[str] = (),
+    prefixes: Iterable[str] = (),
+    phrases: Iterable[tuple[str, ...]] = (),
+    with_browser_words: bool = True,
+) -> Callable[[str], bool]:
+    """A text test with the folding of this module: True when the text holds one of the extra
+    words (exact), word starts (prefixes) or phrases, or, by default, any risky control word of
+    the browser lists. Overlong or malformed text is True: never harmless."""
+    extra = _WordMatcher(exact=exact, prefixes=prefixes, phrases=phrases)
+
+    def test(text: str) -> bool:
+        try:
+            value = _checked(text)
+            return (with_browser_words and _risky_words(value)) or extra.search(value)
+        except _Reject:
+            return True
+
+    return test
+
+
 def _secret_label(*values: str | None) -> bool:
     texts = [_checked_forbidden(v) for v in values if v]
     return any(_SECRET_COMPACT.search(t) or _SECRET_WORDS.search(t) for t in texts)
