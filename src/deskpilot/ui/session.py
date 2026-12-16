@@ -33,13 +33,30 @@ from deskpilot.agent.dialog import UserAnswer, UserQuestion
 from deskpilot.agent.runner import PREFILTER_REFUSED, report_for
 from deskpilot.agent.session import SessionStore
 from deskpilot.cache import RecipeCache
+from deskpilot.limits import CREATE_ONLY_TOOLS
 from deskpilot.model import ModelConfigError
-from deskpilot.policy import ApprovalChannel, ApprovalRequest, ApprovalStore
+from deskpilot.policy import (
+    ApprovalChannel,
+    ApprovalRequest,
+    ApprovalStore,
+    GrantStore,
+    PathPolicy,
+)
 from deskpilot.policy.approvals import VoiceResult
+from deskpilot.policy.grant_phrases import (
+    PhraseAnalysis,
+    analyze_grant_phrase,
+    analyze_revoke_phrase,
+)
+from deskpilot.policy.grants import GrantError, GrantOffer, offer_for
+from deskpilot.policy.types import ActionRequest
+from deskpilot.prefilter import evaluate
 from deskpilot.settings import Settings
 from deskpilot.trace import EventKind, TraceEvent
 from deskpilot.ui.protocol import (
     ANSWER_MAX,
+    GOAL_MAX,
+    GRANT_TEXT_MAX,
     OPTION_MAX,
     OPTIONS_MAX,
     QUESTION_MAX,
@@ -49,7 +66,12 @@ from deskpilot.ui.protocol import (
     ApprovalDone,
     ApprovalFallback,
     Approve,
+    ApproveAlways,
     Deny,
+    GrantCancel,
+    GrantConfirm,
+    GrantDone,
+    GrantSave,
     NewSession,
     Progress,
     QuestionAsk,
@@ -84,6 +106,14 @@ _PHRASES = {
         "busy": "Предыдущая задача ещё выполняется.",
         "stale": "Это подтверждение не ожидается или уже устарело.",
         "stale_q": "Такой вопрос не ожидается или уже устарел.",
+        "stale_c": "Это предложение сохранить правило не ожидается или уже устарело.",
+        "grant_note": "по постоянному разрешению",
+        "grant_saved": "Постоянных разрешений сохранено: {n}.",
+        "grant_none": "Правило не сохранено.",
+        "grant_failed": "Не удалось сохранить постоянное разрешение.",
+        "grant_removed": "Постоянных разрешений удалено: {n}.",
+        "grant_no_match": "Подходящих постоянных разрешений нет.",
+        "grant_refused": "Так сохранить разрешение нельзя ({parts}). Ничего не сохранено.",
         "busy_new": "Нельзя начать новую сессию во время выполнения задачи.",
         "internal": "Внутренняя ошибка сессии.",
         "voice_fallback": "Голосом подтвердить не удалось. Используйте кнопки.",
@@ -98,6 +128,14 @@ _PHRASES = {
         "busy": "The previous task is still running.",
         "stale": "No such approval is pending, or it is stale.",
         "stale_q": "No such question is pending, or it is stale.",
+        "stale_c": "No such rule offer is pending, or it is stale.",
+        "grant_note": "standing permission",
+        "grant_saved": "Standing permissions saved: {n}.",
+        "grant_none": "No rule was saved.",
+        "grant_failed": "Could not save the standing permission.",
+        "grant_removed": "Standing permissions removed: {n}.",
+        "grant_no_match": "No matching standing permissions.",
+        "grant_refused": "This standing permission cannot be saved ({parts}). Nothing was saved.",
         "busy_new": "Cannot start a new session while a task is running.",
         "internal": "Internal session error.",
         "voice_fallback": "The spoken answer did not approve. Use the buttons.",
@@ -111,6 +149,61 @@ class _Pending:
     event: threading.Event = field(default_factory=threading.Event)
     approved: bool = False
     reason: Reason = "user"
+
+
+class OfferTracker:
+    """Which approval requests may offer "always allow", and the exact rule for each.
+
+    Fed by the run's trace events (pre-filter flag, untrusted content) and by the approval store
+    (the validated action behind every request). The rule is built in Python from the action;
+    the page never sends one. Offer only what would work now: nothing after a pre-filter flag
+    or for a voice request, and only create-only tools after untrusted content.
+    """
+
+    def __init__(self, settings: Settings, grants: GrantStore | None) -> None:
+        self._policy = PathPolicy.from_settings(settings)
+        self._grants = grants
+        self._offers: dict[str, GrantOffer] = {}
+        self._flagged = False
+        self._untrusted = False
+
+    def reset(self) -> None:
+        self._offers.clear()
+        self._flagged = self._untrusted = False
+
+    def on_trace(self, event: TraceEvent) -> None:
+        if event.kind is not EventKind.POLICY_DECISION:
+            return
+        marks = event.payload.get("provenance")
+        marks = marks if isinstance(marks, list) else []
+        if event.payload.get("event") == "mark_risky" or "risky_request" in marks:
+            self._flagged = True
+        if "untrusted_content" in marks:
+            self._untrusted = True
+
+    def on_request(self, action: ActionRequest, request: ApprovalRequest) -> None:
+        if self._grants is None or self._flagged or request.channel is not ApprovalChannel.TEXT:
+            return
+        if self._untrusted and not (
+            action.tool in CREATE_ONLY_TOOLS and action.args.get("overwrite") is not True
+        ):
+            return
+        offer = offer_for(action, self._policy)
+        if offer is not None:
+            self._offers[request.approval_id] = offer
+
+    def offer(self, approval_id: str) -> GrantOffer | None:
+        return self._offers.get(approval_id)
+
+    def take(self, approval_id: str) -> GrantOffer | None:
+        return self._offers.pop(approval_id, None)
+
+
+@dataclass
+class _Confirm:
+    confirm_id: str
+    event: threading.Event = field(default_factory=threading.Event)
+    decision: Literal["save", "cancel", "timeout", "stopped", "closed"] = "timeout"
 
 
 @dataclass
@@ -138,6 +231,8 @@ class AgentSession:
         approval_timeout_s: float = 120.0,
         question_timeout_s: float = 300.0,
         speech: SpeechOutput | None = None,
+        grants_path: Path | None = None,
+        grant_timeout_s: float = 120.0,
     ) -> None:
         self._settings = settings
         self._sink = sink
@@ -162,6 +257,15 @@ class AgentSession:
         self._pending: _Pending | None = None
         self._approvals: ApprovalStore | None = None  # the running goal's store
         self._question: _Question | None = None
+        self._confirm: _Confirm | None = None
+        self._grant_timeout_s = grant_timeout_s
+        self._grants = (
+            GrantStore(grants_path, PathPolicy.from_settings(settings))
+            if grants_path is not None
+            else None
+        )
+        self._offers = OfferTracker(settings, self._grants)
+        self._granted = False  # the last policy decision was a standing permission
         self._run_id = ""
         self._step = 0
         self.set_speech(speech)
@@ -198,6 +302,12 @@ class AgentSession:
                 self._submit(command.text)
             elif isinstance(command, Approve):
                 self._answer(command.approval_id, True)
+            elif isinstance(command, ApproveAlways):
+                self._approve_always(command.approval_id)
+            elif isinstance(command, GrantSave | GrantCancel):
+                save = isinstance(command, GrantSave)
+                if not self._resolve_confirm(command.confirm_id, "save" if save else "cancel"):
+                    self._error("stale_c")
             elif isinstance(command, Deny):
                 self._answer(command.approval_id, False)
             elif isinstance(command, AnswerQuestion):
@@ -254,6 +364,7 @@ class AgentSession:
         self._cancel.set()
         self._resolve(None, False, "closed")
         self._resolve_question(None, "", "closed")
+        self._resolve_confirm(None, "closed")
         self._stop_speech()
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout_s)
@@ -291,9 +402,15 @@ class AgentSession:
             self._cancel.set()
         self._resolve(None, False, "stopped")
         self._resolve_question(None, "", "stopped")
+        self._resolve_confirm(None, "stopped")
         self._stop_speech()
 
     def _new_session(self) -> None:
+        if self._resolve_confirm(
+            None, "stopped"
+        ):  # a waiting rule offer is dropped with the dialog
+            self._history.clear()
+            return
         if self.busy:
             self._error("busy_new")
             return
@@ -310,6 +427,29 @@ class AgentSession:
             pending.approved = approved
             pending.reason = reason
             pending.event.set()
+            return True
+
+    def _approve_always(self, approval_id: str) -> None:
+        """Approve this exact action, then save the rule computed when it was requested."""
+        offer = self._offers.offer(approval_id)
+        if offer is None or self._grants is None or not self._resolve(approval_id, True, "user"):
+            self._error("stale")  # no offer: nothing is approved and nothing is saved
+            return
+        self._offers.take(approval_id)
+        try:
+            self._grants.add(offer, "button")
+        except GrantError:
+            self._error("grant_failed")
+
+    def _resolve_confirm(self, confirm_id: str | None, decision: str) -> bool:
+        with self._lock:
+            confirm = self._confirm
+            if confirm is None or confirm.event.is_set():
+                return False
+            if confirm_id is not None and confirm_id != confirm.confirm_id:
+                return False
+            confirm.decision = decision  # type: ignore[assignment]
+            confirm.event.set()
             return True
 
     def _resolve_question(self, question_id: str | None, text: str, reason: AnswerReason) -> bool:
@@ -332,10 +472,12 @@ class AgentSession:
     def _work(self, goal: str, cancel: threading.Event) -> None:
         outcome: RunOutcome | None = None
         try:
-            outcome = self._run(goal, cancel)
+            next_goal = self._grant_phrases(goal, cancel)
+            if next_goal:
+                outcome = self._run(next_goal, cancel)
         except Exception:
             log.warning("session run failed")
-            self._error("internal")
+            self._error("internal", ends_run=True)
         finally:
             with self._lock:
                 self._busy = False
@@ -373,19 +515,22 @@ class AgentSession:
             cache=cache,
             approver=self._approve,
             user=self,
+            grants=self._grants,
             history="" if self._web is not None else self._history.history_text(),
             web=self._web,
             trace_listener=self._on_trace,
             cancel=cancel,
         )
         self._approvals = deps.approvals
+        self._offers.reset()
+        deps.approvals.on_request = self._offers.on_request
         self._run_id = deps.run_id
         self._emit(RunStarted(run_id=deps.run_id, goal=goal))
         result = run_goal(goal, deps)
         if self._web is None and not missing_key and result.stop_reason != PREFILTER_REFUSED:
             self._history.append(result, goal, browser_open=self._settings.browser == "profile")
         if missing_key:
-            self._error("no_key")
+            self._error("no_key", ends_run=True)
         return self._outcome(result, tuple(self._kept[kept_before:]))
 
     def _outcome(self, result: RunResult, kept: tuple[str, ...]) -> RunOutcome:
@@ -405,7 +550,13 @@ class AgentSession:
     # -- progress ---------------------------------------------------------------
 
     def _on_trace(self, event: TraceEvent) -> None:
+        self._offers.on_trace(event)
         kind = event.kind
+        if (
+            kind is EventKind.POLICY_DECISION
+            and event.payload.get("reason") == "standing_permission"
+        ):
+            self._granted = True
         tool = ""
         if kind is EventKind.MODEL_CALL:
             status = "thinking"
@@ -419,13 +570,17 @@ class AgentSession:
             status, tool = "denied", str(event.payload.get("tool", ""))
         else:
             return
+        text = self._text[status]
+        if self._granted and status in ("started", "ok", "error"):
+            text += f" ({self._text['grant_note']})"
+            self._granted = status == "started"  # the note covers the call and its result
         self._emit(
             Progress(
                 run_id=event.run_id,
                 step=self._step,
                 tool=tool[:100],
                 status=status,  # type: ignore[arg-type]
-                text=self._text[status],
+                text=text,
             )
         )
 
@@ -447,6 +602,7 @@ class AgentSession:
             )
             return False
         voice = request.channel is ApprovalChannel.VOICE
+        offer = self._offers.offer(request.approval_id)
         self._emit(
             ApprovalAsk(
                 approval_id=request.approval_id,
@@ -456,6 +612,7 @@ class AgentSession:
                 expires_at=request.expires_at.isoformat(),
                 channel="voice" if voice else "text",
                 prompt=request.display_text[:200] if voice else "",
+                grant_offer=offer.describe(self._settings.language) if offer else "",
             )
         )
         self._wait(pending, request)
@@ -483,6 +640,91 @@ class AgentSession:
             if left <= 0:
                 return
             pending.event.wait(min(left, 0.25))
+
+    # -- standing-permission phrases ---------------------------------------------
+
+    def _grant_phrases(self, goal: str, cancel: threading.Event) -> str | None:
+        """Handle "stop asking me ..." / "ask me again ..." before any model run.
+
+        Returns the goal to run next: the same goal when the text is no such statement (or the
+        pre-filter did not pass it), the remainder after one, or None. Only the user's own text
+        is analysed; offers are saved only after the confirm card is saved by a trusted click.
+        """
+        store = self._grants
+        if store is None or evaluate(goal).verdict != "pass":
+            return goal
+        revoke = analyze_revoke_phrase(goal, self._settings)
+        analysis = revoke if revoke is not None else analyze_grant_phrase(goal, self._settings)
+        if analysis is None:
+            return goal
+        run_id = secrets.token_hex(16)
+        self._emit(RunStarted(run_id=run_id, goal=goal[:GOAL_MAX]))
+        text, ok, proceed = "", False, True
+        if analysis.offers and revoke is not None:
+            removed = sum(store.revoke(o) for o in analysis.offers)
+            text = self._text["grant_removed" if removed else "grant_no_match"].format(n=removed)
+            ok = bool(removed)
+        elif analysis.offers:
+            text, ok, proceed = self._confirm_offers(run_id, analysis, store, cancel)
+        else:
+            parts = ", ".join(r[:60] for r in analysis.refused[:5])
+            text = self._text["grant_refused"].format(parts=parts)
+        self._emit(
+            RunOutcome(
+                run_id=run_id,
+                outcome="completed" if ok else "partial",
+                stop_reason="grant_phrase" if proceed else "stopped_by_user",
+                report=text[:TEXT_MAX],
+                steps=0,
+            )
+        )
+        if proceed and not cancel.is_set() and not self._closed:
+            return analysis.remainder or None
+        return None
+
+    def _confirm_offers(
+        self, run_id: str, analysis: PhraseAnalysis, store: GrantStore, cancel: threading.Event
+    ) -> tuple[str, bool, bool]:
+        """Ask once. Returns (text, saved something, the remainder may run)."""
+        confirm = _Confirm(secrets.token_urlsafe(9))
+        with self._lock:
+            refused = self._closed or cancel.is_set()
+            if not refused:
+                self._confirm = confirm
+        if refused:
+            return self._text["grant_none"], False, False
+        expires = datetime.now(UTC) + timedelta(seconds=self._grant_timeout_s)
+        language = self._settings.language
+        self._emit(
+            GrantConfirm(
+                confirm_id=confirm.confirm_id,
+                run_id=run_id,
+                rules=tuple(o.describe(language)[:GRANT_TEXT_MAX] for o in analysis.offers[:12]),
+                refused=tuple(r[:120] for r in analysis.refused[:12]),
+                has_remainder=analysis.has_remainder,
+                expires_at=expires.isoformat(),
+            )
+        )
+        confirm.event.wait(max(0.0, self._grant_timeout_s))
+        with self._lock:
+            if not confirm.event.is_set():
+                confirm.decision = "timeout"
+                confirm.event.set()
+            self._confirm = None
+        saved = failed = 0
+        if confirm.decision == "save":
+            for offer in analysis.offers:
+                try:
+                    store.add(offer, "phrase")
+                    saved += 1
+                except GrantError:
+                    failed += 1
+        reason = {"save": "saved", "cancel": "cancelled"}.get(confirm.decision, confirm.decision)
+        self._emit(GrantDone(confirm_id=confirm.confirm_id, reason=reason, count=saved))  # type: ignore[arg-type]
+        if failed:
+            self._error("grant_failed")
+        text = self._text["grant_saved"].format(n=saved) if saved else self._text["grant_none"]
+        return text, saved > 0, confirm.decision in ("save", "cancel")
 
     # -- dialog (UserChannel) ---------------------------------------------------
 
@@ -543,8 +785,8 @@ class AgentSession:
 
     # -- output -----------------------------------------------------------------
 
-    def _error(self, key: str) -> None:
-        self._emit(UiError(message=self._text[key]))
+    def _error(self, key: str, ends_run: bool = False) -> None:
+        self._emit(UiError(message=self._text[key], ends_run=ends_run))
 
     def _emit(self, event: UiEvent) -> None:
         try:

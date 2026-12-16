@@ -20,7 +20,9 @@ from deskpilot.agent.runner import PREFILTER_REFUSED, report_for
 from deskpilot.agent.session import SessionStore
 from deskpilot.cache import RecipeCache
 from deskpilot.model import ModelConfig, ModelConfigError, create_openai_chat, load_api_key
-from deskpilot.policy import ApprovalRequest
+from deskpilot.policy import ApprovalRequest, GrantStore, PathPolicy
+from deskpilot.policy.grant_phrases import analyze_grant_phrase, analyze_revoke_phrase
+from deskpilot.policy.grants import GrantError, default_grants_path
 from deskpilot.prefilter import evaluate
 from deskpilot.settings import Settings, SettingsError, default_settings_path, load_settings
 from deskpilot.testing.web_fixtures import fixture_web, serve_fixtures
@@ -36,6 +38,7 @@ EXIT_INTERRUPTED = 130
 UI_HINT = "Окну нужен pywebview: выполните  uv sync --extra ui"
 
 _YES = frozenset({"y", "yes", "д", "да"})
+_ALWAYS = frozenset({"a", "always", "всегда"})
 _TEXT = {
     "ru": {
         "approve": "Подтвердить? [y/N] ",
@@ -45,6 +48,14 @@ _TEXT = {
         "interrupted": "Остановлено пользователем",
         "trace": "Трассировка",
         "answer": "Ответ (номер или текст, пустая строка: без ответа): ",
+        "always": "Правило постоянного разрешения",
+        "approve_always": "Подтвердить? [y/N, a = разрешать всегда] ",
+        "grant_failed": "Не удалось сохранить постоянное разрешение.",
+        "save_rule": "Сохранить правило? [y/N] ",
+        "no_save": "Ввод не является терминалом: правило не сохранено.",
+        "removed": "Постоянных разрешений удалено",
+        "saved": "Постоянных разрешений сохранено",
+        "refused": "Так сохранить разрешение нельзя",
     },
     "en": {
         "approve": "Approve? [y/N] ",
@@ -54,6 +65,14 @@ _TEXT = {
         "interrupted": "Stopped by the user",
         "trace": "Trace",
         "answer": "Answer (number or text, empty line: no answer): ",
+        "always": "Standing permission rule",
+        "approve_always": "Approve? [y/N, a = always allow] ",
+        "grant_failed": "Could not save the standing permission.",
+        "save_rule": "Save the rule? [y/N] ",
+        "no_save": "Input is not a terminal: the rule was not saved.",
+        "removed": "Standing permissions removed",
+        "saved": "Standing permissions saved",
+        "refused": "This permission cannot be saved",
     },
 }
 
@@ -182,9 +201,19 @@ def _prepare_settings(args: argparse.Namespace) -> Settings:
 
 
 def console_approver(
-    stdin: TextIO, stdout: TextIO, language: Literal["ru", "en"], *, tty: bool
+    stdin: TextIO,
+    stdout: TextIO,
+    language: Literal["ru", "en"],
+    *,
+    tty: bool,
+    offers: Any = None,
+    grants: GrantStore | None = None,
 ) -> Callable[[ApprovalRequest], bool]:
-    """Ask on the console. Only an explicit yes approves; a non-terminal input always denies."""
+    """Ask on the console. Only an explicit yes approves; a non-terminal input always denies.
+
+    With `offers` (an OfferTracker) and `grants`, a request that has an offer also accepts
+    "a" / "всегда": approve it and save exactly that rule.
+    """
     text = _TEXT[language]
 
     def approve(request: ApprovalRequest) -> bool:
@@ -192,8 +221,20 @@ def console_approver(
         if not tty:
             print(text["non_tty"], file=stdout)
             return False
-        print(text["approve"], end="", file=stdout, flush=True)
-        return stdin.readline().strip().lower() in _YES
+        offer = offers.offer(request.approval_id) if offers is not None else None
+        if offer is None or grants is None:
+            print(text["approve"], end="", file=stdout, flush=True)
+            return stdin.readline().strip().lower() in _YES
+        print(f"{text['always']}: {offer.describe(language)}", file=stdout)
+        print(text["approve_always"], end="", file=stdout, flush=True)
+        answer = stdin.readline().strip().lower()
+        if answer in _ALWAYS:
+            try:
+                grants.add(offer, "button")
+            except GrantError:
+                print(text["grant_failed"], file=stdout)
+            return True
+        return answer in _YES
 
     return approve
 
@@ -221,6 +262,44 @@ class ConsoleChannel:
     def say(self, text: str) -> bool:
         print(text, file=self._stdout)
         return True
+
+
+def _console_phrases(
+    goal: str,
+    settings: Settings,
+    grants: GrantStore,
+    stdin: TextIO,
+    stdout: TextIO,
+    tty: bool,
+) -> str | None:
+    """A standing-permission phrase before the goal: save (after one y/N on a terminal), revoke
+    or explain. Returns the goal to run: the same text, the remainder, or None."""
+    if evaluate(goal).verdict != "pass":
+        return goal
+    revoke = analyze_revoke_phrase(goal, settings)
+    analysis = revoke if revoke is not None else analyze_grant_phrase(goal, settings)
+    if analysis is None:
+        return goal
+    text = _TEXT[settings.language]
+    if analysis.offers and revoke is not None:
+        print(f"{text['removed']}: {sum(grants.revoke(o) for o in analysis.offers)}", file=stdout)
+    elif analysis.offers:
+        for offer in analysis.offers:
+            print(f"{text['always']}: {offer.describe(settings.language)}", file=stdout)
+        if not tty:
+            print(text["no_save"], file=stdout)
+        else:
+            print(text["save_rule"], end="", file=stdout, flush=True)
+            if stdin.readline().strip().lower() in _YES:
+                saved = 0
+                for offer in analysis.offers:
+                    with contextlib.suppress(GrantError):
+                        grants.add(offer, "phrase")
+                        saved += 1
+                print(f"{text['saved']}: {saved}", file=stdout)
+    else:
+        print(f"{text['refused']}: {', '.join(r[:60] for r in analysis.refused[:5])}", file=stdout)
+    return analysis.remainder or None
 
 
 def _chat_factory(missing_key: list[bool]) -> ChatFactory:
@@ -290,21 +369,39 @@ def _run_with(
     if args.new_session:
         session.clear()
     missing_key: list[bool] = []
+    grants: GrantStore | None = None
+    offers: Any = None
+    goal: str = args.goal
+    if not args.mock and web is None:  # real runs only: never fixtures or the mock desktop
+        from deskpilot.ui.session import OfferTracker
+
+        grants = GrantStore(default_grants_path(), PathPolicy.from_settings(settings))
+        offers = OfferTracker(settings, grants)
+        remainder = _console_phrases(goal, settings, grants, stdin, stdout, tty)
+        if remainder is None:
+            return EXIT_OK
+        goal = remainder
     deps = build_deps(
         settings,
-        args.goal,
+        goal,
         chat_factory=chat_factory or _chat_factory(missing_key),
         mode="mock" if args.mock else "real",
         trace_path=trace_path,
         cache=cache,
-        approver=console_approver(stdin, stdout, settings.language, tty=tty),
+        grants=grants,
+        trace_listener=offers.on_trace if offers is not None else None,
+        approver=console_approver(
+            stdin, stdout, settings.language, tty=tty, offers=offers, grants=grants
+        ),
         user=ConsoleChannel(stdin, stdout, settings.language) if tty else None,
         history="" if web is not None else session.history_text(),  # fixture runs stay apart
         web=web,
     )
-    result = run_goal(args.goal, deps)
+    if offers is not None:
+        deps.approvals.on_request = offers.on_request
+    result = run_goal(goal, deps)
     if web is None and not missing_key and result.stop_reason != PREFILTER_REFUSED:
-        session.append(result, args.goal, browser_open=settings.browser == "profile")
+        session.append(result, goal, browser_open=settings.browser == "profile")
     if missing_key:
         print(_TEXT[settings.language]["no_key"], file=stdout)
         return EXIT_USAGE

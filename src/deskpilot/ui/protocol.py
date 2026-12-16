@@ -19,6 +19,9 @@ OPTIONS_MAX = 4
 OPTION_MAX = 80
 ANSWER_MAX = 1000
 
+GRANT_TEXT_MAX = 600
+GRANT_ITEMS_MAX = 12
+
 Option = Annotated[str, Field(max_length=OPTION_MAX)]
 
 
@@ -60,6 +63,7 @@ class ApprovalAsk(_Msg):
     expires_at: str  # ISO 8601, timezone-aware
     channel: Literal["text", "voice"] = "text"
     prompt: str = Field(default="", max_length=200)  # voice only: the on-screen challenge text
+    grant_offer: str = Field(default="", max_length=GRANT_TEXT_MAX)  # "always allow" rule, if any
 
 
 class ApprovalDone(_Msg):
@@ -119,9 +123,33 @@ class RunOutcome(_Msg):
     kept_urls: tuple[str, ...] = ()
 
 
+class GrantConfirm(_Msg):
+    """The user's own phrase would save standing permissions: show every rule, ask once."""
+
+    type: Literal["grant_confirm"] = "grant_confirm"
+    confirm_id: str
+    run_id: str
+    rules: tuple[Annotated[str, Field(max_length=GRANT_TEXT_MAX)], ...] = Field(
+        max_length=GRANT_ITEMS_MAX
+    )
+    refused: tuple[Annotated[str, Field(max_length=120)], ...] = Field(
+        default=(), max_length=GRANT_ITEMS_MAX
+    )
+    has_remainder: bool = False
+    expires_at: str
+
+
+class GrantDone(_Msg):
+    type: Literal["grant_resolved"] = "grant_resolved"
+    confirm_id: str
+    reason: Literal["saved", "cancelled", "timeout", "stopped", "closed"]
+    count: int = Field(default=0, ge=0)  # rules saved
+
+
 class UiError(_Msg):
     type: Literal["error"] = "error"
     message: str = Field(max_length=500)
+    ends_run: bool = False  # True only when the run really ended: the page resets its run state
 
 
 class VoiceReady(_Msg):
@@ -192,6 +220,8 @@ UiEvent = Annotated[
     | ApprovalAsk
     | ApprovalDone
     | ApprovalFallback
+    | GrantConfirm
+    | GrantDone
     | QuestionAsk
     | QuestionDone
     | Say
@@ -223,6 +253,23 @@ class Approve(_Msg):
 class Deny(_Msg):
     type: Literal["deny"] = "deny"
     approval_id: str = Field(min_length=1)
+
+
+class ApproveAlways(_Msg):
+    """Approve this exact action and save the rule the session computed for it. No rule is sent."""
+
+    type: Literal["approve_always"] = "approve_always"
+    approval_id: str = Field(min_length=1)
+
+
+class GrantSave(_Msg):
+    type: Literal["grant_save"] = "grant_save"
+    confirm_id: str = Field(min_length=1, max_length=100)
+
+
+class GrantCancel(_Msg):
+    type: Literal["grant_cancel"] = "grant_cancel"
+    confirm_id: str = Field(min_length=1, max_length=100)
 
 
 class AnswerQuestion(_Msg):
@@ -286,6 +333,9 @@ UiCommand = Annotated[
     SubmitGoal
     | Approve
     | Deny
+    | ApproveAlways
+    | GrantSave
+    | GrantCancel
     | AnswerQuestion
     | Stop
     | StopSpeech
