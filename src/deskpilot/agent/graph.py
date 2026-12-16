@@ -12,10 +12,11 @@ Per-action objects that must not be checkpointed (ActionRequest, ToolOutcome) li
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Final
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
@@ -43,7 +44,14 @@ from deskpilot.agent.dialog import (
     trace_dialog,
     typed_urls,
 )
-from deskpilot.agent.observe import observation_id, render_denial, render_observation
+from deskpilot.agent.observe import (
+    observation_id,
+    picture_header,
+    picture_note,
+    picture_shot_id,
+    render_denial,
+    render_observation,
+)
 from deskpilot.agent.prompts import (
     REMINDER,
     TOOL_ASK_USER,
@@ -71,7 +79,8 @@ from deskpilot.agent.state import (
 )
 from deskpilot.agent.verify import decide_outcome, default_summary, evidence_steps, step_verified
 from deskpilot.cache import CandidateStep, Recipe, context_fingerprint
-from deskpilot.model import ModelError, ModelResponse, ToolCallRequest
+from deskpilot.desktop.screen import data_url, estimate_tokens
+from deskpilot.model import ModelBadRequestError, ModelError, ModelResponse, ToolCallRequest
 from deskpilot.policy import (
     ActionRequest,
     BudgetExhausted,
@@ -121,7 +130,22 @@ Update = dict[str, Any]
 
 SUPERSEDED: Final = "superseded by a newer listing"
 # A listing's refs and indexes die with a newer listing of its own kind or with a navigation.
-_LISTINGS: Final = frozenset({"browser.elements", "browser.links"})
+_LISTINGS: Final = frozenset({"browser.elements", "browser.links", "desktop.elements"})
+TOOL_LOOK: Final = "desktop.look"
+# Desktop actions change the window: older refs, listings and pictures are stale afterwards.
+_DESKTOP_ACTIONS: Final = frozenset(
+    f"desktop.{n}" for n in ("use", "act", "set_text", "scroll", "click", "type", "key")
+)
+_DESKTOP_VIEWS: Final = frozenset({TOOL_LOOK, "desktop.elements"})
+_PICTURE_TOOLS: Final = frozenset({TOOL_LOOK, "desktop.click"})
+PICTURE_MARGIN_TOKENS: Final = 4000
+MAX_STILL_VIEWS: Final = 3
+NO_VISIBLE_CHANGE: Final = "no_visible_change"
+_NO_CHANGE_TEXT: Final = (
+    "Stopped: three desktop actions in a row changed nothing visible. The effect of the "
+    "last actions could not be confirmed."
+)
+_STALE_VIEW_KEYS: Final = frozenset({"ref", "index", "id", "key"})
 _NAVIGATIONS: Final = frozenset(
     {
         "browser.navigate",
@@ -133,7 +157,9 @@ _NAVIGATIONS: Final = frozenset(
         "browser.close",
     }
 )
-_LISTING_HEAD: Final = re.compile(r"\[observation_id=(obs_[0-9]+) tool=(browser\.[a-z_]+)\] OK\n")
+_LISTING_HEAD: Final = re.compile(
+    r"\[observation_id=(obs_[0-9]+) tool=((?:browser|desktop)\.[a-z_]+)\] OK\n"
+)
 
 
 @dataclass
@@ -155,6 +181,11 @@ class _Scratch:
     question: AskArgs | None = None  # the question the run is waiting on
     question_call_id: str = ""
     question_back: str = "act"  # the node that continues after the answer
+    pictures_off: bool = False  # the model refused a picture: none for the rest of the run
+    view_digest: str | None = None  # what the last desktop look/listing showed
+    acted: bool = False  # a desktop action ran since that view
+    still: int = 0  # views in a row that showed no change after actions
+    desktop_keys: set[str] = field(default_factory=set)
 
 
 def _guarded(node: Callable[..., Update]) -> Callable[..., Update]:
@@ -182,23 +213,39 @@ def _supersedes(outcome: ToolOutcome) -> frozenset[str]:
         return frozenset()
     if outcome.tool in _LISTINGS:
         return frozenset({outcome.tool})
+    if outcome.tool in _DESKTOP_ACTIONS:
+        return frozenset({"desktop.elements"})
     data = outcome.data if isinstance(outcome.data, dict) else {}
     if outcome.tool in _NAVIGATIONS or data.get("navigated") or data.get("new_tab"):
         return _LISTINGS
     return frozenset()
 
 
-def supersede_listings(messages: list[BaseMessage], outcome: ToolOutcome) -> list[BaseMessage]:
-    """Replace older, now stale listings in the history by a one-line stub.
+def _picture_stale_reason(outcome: ToolOutcome) -> str | None:
+    if outcome.tool == TOOL_LOOK and outcome.ok:
+        return "superseded by a newer picture"
+    if outcome.tool in _DESKTOP_ACTIONS:
+        return "the window changed after a later action"
+    return None
 
-    Only the tool messages of browser.elements and browser.links are touched; the tool_call_id
-    stays, so every call keeps its answer. Page text and all other results are left as they are.
+
+def supersede_listings(messages: list[BaseMessage], outcome: ToolOutcome) -> list[BaseMessage]:
+    """Replace older, now stale listings and pictures in the history by a one-line stub.
+
+    Only the tool messages of element and link listings and the picture header messages are
+    touched; the tool_call_id stays, so every call keeps its answer. Page text and all other
+    results are left as they are.
     """
     stale = _supersedes(outcome)
-    if not stale:
+    why = _picture_stale_reason(outcome)
+    if not stale and why is None:
         return messages
     result: list[BaseMessage] = []
     for message in messages:
+        if why is not None and isinstance(message, HumanMessage):
+            shot_id = picture_shot_id(message.content)
+            if shot_id is not None:
+                message = HumanMessage(content=picture_note(shot_id, why))
         found = None
         if isinstance(message, ToolMessage) and isinstance(message.content, str):
             found = _LISTING_HEAD.match(message.content)
@@ -216,6 +263,37 @@ def _answer_text(answer: UserAnswer, text: str) -> str:
     return (
         "USER ANSWER (the user's own words; it approves no action, approvals are asked "
         f"separately): {text}"
+    )
+
+
+def _view_digest(outcome: ToolOutcome, images: Any) -> str:
+    """A fingerprint of what a desktop look or listing shows (refs and indexes left out)."""
+    data = outcome.data if isinstance(outcome.data, dict) else {}
+    if outcome.tool == TOOL_LOOK:
+        shot = images.get(str(data.get("shot_id", ""))) if images is not None else None
+        raw: bytes = shot.png if shot is not None else repr(sorted(data.items())).encode()
+    else:
+        rows = data.get("elements")
+        if isinstance(rows, list):
+            data = {
+                "elements": [
+                    {k: v for k, v in r.items() if k not in _STALE_VIEW_KEYS}
+                    if isinstance(r, dict)
+                    else r
+                    for r in rows
+                ]
+            }
+        raw = json.dumps(data, sort_keys=True, default=str).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _stopped_by_user(outcome: ToolOutcome) -> bool:
+    error = outcome.error
+    return (
+        not outcome.ok
+        and error is not None
+        and error.kind == "permission"
+        and error.message.startswith("stopped by the user")
     )
 
 
@@ -285,10 +363,71 @@ class AgentNodes:
         self.s.outcome = None
         self.s.attempt = 0
 
+    def _after_user(self) -> None:
+        """Tell the interface that a card was answered; a failing hook never stops the run."""
+        hook = self.d.after_user
+        if hook is None:
+            return
+        try:
+            hook()
+        except Exception as exc:
+            self._emit(EventKind.ERROR, {"source": "after_user", "type": type(exc).__name__})
+
     def _check_cancel(self) -> None:
         cancel = self.d.cancel
         if cancel is not None and cancel.is_set():
             raise RunStop(STOPPED_BY_USER)
+
+    def _tool_name(self, model_tool: dict[str, Any]) -> str:
+        name = str(model_tool["function"]["name"])
+        try:
+            return self.d.registry.to_tool_name(name)
+        except ToolError:
+            return name
+
+    def _offered(self, base_tools: list[Any]) -> list[Any]:
+        """The tools the model may use; without pictures there is no desktop.look or click."""
+        if not self.s.pictures_off:
+            return base_tools
+        return [t for t in base_tools if self._tool_name(t) not in _PICTURE_TOOLS]
+
+    def _with_picture(self, messages: list[BaseMessage]) -> tuple[list[BaseMessage], bool]:
+        """The messages for one model call: the newest picture attached, older ones as notes.
+
+        The picture bytes exist only in this copy; the saved state holds the header text only.
+        """
+        pending = [i for i, m in enumerate(messages) if picture_shot_id(m.content) is not None]
+        if not pending:
+            return messages, False
+        sent = list(messages)
+        attached = False
+        for i in pending:
+            shot_id = picture_shot_id(messages[i].content) or ""
+            why = "superseded by a newer picture"
+            if i == pending[-1]:
+                shot = self.d.images.get(shot_id) if self.d.images is not None else None
+                need = (
+                    estimate_tokens(shot.width, shot.height) + PICTURE_MARGIN_TOKENS if shot else 0
+                )
+                if self.s.pictures_off:
+                    why = "pictures are unavailable for this run"
+                elif shot is None:
+                    why = "the picture is no longer available"
+                elif self.d.budgets.remaining()["tokens"] < need:
+                    why = "the token budget is too low for a picture"
+                else:
+                    text = str(messages[i].content)
+                    block = {"url": data_url(shot), "detail": "high"}
+                    sent[i] = HumanMessage(
+                        content=[
+                            {"type": "text", "text": text},
+                            {"type": "image_url", "image_url": block},
+                        ]
+                    )
+                    attached = True
+                    continue
+            sent[i] = HumanMessage(content=picture_note(shot_id, why))
+        return sent, attached
 
     def _call_model(self, messages: list[BaseMessage], base_tools: list[Any]) -> ModelResponse:
         d = self.d
@@ -297,20 +436,31 @@ class AgentNodes:
         check = d.budgets.check_model_call(strong)
         if not check.ok:
             raise RunStop(check.stop_reason or "budget_exhausted")
-        tools = d.tiers.model_tools(base_tools)
+        tools = d.tiers.model_tools(self._offered(base_tools))
         client = d.pool.get(d.tiers.model_id)
         op = d.trace.new_operation()
         names = [t["function"]["name"] for t in tools]
+        sent, with_picture = self._with_picture(messages)
         while True:
-            self._emit(
-                EventKind.MODEL_CALL,
-                {"model_id": d.tiers.model_id, "tier": d.tiers.tier.value, "tools": names},
-                op,
-            )
+            payload: dict[str, Any] = {
+                "model_id": d.tiers.model_id,
+                "tier": d.tiers.tier.value,
+                "tools": names,
+            }
+            if with_picture:
+                payload["picture"] = True
+            self._emit(EventKind.MODEL_CALL, payload, op)
             try:
-                resp = client.invoke(messages, tools)
+                resp = client.invoke(sent, tools)
                 break
             except ModelError as exc:
+                if with_picture and isinstance(exc, ModelBadRequestError):
+                    self.s.pictures_off = True  # once: no picture is ever attached again
+                    self._emit(EventKind.ERROR, {"source": "model", "type": "picture_refused"}, op)
+                    tools = d.tiers.model_tools(self._offered(base_tools))
+                    names = [t["function"]["name"] for t in tools]
+                    sent, with_picture = self._with_picture(messages)
+                    continue
                 info = {
                     "source": "model",
                     "type": type(exc).__name__,
@@ -319,7 +469,7 @@ class AgentNodes:
                 }
                 self._emit(EventKind.ERROR, {**info, "status_code": exc.status_code}, op)
                 if not exc.retryable and d.tiers.strong_unavailable():
-                    tools = d.tiers.model_tools(base_tools)
+                    tools = d.tiers.model_tools(self._offered(base_tools))
                     client = d.pool.get(d.tiers.model_id)
                     names = [t["function"]["name"] for t in tools]
                     continue
@@ -514,6 +664,8 @@ class AgentNodes:
                 "next_node": "verify",
             }
         step = recipe.steps[self.s.replay_i]
+        if step.tool.startswith("desktop."):
+            return self._abandon_replay(state["messages"], steps_of(state), "desktop step")
         self.d.budgets.charge_step()
         try:
             action = self.d.registry.build_action(
@@ -643,6 +795,15 @@ class AgentNodes:
                 **self._assess(state, False, "invalid_args"),
             }
             return self._stop_if_looping(upd)
+        if self.s.pictures_off and action.tool in _PICTURE_TOOLS:
+            text = "Pictures are unavailable for this run; use desktop.elements or the keyboard."
+            msgs.append(ToolMessage(content=text, tool_call_id=call_id))
+            upd = {
+                "messages": msgs,
+                "next_node": "act",
+                **self._assess(state, False, "unsupported"),
+            }
+            return self._stop_if_looping(upd)
         key = recovery.action_key(action.tool, action.canonical_args())
         ledger = state.get("failures", {})
         if recovery.is_blocked(ledger, key, self._retries):
@@ -707,6 +868,7 @@ class AgentNodes:
             self.s.op_id,
         )
         self._check_cancel()  # a Stop that arrived while waiting wins over the approval
+        self._after_user()
         if approved:
             return {"next_node": "execute"}
         return self._denied(state, "approval_denied", "", error_kind="approval_denied", user=True)
@@ -779,6 +941,7 @@ class AgentNodes:
         self._check_cancel()  # a Stop that arrived while waiting wins over the answer
         if answer.reason in ("stopped", "closed"):
             raise RunStop(STOPPED_BY_USER)
+        self._after_user()
         if answer.reason == "answered" and not text:
             answer = UserAnswer(reason="timeout")
         if text:
@@ -879,12 +1042,40 @@ class AgentNodes:
             ledger = recovery.note_success(ledger, key)
         else:
             ledger = recovery.note_failure(ledger, key, rec.error_kind or "unknown")
+        ledger = self._note_desktop(action.tool, key, outcome, ledger)
         return {
             "steps": [*state.get("steps", []), rec.model_dump(mode="json")],
             "failures": ledger,
             "untrusted_seen": state.get("untrusted_seen", False) or outcome.untrusted,
             "next_node": "assess",
         }
+
+    def _note_desktop(
+        self, tool: str, key: str, outcome: ToolOutcome, ledger: recovery.Ledger
+    ) -> recovery.Ledger:
+        """Track what the window shows. A changed view gives desktop actions a fresh start."""
+        s = self.s
+        if tool in _DESKTOP_ACTIONS:
+            s.acted = True
+            s.desktop_keys.add(key)
+        if not (outcome.ok and tool in _DESKTOP_VIEWS):
+            return ledger
+        digest = _view_digest(outcome, self.d.images)
+        if digest == s.view_digest:
+            s.still = s.still + 1 if s.acted else s.still
+        else:
+            s.still = 0
+            ledger = {k: v for k, v in ledger.items() if k not in s.desktop_keys}
+            s.desktop_keys.clear()
+        s.view_digest, s.acted = digest, False
+        return ledger
+
+    def _picture_message(self, outcome: ToolOutcome) -> HumanMessage | None:
+        header = picture_header(outcome.data) if outcome.ok and outcome.tool == TOOL_LOOK else None
+        images = self.d.images
+        if header is None or images is None or images.get(header[0]) is None:
+            return None
+        return HumanMessage(content=header[1])
 
     @_guarded
     def assess(self, state: AgentState) -> Update:
@@ -903,6 +1094,8 @@ class AgentNodes:
         messages = supersede_listings(list(state["messages"]), outcome)
         if self.s.call_id:
             messages.append(ToolMessage(content=self.s.obs_text, tool_call_id=self.s.call_id))
+            if (picture := self._picture_message(outcome)) is not None:
+                messages.append(picture)
         key = recovery.action_key(action.tool, action.canonical_args())
         if self.s.source == "model" and recovery.is_blocked(
             ledger := state.get("failures", {}), key, self._retries
@@ -911,6 +1104,14 @@ class AgentNodes:
             messages.append(HumanMessage(content=note))
             self._emit_recovery("action_blocked", action.tool, recovery.failure_count(ledger, key))
         upd: Update = {"messages": messages, **self._assess(state, rec.ok, rec.error_kind)}
+        if _stopped_by_user(outcome):
+            upd.update(next_node="verify", stop_reason=STOPPED_BY_USER)
+            return upd
+        if self.s.still >= MAX_STILL_VIEWS:
+            upd.update(
+                next_node="verify", stop_reason=NO_VISIBLE_CHANGE, final_text=_NO_CHANGE_TEXT
+            )
+            return upd
         why = f"step {action.tool} " + ("failed" if not rec.ok else "not verified")
         return self._after(state, upd, rec.ok and rec.verified, why)
 
@@ -969,6 +1170,7 @@ class AgentNodes:
             or outcome is not Outcome.COMPLETED
             or not steps
             or any(s.source != "model" or s.tool in DIALOG_TOOLS for s in steps)
+            or any(s.tool.startswith("desktop.") for s in steps)  # refs and marks are one-time
             or state.get("questions_asked", 0) > 0  # the answers are not part of the goal
             # Content was read: the answer depends on data a replay would not show again.
             or state.get("untrusted_seen", False)
@@ -1002,7 +1204,10 @@ def initial_messages(deps: RunDeps, goal: str) -> list[BaseMessage]:
     messages: list[BaseMessage] = [
         SystemMessage(
             content=system_prompt(
-                deps.settings.language, deps.settings, dialog=deps.user is not None
+                deps.settings.language,
+                deps.settings,
+                dialog=deps.user is not None,
+                desktop=any(t.startswith("desktop.") for t in deps.registry.tool_risks()),
             )
         )
     ]
