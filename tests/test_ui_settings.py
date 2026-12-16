@@ -96,6 +96,7 @@ def test_save_writes_a_valid_file_and_the_hotkey_preference(tmp_path: Path) -> N
         "wake_enabled": True,
         "wake_phrase": "Джарвис",
         "speech_enabled": False,
+        "voice_auto_submit": True,
     }
     assert settings_window.load_hotkey(tmp_path / "ui.toml") == "ctrl+alt+d"
     assert settings_window.load_hotkey(tmp_path / "ui.toml", "stop_hotkey") == "ctrl+alt+x"

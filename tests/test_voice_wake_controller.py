@@ -309,6 +309,7 @@ def test_mute_keeps_it_from_waking_itself(rig: Any) -> None:
 
 def test_push_to_talk_borrows_the_microphone_and_returns_it(rig: Any) -> None:
     r = rig()
+    r.controller.set_auto_submit(False)  # the default sends at once; this test shows then waits
     r.ready()
     r.controller.handle(protocol.VoiceStart())
     r.room.play(say("открой", "блокнот"))

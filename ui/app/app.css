@@ -295,3 +295,16 @@ details.steps[open] summary .chev { transform: rotate(90deg); }
 .speak-btn { height: 30px; padding: 0 9px; border-radius: 8px; border: 0; background: rgba(var(--accent-rgb), .12);
   color: var(--text); display: grid; place-items: center; cursor: pointer; animation: breathe 1.4s ease-in-out infinite; }
 .speak-btn[hidden] { display: none; }
+
+/* wake phrase switch: off / loading / waiting / listening / error / unavailable */
+.wake-btn { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 13px; border: 1px solid var(--line);
+  background: var(--s1); color: var(--muted); font: 500 11.5px var(--font, inherit); cursor: pointer; max-width: 190px; }
+.wake-btn:disabled { cursor: default; opacity: .7; }
+.wake-btn:not(:disabled):hover { background: var(--s3); color: var(--text); }
+.wake-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wake-btn i, .wake-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex: none; background: var(--faint); }
+.wake-btn[data-wake="waiting"] i, .wake-dot[data-wake="waiting"] { background: var(--ok); }
+.wake-btn[data-wake="listening"] i, .wake-dot[data-wake="listening"] { background: var(--accent3); animation: blink 1s steps(2) infinite; }
+.wake-btn[data-wake="loading"] i, .wake-dot[data-wake="loading"] { background: var(--warn); }
+.wake-btn[data-wake="error"] i, .wake-dot[data-wake="error"], .wake-btn[data-wake="unavailable"] i, .wake-dot[data-wake="unavailable"] { background: var(--err); }
+.wake-btn[data-wake="error"], .wake-btn[data-wake="unavailable"] { color: var(--err); }

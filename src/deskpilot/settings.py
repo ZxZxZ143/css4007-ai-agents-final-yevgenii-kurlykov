@@ -111,6 +111,7 @@ class Settings(_Model):
     wake_phrase: str = "Джарвис"
     wake_enabled: bool = False  # an always-open microphone is the user's explicit choice
     speech_enabled: bool = True
+    voice_auto_submit: bool = True  # a spoken goal is sent at the end of speech
     browser: Literal["managed", "profile"] = "profile"
     browser_channel: Literal["chrome", "msedge", "chromium"] = "chrome"  # profile mode only
     browser_headless: bool = True

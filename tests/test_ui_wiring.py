@@ -226,7 +226,10 @@ def test_live_settings_apply_the_phrase_and_the_speech_switch() -> None:
     speech, engine, _, _, _, _ = gate()
     speech.prepare()
     calls: list[tuple[bool, str]] = []
-    voice = types.SimpleNamespace(configure_wake=lambda on, phrase: calls.append((on, phrase)))
+    voice = types.SimpleNamespace(
+        configure_wake=lambda on, phrase: calls.append((on, phrase)),
+        set_auto_submit=lambda value: None,
+    )
     app.LiveSettings(voice, speech).apply(values())  # type: ignore[arg-type]
     speech.speak("quiet", "ru")
     assert calls == [(True, "Джарвис")] and engine.spoken == [] and engine.stops == 1
@@ -413,6 +416,8 @@ class Harness:
 
             def configure_wake(self, enabled: bool, phrase: str) -> None:
                 log.append(f"voice.configure {enabled} {phrase}")
+
+            def set_auto_submit(self, value: bool) -> None: ...
 
             def cancel(self) -> None:
                 log.append("voice.cancel")
