@@ -55,6 +55,8 @@ _GUIDANCE: Final = (
     "Create a new file only if the user asks for one or no target exists.\n"
     "- To write in an open Notepad use app.type_text (app.read_text first when converting "
     "existing text).\n"
+    "- Any other installed program (Discord, Telegram, Steam, games): app.launch with its name "
+    "only; it asks the user. If several match, ask which one; never invent paths.\n"
     "- Volume, brightness, media, power plan, radios, windows and desktop: use device.* and "
     "window.* tools, never command.run.\n"
     "- Web questions: call web.search, then browser.navigate on result or browser.links URLs "

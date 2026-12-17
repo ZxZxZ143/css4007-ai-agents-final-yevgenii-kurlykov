@@ -30,6 +30,7 @@ from deskpilot.adapters import ToolError, ToolOutcome
 from deskpilot.adapters.base import ToolErrorInfo
 from deskpilot.adapters.browser import bind_mode
 from deskpilot.adapters.browser_actions import note_outcome
+from deskpilot.adapters.launcher import bind_mode as bind_launch_mode
 from deskpilot.adapters.user import TOOL_SAY
 from deskpilot.agent import recovery
 from deskpilot.agent.deps import RunDeps
@@ -339,6 +340,7 @@ class AgentNodes:
         self.d = deps
         self.s = _Scratch()
         bind_mode(deps.registry, deps.mode)
+        bind_launch_mode(deps.registry, deps.mode)
 
     # -- helpers ---------------------------------------------------------------
 

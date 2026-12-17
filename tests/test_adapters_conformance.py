@@ -96,6 +96,7 @@ def test_system_adapter_is_conformant(tmp_path: Path) -> None:
         "app.close": [{"app": "notepad"}],
         "app.type_text": [{"app": "notepad", "text": "hi", "mode": "append"}],
         "app.read_text": [{"app": "notepad"}],
+        "app.launch": [{"name": "notepad"}],
         "files.open": [{"path": str(box)}],
         "files.show_folder": [{"path": str(box)}],
         "browser.open_url": [{"url": "https://example.com"}],
