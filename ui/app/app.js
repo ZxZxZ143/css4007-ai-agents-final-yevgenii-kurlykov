@@ -26,13 +26,17 @@ const T = {
         stop: "Остановить озвучивание", field: "Ответ на вопрос агента",
         always: "Разрешать всегда", rule: "Правило", gHead: "Постоянное разрешение", gSave: "Сохранить правило",
         gCancel: "Отмена", gNot: "Не сохранится", gRest: "Остальная часть запроса выполнится после вашего ответа.",
-        gSaved: "Правило сохранено", gCancelled: "Правило не сохранено", gLate: "Предложение закрыто: время вышло" },
+        gSaved: "Правило сохранено", gCancelled: "Правило не сохранено", gLate: "Предложение закрыто: время вышло",
+        heard: "Услышано", vListen: "Слушаю: назовите код", vBusy: "Распознаю…", vWait: "Микрофон откроется сам",
+        vHint: "Мышь и клавиатура заняты агентом: подтвердите голосом" },
   en: { ask: "Agent question", ph: "Your answer…", send: "Send answer", waiting: "Waiting for your answer…", sub: "waiting for an answer",
         think: "Thinking…", sent: "Answer sent", late: "Question closed: time ran out", closed: "Question closed",
         stop: "Stop speaking", field: "Answer to the agent's question",
         always: "Always allow", rule: "Rule", gHead: "Standing permission", gSave: "Save rule",
         gCancel: "Cancel", gNot: "Will not be saved", gRest: "The rest of your request runs after your answer.",
-        gSaved: "Rule saved", gCancelled: "Rule not saved", gLate: "Offer closed: time ran out" },
+        gSaved: "Rule saved", gCancelled: "Rule not saved", gLate: "Offer closed: time ran out",
+        heard: "Heard", vListen: "Listening: say the code", vBusy: "Recognizing…", vWait: "The microphone opens by itself",
+        vHint: "The agent is using the mouse and keyboard: confirm by voice" },
 };
 const tr = k => (T[lang] || T.ru)[k];
 const WAKE = {
@@ -114,10 +118,12 @@ function setRunning(on) {
 }
 function openChat(userInitiated) {
   setState("chat", approval || grantAsk ? "warn" : question ? "ask" : undefined);
+  requestAnimationFrame(() => scrollDown(false)); // a click on the pill shows the end of the history
   if (userInitiated) callApi("activate").then(() => setTimeout(() => input.focus(), 60));
 }
 function collapse() {
-  if (voice.state !== "idle") send({ type: "voice_cancel" }); // Esc / collapse stop listening
+  const handsFree = approval && approval.voiceOnly; // Python owns that microphone
+  if (voice.state !== "idle" && !handsFree) send({ type: "voice_cancel" }); // Esc / collapse stop listening
   if (approval || question || grantAsk) return; // an open request stays visible until answered
   setState(running ? "thinking" : "idle");
 }
@@ -196,14 +202,19 @@ function showApproval(a) {
   timer.appendChild(bar);
   const btns = el("div", "ap-btns");
   const deny = el("button", "deny", "Отклонить"), allow = el("button", "allow", "Подтвердить");
-  const isVoice = a.channel === "voice";
-  if (isVoice) {
+  const isVoice = a.channel === "voice", only = isVoice && a.voice_only === true; // hands-free: no button approves
+  if (only) btns.append(deny);
+  else if (isVoice) {
     const mic = el("button", "ap-mic", "🎤"); mic.title = "Ответить голосом"; mic.dataset.voice = voice.state;
     mic.disabled = !voice.on; mic.onclick = toggleMic;
     btns.append(deny, mic, allow);
   } else btns.append(deny, allow);
   card.append(head, rows);
-  if (isVoice) card.append(el("div", "ap-code", a.prompt));
+  const codeEl = isVoice ? el("div", only ? "ap-code big" : "ap-code", a.prompt) : null;
+  const listenEl = only ? el("div", "ap-listen") : null;
+  if (listenEl) { listenEl.setAttribute("role", "status"); listenEl.setAttribute("aria-live", "polite"); }
+  if (codeEl) card.append(codeEl);
+  if (listenEl) card.append(listenEl, el("div", "ap-note", tr("vHint")));
   card.append(timer, btns);
   if (a.grant_offer && !isVoice) { // the rule is shown exactly as Python built it; the page never sends one
     const always = el("button", "ap-always", tr("always")); always.type = "button";
@@ -213,15 +224,27 @@ function showApproval(a) {
     card.append(wrap);
   }
   history.appendChild(card); scrollDown();
-  approval = { id: a.approval_id, card, voice: isVoice, anchor: timer };
+  approval = { id: a.approval_id, card, voice: isVoice, voiceOnly: only, anchor: timer, timer, btns, allow, codeEl, listenEl };
+  renderListen();
   // Approvals leave only through an explicit click on this card's own buttons.
   allow.onclick = e => { if (e.isTrusted && approval && approval.id === a.approval_id) send({ type: "approve", approval_id: a.approval_id }); };
   deny.onclick = e => { if (e.isTrusted && approval && approval.id === a.approval_id) send({ type: "deny", approval_id: a.approval_id }); };
 }
+function renderListen() { // the listening indicator of a hands-free card follows the microphone
+  if (!approval || !approval.listenEl) return;
+  const on = voice.state === "listening" && voice.purpose === "approval";
+  approval.listenEl.dataset.on = on ? "1" : "0";
+  approval.listenEl.textContent = on ? tr("vListen") : voice.state === "transcribing" ? tr("vBusy") : tr("vWait");
+}
+function restartTimer(a, expiresAt) {
+  const bar = el("i"), left = Math.max(1, (Date.parse(expiresAt) - Date.now()) / 1000);
+  if (isFinite(left)) bar.style.setProperty("--ap-s", Math.min(left, 3600) + "s");
+  a.timer.replaceChildren(bar);
+}
 function resolveApproval(d) {
   if (!approval || approval.id !== d.approval_id) return;
-  const { card } = approval; approval = null;
-  if (voice.state !== "idle" && voice.purpose === "approval") send({ type: "voice_cancel" });
+  const { card, voiceOnly } = approval; approval = null;
+  if (voice.state !== "idle" && voice.purpose === "approval" && !voiceOnly) send({ type: "voice_cancel" });
   const ok = d.approved;
   card.className = "approve";
   card.style.borderColor = ok ? "rgba(var(--ok-rgb),.35)" : "var(--line)";
@@ -316,7 +339,7 @@ function resolveQuestion(d) {
 
 /* ---------- voice (push-to-talk; the transcript is plain untrusted text) ---------- */
 function toggleMic(e) {
-  if (!e.isTrusted || !voice.on) return;
+  if (!e.isTrusted || !voice.on || (approval && approval.voiceOnly)) return;
   if (voice.state === "listening") send({ type: "voice_stop" });
   else if (voice.state !== "idle") send({ type: "voice_cancel" });
   else if (approval && approval.voice) send({ type: "voice_start", purpose: "approval", approval_id: approval.id });
@@ -362,10 +385,21 @@ const handlers = {
     if (state === "thinking") setThinking(e.text.replace(/\s+/g, " ").slice(0, 60), ""); // the collapsed pill shows it too
   },
   speaking(e) { $("#speak-stop").hidden = !e.active; },
-  approval_fallback(e) { // one spoken try per approval: the text buttons stay
+  approval_fallback(e) { // the spoken try did not work: the text buttons stay (or appear)
     if (!approval || approval.id !== e.approval_id) return;
     approval.voice = false;
     const mic = approval.card.querySelector(".ap-mic"); if (mic) mic.disabled = true;
+    if (approval.voiceOnly) { // the card now has the normal buttons; the code is no longer valid
+      approval.voiceOnly = false;
+      approval.codeEl.remove(); approval.listenEl.remove(); approval.btns.append(approval.allow);
+      restartTimer(approval, e.expires_at);
+    }
+    approvalNote(e.message);
+  },
+  approval_retry(e) { // unclear answer: the same action, a new code
+    if (!approval || approval.id !== e.approval_id || !approval.codeEl) return;
+    approval.codeEl.textContent = e.prompt;
+    restartTimer(approval, e.expires_at);
     approvalNote(e.message);
   },
   voice_ready(e) {
@@ -374,7 +408,7 @@ const handlers = {
     document.querySelectorAll(".ap-mic").forEach(b => { b.disabled = false; });
   },
   voice_state(e) {
-    voice.state = e.state; voice.purpose = e.purpose;
+    voice.state = e.state; voice.purpose = e.purpose; renderListen();
     if (e.state === "listening" && e.purpose === "goal") {
       if (voiceDraft === null) voiceDraft = input.classList.contains("partial") ? "" : input.value; // keep a typed draft
       input.value = ""; input.classList.add("partial");
@@ -390,7 +424,7 @@ const handlers = {
   },
   voice_partial(e) { input.value = e.text; },
   voice_final(e) {
-    if (e.purpose === "approval") { approvalNote("Услышано: «" + e.text + "»"); return; }
+    if (e.purpose === "approval") { approvalNote(tr("heard") + ": «" + e.text + "»"); return; }
     input.classList.remove("partial");
     voiceSent = e.submitted ? e.text.trim() : "";
     const draft = voiceDraft && voiceDraft.trim() !== e.text.trim() ? voiceDraft : "";
@@ -400,7 +434,9 @@ const handlers = {
   },
   outcome(e) {
     setRunning(false); approval = null; question = null; grantAsk = null;
-    openChat(false); setSub("готов");
+    setSub("готов");
+    // The island folds at once, whatever it showed. The report waits in the history; a mark on the pill says it was not a clean finish.
+    setState("idle", e.outcome === "completed" ? undefined : e.outcome === "failed" ? "err" : "warn");
     const my = epoch;
     stream(e.report, my).then(() => {
       if (my !== epoch) return;
@@ -438,10 +474,11 @@ input.addEventListener("keydown", e => {
 $("#send-btn").onclick = e => { if (e.isTrusted) submitInput(); };
 $("#mic-btn").onclick = toggleMic;
 $("#wake-btn").onclick = e => { if (e.isTrusted && wake) send({ type: "set_wake", enabled: !wake.enabled }); };
-$("#collapse").onclick = collapse;
+// The click must not bubble to the island: it would see the idle pill and open the chat again.
+$("#collapse").onclick = e => { e.stopPropagation(); collapse(); };
 $("#speak-stop").onclick = e => { if (e.isTrusted) send({ type: "stop_speech" }); };
 $("#open-settings").onclick = e => { if (e.isTrusted) send({ type: "open_settings" }); };
-$("#err-close").onclick = () => setState("idle");
+$("#err-close").onclick = e => { e.stopPropagation(); setState("idle"); };
 $("#th-stop").onclick = $("#ch-stop").onclick = () => send({ type: "stop" });
 // Nothing is cleared here: the page clears on `new_dialog`, which Python sends only when the
 // history really was cleared. During a run, a question or an approval Python answers "busy".

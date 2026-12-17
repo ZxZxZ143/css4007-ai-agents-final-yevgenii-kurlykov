@@ -513,6 +513,12 @@ class DesktopRuntime:
         except Exception:  # fail closed
             return False
 
+    @property
+    def has_permission(self) -> bool:
+        """The person gave this run a per-program permission (for the approval channel)."""
+        with self.session._lock:
+            return bool(self.session._control or self.session._capture)
+
     def require_control(self, win: AppWindow) -> None:
         if not self.session.controls(win):
             raise ToolError(

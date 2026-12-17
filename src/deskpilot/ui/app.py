@@ -533,6 +533,7 @@ class SessionHolder:
         self._speech = speech
         self._lock = threading.Lock()
         self._stale = False
+        self._hands_free: Any = None  # the voice controller, given to every session made here
         self._current = self._make()
 
     @property
@@ -557,7 +558,23 @@ class SessionHolder:
         session = self._factory(self._sink)
         if self._speech is not None and hasattr(session, "set_speech"):
             session.set_speech(self._speech)
+        if self._hands_free is not None and hasattr(session, "set_hands_free"):
+            session.set_hands_free(self._hands_free)
         return session
+
+    def set_hands_free(self, listener: Any) -> None:
+        """The voice controller that listens by itself for voice-only requests."""
+        self._hands_free = listener
+        setter = getattr(self._current, "set_hands_free", None)
+        if setter is not None:
+            setter(listener)
+
+    def listen_failed(self, kind: str, item_id: str) -> None:
+        with self._lock:
+            session = self._current
+        report = getattr(session, "listen_failed", None)
+        if report is not None:
+            report(kind, item_id)
 
     def settings_saved(self) -> None:
         self._stale = True
@@ -762,6 +779,8 @@ def run_ui(
         from deskpilot.voice.controller import VoiceController
 
         controller = VoiceController(session, island_sink, voice)
+        if holder is not None:
+            holder.set_hands_free(controller)
     gate = speech if isinstance(speech, SpeechGate) else None
     if gate is not None and controller is not None:
         gate.attach_mic(controller)

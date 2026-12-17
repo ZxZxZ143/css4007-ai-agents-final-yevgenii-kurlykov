@@ -31,6 +31,8 @@ from deskpilot.policy.types import ActionRequest, ApprovalChannel
 
 TEXT_TTL_S: Final = 120
 VOICE_TTL_S: Final = 30
+VOICE_ONLY_TTL_S: Final = 60  # hands-free request during desktop control: renewed per new code
+VOICE_ONLY_TRIES: Final = 3  # unclear spoken answers before the buttons appear
 VOICE_MIN_CONFIDENCE: Final = 0.8
 SUMMARY_MAX: Final = APPROVAL_SUMMARY_MAX
 
@@ -47,6 +49,7 @@ class VoiceResult(StrEnum):
     APPROVED = "approved"
     DENIED = "denied"
     FALLBACK_TO_TEXT = "fallback_to_text"
+    RETRY = "retry"  # voice-only request: unclear answer, a new code was issued
 
 
 class _Rng(Protocol):
@@ -190,9 +193,12 @@ class ApprovalRequest(BaseModel):
     challenge_code: str | None = None
     spoken_prompt: str = Field(min_length=1)  # safe for TTS: never contains the code
     display_text: str = Field(min_length=1)  # screen only: contains the code for voice
+    voice_only: bool = False  # no button approves it, only the spoken code (until a fallback)
 
     @model_validator(mode="after")
     def _consistent(self) -> ApprovalRequest:
+        if self.voice_only and self.channel is not ApprovalChannel.VOICE:
+            raise ValueError("a voice-only request needs the voice channel")
         if self.channel is ApprovalChannel.NONE:
             raise ValueError("approval channel must be voice or text")
         if self.created_at.utcoffset() is None or self.expires_at.utcoffset() is None:
@@ -211,6 +217,7 @@ class ApprovalRequest(BaseModel):
 class _Entry:
     request: ApprovalRequest
     status: ApprovalStatus = ApprovalStatus.PENDING
+    unclear: int = 0  # unclear spoken answers of a voice-only request
 
 
 def _text_prompt(summary: str, language: str = "ru") -> str:
@@ -218,6 +225,10 @@ def _text_prompt(summary: str, language: str = "ru") -> str:
 
 
 _VOICE_SPOKEN: Final = "Назовите код подтверждения с экрана"
+
+
+def _voice_display(code: str) -> str:
+    return f"Скажите: подтверждаю, {code}"
 
 
 def _utc_now() -> datetime:
@@ -245,11 +256,18 @@ class ApprovalStore:
         self.on_request: Callable[[ActionRequest, ApprovalRequest], None] | None = None
 
     def request(
-        self, action: ActionRequest, channel: ApprovalChannel, summary: str | None = None
+        self,
+        action: ActionRequest,
+        channel: ApprovalChannel,
+        summary: str | None = None,
+        *,
+        voice_only: bool = False,
     ) -> ApprovalRequest:
         """Create a pending approval; replaces (invalidates) a pending one for the same action."""
         if channel not in (ApprovalChannel.VOICE, ApprovalChannel.TEXT):
             raise ValueError("approval channel must be voice or text")
+        if voice_only and channel is not ApprovalChannel.VOICE:
+            raise ValueError("a voice-only request needs the voice channel")
         text = (summary or action.summary).strip() or f"{action.tool} {action.canonical_args()}"
         text = text[:SUMMARY_MAX]
         fingerprint = action.fingerprint()
@@ -265,8 +283,8 @@ class ApprovalStore:
                     entry.status = ApprovalStatus.EXPIRED  # superseded by the new request
             if channel is ApprovalChannel.VOICE:
                 code = str(self._rng.randint(10, 99))
-                ttl, spoken = VOICE_TTL_S, _VOICE_SPOKEN
-                display = f"Скажите: подтверждаю, {code}"
+                ttl, spoken = VOICE_ONLY_TTL_S if voice_only else VOICE_TTL_S, _VOICE_SPOKEN
+                display = _voice_display(code)
             else:
                 code, ttl = None, TEXT_TTL_S
                 spoken = display = _text_prompt(text, self._language)
@@ -281,6 +299,7 @@ class ApprovalStore:
                 challenge_code=code,
                 spoken_prompt=spoken,
                 display_text=display,
+                voice_only=voice_only,
             )
             self._entries[req.approval_id] = _Entry(req)
         if self.on_request is not None:
@@ -308,7 +327,12 @@ class ApprovalStore:
             return current
 
     def resolve_voice(self, approval_id: str, transcript: str, confidence: float) -> VoiceResult:
-        """Check a spoken answer. Anything but a clear match falls back to the text channel."""
+        """Check a spoken answer. Anything but a clear match falls back to the text channel.
+
+        A voice-only request instead keeps the voice channel after an unclear answer (new code,
+        renewed expiry, `RETRY`) and falls back to text after `VOICE_ONLY_TRIES` of them. A
+        refusal word denies it at once, whatever the confidence.
+        """
         with self._lock:
             entry = self._entry(approval_id)
             now = self._now()
@@ -318,20 +342,39 @@ class ApprovalStore:
                 or req.channel is not ApprovalChannel.VOICE
             ):
                 return VoiceResult.FALLBACK_TO_TEXT
-            if not (math.isfinite(confidence) and VOICE_MIN_CONFIDENCE <= confidence <= 1):
-                return self._to_text(entry, now)
             tokens = _tokens(transcript)
             words = set(tokens)
+            if req.voice_only and words & _REFUSAL_WORDS:
+                entry.status = ApprovalStatus.DENIED
+                return VoiceResult.DENIED
+            if not (math.isfinite(confidence) and VOICE_MIN_CONFIDENCE <= confidence <= 1):
+                return self._unclear(entry, now)
             if words & _REFUSAL_WORDS:
                 entry.status = ApprovalStatus.DENIED
                 return VoiceResult.DENIED
             if " ".join(_tokens(req.spoken_prompt)) in " ".join(tokens):
-                return self._to_text(entry, now)  # echo of our own prompt
+                return self._unclear(entry, now)  # echo of our own prompt
             numbers = extract_numbers(transcript)
             if words & _CONFIRM_WORDS and numbers == [int(req.challenge_code or 0)]:
                 entry.status = ApprovalStatus.APPROVED
                 return VoiceResult.APPROVED
-            return self._to_text(entry, now)
+            return self._unclear(entry, now)
+
+    def fall_back_to_text(self, approval_id: str) -> bool:
+        """The voice channel cannot work (microphone, models): show the buttons instead.
+
+        Only a pending voice request changes, and only to the text channel: this never approves.
+        """
+        with self._lock:
+            entry = self._entry(approval_id)
+            now = self._now()
+            if (
+                self._effective(entry, now) is not ApprovalStatus.PENDING
+                or entry.request.channel is not ApprovalChannel.VOICE
+            ):
+                return False
+            self._to_text(entry, now)
+            return True
 
     def consume(self, approval_id: str, action: ActionRequest) -> bool:
         """True exactly once for an approved, unexpired approval bound to this exact action.
@@ -371,9 +414,30 @@ class ApprovalStore:
             entry.status = ApprovalStatus.EXPIRED  # latched
         return entry.status
 
+    def _unclear(self, entry: _Entry, now: datetime) -> VoiceResult:
+        """An answer that did not approve. Voice-only: ask again with a new code, a few times."""
+        if not entry.request.voice_only:
+            return self._to_text(entry, now)
+        entry.unclear += 1
+        if entry.unclear >= VOICE_ONLY_TRIES:
+            return self._to_text(entry, now)
+        old = int(entry.request.challenge_code or 0)
+        code = self._rng.randint(10, 99)
+        if code == old:
+            code = 10 + (old - 9) % 90  # never the same code twice in a row
+        entry.request = entry.request.model_copy(
+            update={
+                "challenge_code": str(code),
+                "expires_at": now + timedelta(seconds=VOICE_ONLY_TTL_S),
+                "display_text": _voice_display(str(code)),
+            }
+        )
+        return VoiceResult.RETRY
+
     def _to_text(self, entry: _Entry, now: datetime) -> VoiceResult:
         entry.request = entry.request.model_copy(
             update={
+                "voice_only": False,
                 "channel": ApprovalChannel.TEXT,
                 "challenge_code": None,
                 "expires_at": now + timedelta(seconds=TEXT_TTL_S),

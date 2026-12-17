@@ -23,7 +23,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol
 
 from langchain_core.language_models.chat_models import BaseChatModel
 
@@ -43,7 +43,7 @@ from deskpilot.policy import (
     GrantStore,
     PathPolicy,
 )
-from deskpilot.policy.approvals import VoiceResult
+from deskpilot.policy.approvals import ApprovalStatus, VoiceResult
 from deskpilot.policy.grant_phrases import (
     PhraseAnalysis,
     analyze_grant_phrase,
@@ -67,6 +67,7 @@ from deskpilot.ui.protocol import (
     ApprovalAsk,
     ApprovalDone,
     ApprovalFallback,
+    ApprovalRetry,
     Approve,
     ApproveAlways,
     Deny,
@@ -94,6 +95,9 @@ from deskpilot.ui.protocol import (
 from deskpilot.voice.tts import SpeechOutput
 
 log = logging.getLogger(__name__)
+
+SPEECH_GRACE_S = 0.3  # speech starts in another thread: wait this long before asking "speaking?"
+SPEECH_WAIT_S = 20.0  # the microphone waits at most this long for DeskPilot to stop speaking
 
 Reason = Literal["user", "timeout", "stopped", "closed"]
 AnswerReason = Literal["answered", "timeout", "stopped", "closed"]
@@ -125,6 +129,9 @@ _PHRASES = {
         "busy_new": "Нельзя начать новую сессию во время выполнения задачи.",
         "internal": "Внутренняя ошибка сессии.",
         "voice_fallback": "Голосом подтвердить не удалось. Используйте кнопки.",
+        "voice_only": "Это подтверждение даётся только голосом.",
+        "voice_lost": "Микрофон или голосовая модель недоступны. Используйте кнопки.",
+        "voice_retry": "Не расслышал. Скажите новый код.",
     },
     "en": {
         "thinking": "Thinking",
@@ -151,8 +158,21 @@ _PHRASES = {
         "busy_new": "Cannot start a new session while a task is running.",
         "internal": "Internal session error.",
         "voice_fallback": "The spoken answer did not approve. Use the buttons.",
+        "voice_only": "This approval can only be given by voice.",
+        "voice_lost": "The microphone or the voice model is unavailable. Use the buttons.",
+        "voice_retry": "Not understood. Say the new code.",
     },
 }
+
+
+class HandsFree(Protocol):
+    """The voice controller as the session uses it: hands-free listening for one request."""
+
+    def hands_free_ready(self) -> bool: ...
+
+    def listen_for(self, kind: Literal["approval", "answer"], item_id: str) -> None: ...
+
+    def stop_listening(self, item_id: str) -> None: ...
 
 
 @dataclass
@@ -283,6 +303,8 @@ class AgentSession:
             else None
         )
         self._offers = OfferTracker(settings, self._grants)
+        self._hands_free: HandsFree | None = None
+        self._listen_next = False  # the next question is answered by voice (takeover question)
         self._granted = False  # the last policy decision was a standing permission
         self._run_id = ""
         self._step = 0
@@ -305,6 +327,21 @@ class AgentSession:
         self._speech = speech
         if speech is not None:
             speech.on_change = lambda active: self._emit(Speaking(active=bool(active)))
+
+    def set_hands_free(self, listener: HandsFree | None) -> None:
+        """The voice controller that listens by itself during desktop control (not owned)."""
+        self._hands_free = listener
+
+    def listen_next(self) -> None:
+        """The next `ask` of this worker thread opens the microphone once it has been spoken."""
+        self._listen_next = True
+
+    def listen_failed(self, kind: str, item_id: str) -> None:
+        """Hands-free listening cannot work: an approval falls back to its buttons at once."""
+        if kind == "approval":
+            self._voice_lost(item_id)
+        else:
+            self._emit(UiError(message=self._text["voice_lost"]))
 
     def answer_question(self, text: str) -> bool:
         """The answer to the current question (the voice controller). False if none waits."""
@@ -360,6 +397,18 @@ class AgentSession:
         except KeyError:
             self._error("stale")
             return
+        if result is VoiceResult.RETRY:  # voice-only: the same request, a new code
+            request = store.get(approval_id)
+            self._emit(
+                ApprovalRetry(
+                    approval_id=approval_id,
+                    expires_at=request.expires_at.isoformat(),
+                    prompt=request.display_text[:200],
+                    message=self._text["voice_retry"],
+                )
+            )
+            return
+        self._stop_listening(approval_id)
         if result is VoiceResult.APPROVED:
             self._resolve(approval_id, True, "user")
         elif result is VoiceResult.DENIED:
@@ -410,6 +459,9 @@ class AgentSession:
         self._thread.start()
 
     def _answer(self, approval_id: str, approved: bool) -> None:
+        if approved and self._voice_only(approval_id):
+            self._error("voice_only")
+            return
         if not self._resolve(approval_id, approved, "user"):
             self._error("stale")
 
@@ -451,6 +503,9 @@ class AgentSession:
 
     def _approve_always(self, approval_id: str) -> None:
         """Approve this exact action, then save the rule computed when it was requested."""
+        if self._voice_only(approval_id):
+            self._error("voice_only")
+            return
         offer = self._offers.offer(approval_id)
         if offer is None or self._grants is None or not self._resolve(approval_id, True, "user"):
             self._error("stale")  # no offer: nothing is approved and nothing is saved
@@ -536,6 +591,7 @@ class AgentSession:
             approver=self._approve,
             user=self,
             grants=self._grants,
+            voice_ready=self._voice_ready,
             history="" if self._web is not None else self._history.history_text(),
             web=self._web,
             trace_listener=self._on_trace,
@@ -638,19 +694,97 @@ class AgentSession:
                 channel="voice" if voice else "text",
                 prompt=request.display_text[:200] if voice else "",
                 grant_offer=offer_text,
+                voice_only=request.voice_only,
             )
         )
+        if request.voice_only and not self._listen("approval", request.approval_id, pending.event):
+            self._voice_lost(request.approval_id)
         self._wait(pending, request)
         with self._lock:
             if not pending.event.is_set():
                 pending.approved, pending.reason = False, "timeout"
                 pending.event.set()
             self._pending = None
+        self._stop_listening(request.approval_id)
         approved = pending.approved and pending.reason == "user"
+        if approved and self._voice_only(request.approval_id, unspoken=True):
+            approved = False  # a voice-only request is approved by the spoken code alone
         self._emit(
             ApprovalDone(approval_id=pending.approval_id, approved=approved, reason=pending.reason)
         )
         return approved
+
+    def _voice_only(self, approval_id: str, *, unspoken: bool = False) -> bool:
+        """The store still holds this request as voice-only (`unspoken`: and not yet approved)."""
+        store = self._approvals
+        if store is None:
+            return False
+        try:
+            if not store.get(approval_id).voice_only:
+                return False
+            return not unspoken or store.status(approval_id) is not ApprovalStatus.APPROVED
+        except KeyError:
+            return False
+
+    def _voice_ready(self) -> bool:
+        listener = self._hands_free
+        try:
+            return listener is not None and listener.hands_free_ready() is True
+        except Exception:
+            return False
+
+    def _listen(
+        self, kind: Literal["approval", "answer"], item_id: str, done: threading.Event
+    ) -> bool:
+        """After DeskPilot has stopped speaking, let the controller open the microphone."""
+        listener = self._hands_free
+        if listener is None or not self._voice_ready():
+            return False
+        speech = self._speech
+        if speech is not None:
+            done.wait(SPEECH_GRACE_S)
+            end = time.monotonic() + SPEECH_WAIT_S
+            while speech.speaking and not done.is_set() and time.monotonic() < end:
+                done.wait(0.1)
+        if done.is_set():
+            return True  # settled while waiting: nothing to listen to
+        try:
+            listener.listen_for(kind, item_id)
+        except Exception:
+            log.warning("hands-free listening failed to start")
+            return False
+        return True
+
+    def _stop_listening(self, item_id: str) -> None:
+        listener = self._hands_free
+        if listener is None:
+            return
+        try:
+            listener.stop_listening(item_id)
+        except Exception:
+            log.warning("hands-free listening failed to stop")
+
+    def _voice_lost(self, approval_id: str) -> None:
+        """The microphone cannot be used: show the buttons for the pending request."""
+        with self._lock:
+            pending, store = self._pending, self._approvals
+            known = pending is not None and pending.approval_id == approval_id
+        if not known or store is None:
+            return
+        try:
+            changed = store.fall_back_to_text(approval_id)
+        except KeyError:
+            return
+        if changed:
+            self._stop_listening(approval_id)
+            expires = store.get(approval_id).expires_at
+            self._emit(
+                ApprovalFallback(
+                    approval_id=approval_id,
+                    expires_at=expires.isoformat(),
+                    message=self._text["voice_lost"],
+                )
+            )
 
     def _wait(self, pending: _Pending, request: ApprovalRequest) -> None:
         """Block until answered or expired. A voice fallback moves the expiry: re-read it."""
@@ -773,6 +907,7 @@ class AgentSession:
     def ask(self, question: UserQuestion) -> UserAnswer:
         """Runs in the worker thread: show the question and block like `_approve` does."""
         asked = _Question(secrets.token_urlsafe(9))
+        by_voice, self._listen_next = self._listen_next, False
         with self._lock:
             refused: AnswerReason | None = "closed" if self._closed else None
             if refused is None and self._cancel.is_set():
@@ -792,12 +927,16 @@ class AgentSession:
             )
         )
         self._speak(question.question)
+        if by_voice:
+            self._listen("answer", asked.question_id, asked.event)  # failure: the buttons stay
         asked.event.wait(max(0.0, self._question_timeout_s))
         with self._lock:
             if not asked.event.is_set():
                 asked.reason = "timeout"
                 asked.event.set()
             self._question = None
+        if by_voice:
+            self._stop_listening(asked.question_id)
         self._stop_speech()
         self._emit(QuestionDone(question_id=asked.question_id, reason=asked.reason))
         return UserAnswer(reason=asked.reason, text=asked.text)

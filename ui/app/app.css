@@ -91,6 +91,11 @@ body {
 .v-idle .orb { width: 18px; height: 18px; animation: breathe 3.2s ease-in-out infinite; }
 .v-idle .ready { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); opacity: .75; }
 @keyframes breathe { 50% { transform: scale(.82); opacity: .75; } }
+/* a run that did not end cleanly leaves a mark on the idle pill until the chat is opened or a run starts */
+#island[data-state="idle"][data-tone="warn"] { box-shadow: 0 0 0 1.5px rgba(var(--warn-rgb), .85), 0 22px 60px -18px rgba(0, 0, 0, .9); }
+#island[data-state="idle"][data-tone="err"] { box-shadow: 0 0 0 1.5px rgba(var(--err-rgb), .9), 0 22px 60px -18px rgba(0, 0, 0, .9); }
+#island[data-state="idle"][data-tone="warn"] .ready { width: 9px; height: 9px; background: var(--warn); opacity: 1; }
+#island[data-state="idle"][data-tone="err"] .ready { width: 9px; height: 9px; background: var(--err); opacity: 1; }
 
 
 /* thinking */
@@ -255,6 +260,11 @@ details.steps[open] summary .chev { transform: rotate(90deg); }
 .mic-btn[data-voice="listening"] { background: var(--rec); color: #fff; animation: breathe 1s ease-in-out infinite; }
 .c-input input.partial { color: var(--muted); font-style: italic; }
 .ap-code { font: 600 15px var(--mono); color: var(--warn); margin: 2px 0 8px; overflow-wrap: anywhere; }
+.ap-code.big { font-size: 22px; text-align: center; margin: 8px 0 10px; }
+.ap-listen { display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 12.5px; color: var(--muted); margin-bottom: 6px; }
+.ap-listen::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--faint); }
+.ap-listen[data-on="1"] { color: var(--text); }
+.ap-listen[data-on="1"]::before { background: var(--rec); animation: breathe 1s ease-in-out infinite; }
 .ap-note { font-size: 12px; color: var(--muted); margin: 0 0 8px; overflow-wrap: anywhere; }
 .ap-mic { width: 34px; flex: none !important; padding: 0; background: var(--accent3); color: var(--accent-ink); border: 0; }
 .ap-mic[data-voice="listening"] { background: var(--rec); color: #fff; }

@@ -19,6 +19,13 @@ only starts listening: the goal is submitted at once through `SubmitGoal`, and n
 after the phrase can answer an approval. While a run is busy only "<phrase> стоп" acts. Audio
 stays in a ring buffer of at most 10 s and the text heard while waiting is never logged or emitted.
 
+Hands-free answers (`listen_for`): while DeskPilot controls the desktop the mouse must not be
+touched, so a voice-only approval, or the takeover question, opens the microphone by itself. One
+listening thread per request captures utterance after utterance (silence just listens again, an
+unclear answer is judged by the approval store) until `stop_listening`, `close` or a failure. It
+waits for a running push-to-talk or hands-free capture and for DeskPilot's own speech, uses the
+same microphone lock, and a failure is reported to the host, which shows the buttons at once.
+
 Final engine for approvals: GigaAM (`SherpaOffline`), because the Vosk digit grammar cannot hear
 the confirm word and forces digits out of any speech with high confidence.
 """
@@ -73,8 +80,11 @@ NO_AUDIO_S = 3.0  # a source that delivers nothing for this long has failed
 MIC_HANDOVER_S = 3.0  # how long a push-to-talk capture waits for the hands-free loop to let go
 RETRY_DELAYS_S = (1.0, 2.0, 4.0, 8.0, 15.0, 30.0)  # back-off after a lost microphone
 MAX_MUTED_CAPTURE_S = 20.0  # a hands-free capture gives up after this long deaf to DeskPilot
+ECHO_TAIL_S = 0.6  # the microphone stays deaf this long after DeskPilot stopped speaking
+FAILURE_PAUSE_S = 60.0  # after a microphone or model failure hands-free answers are not offered
 
 Purpose = Literal["goal", "approval"]
+ListenKind = Literal["approval", "answer"]
 
 _TEXT = {
     "ru": {
@@ -120,6 +130,8 @@ class VoiceHost(Protocol):
 
     def answer_voice(self, approval_id: str, transcript: str, confidence: float | None) -> None: ...
 
+    # Optional, looked up defensively: `listen_failed(kind, item_id)` and `answer_question(text)`.
+
 
 @dataclass(frozen=True)
 class VoiceOptions:
@@ -134,6 +146,29 @@ def _after(matcher: PhraseMatcher, text: str) -> str:
     """The words after the wake phrase in a partial transcript (nothing until it is there)."""
     hit = matcher.find(text)
     return hit.rest if hit else ""
+
+
+def _voice_models_present() -> bool:
+    """The packages and the final model that an approval answer needs (nothing is loaded)."""
+    import importlib.util
+
+    from deskpilot.voice import models
+
+    if any(importlib.util.find_spec(m) is None for m in ("numpy", "sounddevice", "sherpa_onnx")):
+        return False
+    return models.is_installed(models.spec_for("final"))
+
+
+@dataclass
+class _Listen:
+    """One hands-free listening: what for, which request, and the events of the running capture."""
+
+    kind: ListenKind
+    item_id: str
+    done: threading.Event
+    stop: threading.Event
+    cancel: threading.Event
+    thread: threading.Thread | None = None
 
 
 def _default_streaming() -> StreamingRecognizer:
@@ -160,6 +195,7 @@ class VoiceController:
         make_source: Callable[[], AudioSource] = MicSource,
         make_endpointer: Callable[[], Endpointer] = Endpointer,
         debug_dir: Path | None = None,
+        models_present: Callable[[], bool] = _voice_models_present,
     ) -> None:
         self._host = host
         self._sink = sink
@@ -169,6 +205,7 @@ class VoiceController:
         self._make_final = make_final
         self._make_source = make_source
         self._make_endpointer = make_endpointer
+        self._models_present = models_present
         self._debug_dir = (
             (debug_dir or Path(tempfile.gettempdir()) / "deskpilot-voice-debug")
             if self._options.debug_wav
@@ -194,6 +231,9 @@ class VoiceController:
         self._failures = 0
         self._reported = False
         self._last_floor: float | None = None  # room level of the last capture
+        self._listen: _Listen | None = None  # hands-free listening for one request
+        self._failed_at: float | None = None
+        self._unmuted_at: float | None = None
 
     # -- public ---------------------------------------------------------------
 
@@ -232,6 +272,7 @@ class VoiceController:
         with self._lock:
             self._closed = True
             thread = self._thread
+        self._end_listen(None, timeout_s)
         self.cancel()
         self._join_wake(timeout_s)
         if thread is not None and thread is not threading.current_thread():
@@ -270,26 +311,17 @@ class VoiceController:
     ) -> None:
         message = ""
         try:
-            samples = self._record(purpose, stop, cancel)
-            if cancel.is_set():
+            heard = self._hear(purpose, stop, cancel)
+            if heard is None:
+                message = "" if cancel.is_set() else self._text["no_speech"]
                 return
-            if samples is None:
-                message = self._text["no_speech"]
-                return
-            self._state("transcribing", purpose)
-            assert self._final is not None  # loaded by _record
-            transcript = self._final.transcribe(samples)
-            if cancel.is_set():
-                return
-            if self._debug_dir is not None:
-                save_wav(samples, self._debug_dir, uuid.uuid4().hex[:8])
-            text = transcript.text.strip()
+            text = heard[0][:GOAL_MAX] if purpose == "goal" else heard[0]
             if not text:
                 message = self._text["no_speech"]
             elif purpose == "goal":
-                self._deliver_goal(text[:GOAL_MAX])
+                self._deliver_goal(text)
             else:
-                self._deliver_answer(approval_id, text, transcript.confidence)
+                self._deliver_answer(approval_id, text, heard[1])
         except (VoiceError, AudioError) as exc:
             self._emit(protocol.UiError(message=str(exc)[:500]))
         except Exception:
@@ -300,8 +332,32 @@ class VoiceController:
                 self._thread = None
             self._state("idle", purpose, message)
 
+    def _hear(
+        self,
+        purpose: Purpose,
+        stop: threading.Event,
+        cancel: threading.Event,
+        deaf: Callable[[], bool] = lambda: False,
+    ) -> tuple[str, float | None] | None:
+        """One utterance as (text, confidence); None if cancelled or only silence was heard."""
+        samples = self._record(purpose, stop, cancel, deaf)
+        if cancel.is_set() or samples is None:
+            return None
+        self._state("transcribing", purpose)
+        assert self._final is not None  # loaded by _record
+        transcript = self._final.transcribe(samples)
+        if cancel.is_set():
+            return None
+        if self._debug_dir is not None:
+            save_wav(samples, self._debug_dir, uuid.uuid4().hex[:8])
+        return transcript.text.strip(), transcript.confidence
+
     def _record(
-        self, purpose: Purpose, stop: threading.Event, cancel: threading.Event
+        self,
+        purpose: Purpose,
+        stop: threading.Event,
+        cancel: threading.Event,
+        deaf: Callable[[], bool] = lambda: False,
     ) -> np.ndarray | None:
         """Listen until stop, end of speech or the length cap. None: nothing but silence."""
         import numpy
@@ -323,7 +379,7 @@ class VoiceController:
             try:
                 source.start()
                 self._state("listening", purpose)
-                self._pump(source, streaming, endpointer, stop, chunks)
+                self._pump(source, streaming, endpointer, stop, chunks, deaf=deaf)
             finally:
                 source.close()
                 self._last_floor = endpointer.level.floor
@@ -470,11 +526,127 @@ class VoiceController:
             if self._mute_depth == 0:
                 return
             self._mute_depth -= 1
+            self._unmuted_at = time.monotonic()
         if self._detector is not None:
             self._detector.unmute()
 
     def _deaf(self) -> bool:
         return self._detector is not None and self._detector.muted
+
+    def _speaking(self) -> bool:
+        """DeskPilot is speaking (or has just stopped): its own voice must not be heard."""
+        with self._lock:
+            tail = (
+                self._unmuted_at is not None and time.monotonic() - self._unmuted_at < ECHO_TAIL_S
+            )
+            return self._mute_depth > 0 or tail or self._deaf()
+
+    # -- hands-free answers -----------------------------------------------------
+
+    def hands_free_ready(self) -> bool:
+        """Whether a request may be answered by voice now: models present, no recent failure."""
+        with self._lock:
+            if self._closed:
+                return False
+            failed = (
+                self._failed_at is not None and time.monotonic() - self._failed_at < FAILURE_PAUSE_S
+            )
+        try:
+            return not failed and bool(self._models_present())
+        except Exception:
+            return False
+
+    def listen_for(self, kind: ListenKind, item_id: str) -> None:
+        """Open the microphone by itself for this request, until `stop_listening` or a failure.
+
+        "approval": utterances go to `host.answer_voice`. "answer": the first heard text goes to
+        `host.answer_question` (the takeover question). Never blocks. Replaces an older listening.
+        """
+        self._end_listen(None, 2.0)
+        with self._lock:
+            if self._closed:
+                return
+            listen = _Listen(kind, item_id, threading.Event(), threading.Event(), threading.Event())
+            listen.thread = threading.Thread(
+                target=self._listen_loop, args=(listen,), name="deskpilot-listen", daemon=True
+            )
+            self._listen = listen
+        listen.thread.start()
+
+    def stop_listening(self, item_id: str) -> None:
+        """The request is settled, stopped or timed out: close the microphone. Idempotent."""
+        self._end_listen(item_id, 2.0)
+
+    def _end_listen(self, item_id: str | None, timeout_s: float) -> None:
+        with self._lock:
+            listen = self._listen
+            if listen is None or (item_id is not None and listen.item_id != item_id):
+                return
+            self._listen = None
+            listen.done.set()
+            listen.stop.set()
+            listen.cancel.set()  # drops the audio of a capture in progress
+        thread = listen.thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout_s)
+
+    def _listen_loop(self, listen: _Listen) -> None:
+        try:
+            while not listen.done.is_set():
+                if self._speaking() or not self._claim(listen):
+                    listen.done.wait(0.1)
+                    continue
+                try:
+                    heard = self._hear("approval", listen.stop, listen.cancel, self._speaking)
+                finally:
+                    with self._lock:
+                        self._thread = None
+                    self._state("idle", "approval")
+                if heard is None or not heard[0] or listen.done.is_set():
+                    continue  # silence (or a dropped capture): listen again
+                self._deliver_listened(listen, *heard)
+        except Exception as exc:
+            if not isinstance(exc, VoiceError | AudioError):
+                log.warning("hands-free listening failed")
+            self._listen_failed(listen)
+        finally:
+            with self._lock:
+                if self._listen is listen:
+                    self._listen = None
+            listen.done.set()
+
+    def _claim(self, listen: _Listen) -> bool:
+        """Take the capture slot if no other capture runs; fresh events for this capture."""
+        with self._lock:
+            if listen.done.is_set() or self._closed or self._thread is not None or self._hands_free:
+                return False
+            listen.stop, listen.cancel = threading.Event(), threading.Event()
+            self._stop, self._cancel = listen.stop, listen.cancel
+            self._thread = threading.current_thread()
+            return True
+
+    def _deliver_listened(self, listen: _Listen, text: str, confidence: float | None) -> None:
+        if listen.kind == "approval":
+            self._deliver_answer(listen.item_id, text, confidence)
+            return
+        answer = getattr(self._host, "answer_question", None)
+        self._emit(protocol.VoiceFinal(purpose="approval", text=text[:PARTIAL_MAX]))
+        if callable(answer):
+            answer(text)
+        listen.done.set()  # one answer per question: an unclear one is asked again by the agent
+
+    def _listen_failed(self, listen: _Listen) -> None:
+        """The microphone or a model failed: stop trying for a while, tell the host (buttons)."""
+        with self._lock:
+            self._failed_at = time.monotonic()
+        if listen.done.is_set():
+            return
+        report = getattr(self._host, "listen_failed", None)
+        if callable(report):
+            try:
+                report(listen.kind, listen.item_id)
+            except Exception:
+                log.warning("voice failure report failed")
 
     def _join_wake(self, timeout_s: float) -> None:
         with self._lock:
@@ -696,7 +868,7 @@ class VoiceController:
         elif self._question_pending():
             self._host.answer_question(text)  # type: ignore[attr-defined]
             self._emit(protocol.VoiceFinal(purpose="goal", text=text, submitted=True))
-        elif self._host.busy:
+        elif self._host.busy or self._listen is not None:  # a request waits for its own answer
             self._state("idle", "goal", self._text["run_busy"].format(phrase=phrase)[:200])
         else:
             self._host.handle(protocol.SubmitGoal(text=text))

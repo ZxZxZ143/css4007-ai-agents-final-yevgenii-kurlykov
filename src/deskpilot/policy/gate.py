@@ -104,6 +104,7 @@ class ActionGate:
         file_ops: Callable[[ActionRequest], int] | None = None,
         grants: GrantStore | None = None,
         app_session: Callable[[ActionRequest], bool] | None = None,
+        voice_only: Callable[[ActionRequest], bool] | None = None,
     ) -> None:
         self._settings = settings
         self._tool_risks = MappingProxyType(dict(tool_risks))
@@ -114,6 +115,8 @@ class ActionGate:
         self._file_ops = file_ops or _file_ops_default
         self._grants = grants
         self._app_session = app_session
+        self._voice_only = voice_only
+        self._forced_voice = False  # the last evaluate() moved its approval to the voice channel
         self._risky = False
         self._flagged = False  # pre-filter flag: suspends every standing permission
         self._untrusted = False  # untrusted content seen: only create-only grants survive
@@ -138,8 +141,10 @@ class ActionGate:
             if ProvenanceFlag.UNTRUSTED_CONTENT in action.provenance:
                 self._risky = self._untrusted = True
             self._grant_id = None
+            self._forced_voice = False
             try:
                 decision = self._decide(action)
+                decision = self._voice_channel(action, decision)
             except Exception:  # fail closed
                 decision = _deny(action, action.risk_class, ReasonCode.ARGS_INVALID, "gate error")
             self._trace_decision(action, decision, operation_id)
@@ -154,7 +159,9 @@ class ActionGate:
                 or fresh.approval_channel is None
             ):
                 raise ValueError("decision does not require approval for this action")
-            request = self._approvals.request(action, fresh.approval_channel)
+            request = self._approvals.request(
+                action, fresh.approval_channel, voice_only=self._forced_voice
+            )
             self._emit(
                 EventKind.APPROVAL_REQUESTED,
                 {
@@ -271,6 +278,22 @@ class ActionGate:
         voice = self._settings.approvals.dangerous == "voice"
         channel = ApprovalChannel.VOICE if voice else ApprovalChannel.TEXT
         return _make(action, risk, ReasonCode.DANGEROUS_APPROVAL_REQUIRED, channel)
+
+    def _voice_channel(self, action: ActionRequest, decision: Decision) -> Decision:
+        """Move a decision that already needs approval to the voice channel (hands-free mode).
+
+        Never changes a verdict or allows anything. A failing hook leaves the settings channel.
+        """
+        if self._voice_only is None or decision.verdict is not Verdict.NEEDS_APPROVAL:
+            return decision
+        try:
+            wanted = self._voice_only(action) is True
+        except Exception:
+            return decision
+        if not wanted:
+            return decision
+        self._forced_voice = True
+        return decision.model_copy(update={"approval_channel": ApprovalChannel.VOICE})
 
     def _app_session_covers(
         self, action: ActionRequest, declared: RiskClass, risk: RiskClass, fast: bool

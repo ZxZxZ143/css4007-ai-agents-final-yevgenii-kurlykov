@@ -75,6 +75,7 @@ class ApprovalAsk(_Msg):
     channel: Literal["text", "voice"] = "text"
     prompt: str = Field(default="", max_length=200)  # voice only: the on-screen challenge text
     grant_offer: str = Field(default="", max_length=GRANT_TEXT_MAX)  # "always allow" rule, if any
+    voice_only: bool = False  # hands-free: only the spoken code approves, the page has no button
 
 
 class ApprovalDone(_Msg):
@@ -91,6 +92,16 @@ class ApprovalFallback(_Msg):
     approval_id: str
     expires_at: str
     message: str = Field(max_length=300)
+
+
+class ApprovalRetry(_Msg):
+    """A voice-only request heard something unclear: same action, a new code to say."""
+
+    type: Literal["approval_retry"] = "approval_retry"
+    approval_id: str
+    expires_at: str
+    prompt: str = Field(max_length=200)  # the on-screen challenge text with the new code
+    message: str = Field(default="", max_length=300)
 
 
 class QuestionAsk(_Msg):
@@ -268,6 +279,7 @@ UiEvent = Annotated[
     | ApprovalAsk
     | ApprovalDone
     | ApprovalFallback
+    | ApprovalRetry
     | GrantConfirm
     | GrantDone
     | QuestionAsk

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from langchain_core.language_models.chat_models import BaseChatModel
 
@@ -33,7 +34,7 @@ from deskpilot.adapters.desktop_runtime import DesktopHooks, DesktopRuntime, Use
 from deskpilot.adapters.search import SearchProvider
 from deskpilot.adapters.system import bind_url_taint
 from deskpilot.adapters.user import bind_user_channel
-from deskpilot.agent.dialog import UserChannel, UserQuestion, WaitClock
+from deskpilot.agent.dialog import UserAnswer, UserChannel, UserQuestion, WaitClock
 from deskpilot.cache import RecipeCache
 from deskpilot.command.parser import PowerShellParser
 from deskpilot.model import ModelClient, ModelConfig
@@ -45,6 +46,7 @@ from deskpilot.policy import (
     GrantStore,
     PathPolicy,
 )
+from deskpilot.policy.types import ActionRequest
 from deskpilot.settings import Settings
 from deskpilot.tiers import ModelPool, TierController, initial_tier
 from deskpilot.trace import TraceEvent, TraceRecorder
@@ -75,34 +77,85 @@ _PAUSE_TEXT: dict[str, tuple[str, str, str]] = {
 }
 
 
+_GO_WORDS: Final = frozenset({"продолжить", "продолжай", "продолжаем", "да", "continue", "yes"})
+_HALT_WORDS: Final = frozenset(
+    {"остановить", "стоп", "хватит", "нет", "отмена", "stop", "no", "cancel"}
+)
+TAKEOVER_UNCLEAR_MAX: Final = 3  # unclear answers that are asked again (and listened to)
+
+
+def takeover_answer(text: str) -> Literal["go", "stop", "unclear"]:
+    """Read the answer to the takeover question. Only a lone "continue" word continues."""
+    words = re.findall(r"[^\W_]+", text.casefold())
+    if any(w in _HALT_WORDS for w in words):
+        return "stop"
+    return "go" if len(words) == 1 and words[0] in _GO_WORDS else "unclear"
+
+
 def make_pause(
-    user: UserChannel | None, waits: WaitClock, language: str, stop: UserStop
+    user: UserChannel | None,
+    waits: WaitClock,
+    language: str,
+    stop: UserStop,
+    voice_ready: Callable[[], bool] | None = None,
 ) -> Callable[[], bool]:
     """Ask the person after a takeover. Only the exact "continue" answer continues.
 
-    A timeout, "stop", any other text or a missing channel stops desktop input. "stopped" and
-    "closed" (and the stop option) also set `stop`, so the run ends as stopped by the user.
+    A timeout, "stop", unclear text or a missing channel stops desktop input. "stopped" and
+    "closed" (and a stop word) also set `stop`, so the run ends as stopped by the user. Unclear
+    text is asked again, up to `TAKEOVER_UNCLEAR_MAX` times, by voice while voice is ready (the
+    mouse is what the person just used); after that the buttons and the timeout decide. This
+    answer is a question's answer, never an approval.
     """
     question, go, halt = _PAUSE_TEXT["en" if language == "en" else "ru"]
+
+    def ask_once(by_voice: bool) -> UserAnswer:
+        listen = getattr(user, "listen_next", None)
+        if by_voice and callable(listen):
+            listen()  # the channel opens the microphone after it has spoken the question
+        assert user is not None
+        return user.ask(UserQuestion(question=question, options=(go, halt)))
 
     def pause() -> bool:
         if user is None:
             return False
-        try:
-            with waits.paused():  # waiting does not use up the wall-time budget
-                answer = user.ask(UserQuestion(question=question, options=(go, halt)))
-        except Exception:  # the channel is user-interface code; fail closed
-            return False
-        said = answer.text.strip().casefold()
-        if answer.reason == "answered" and said == go.casefold():
-            return True
-        if answer.reason in ("stopped", "closed") or (
-            answer.reason == "answered" and said == halt.casefold()
-        ):
-            stop.request()
+        for attempt in range(TAKEOVER_UNCLEAR_MAX + 1):
+            try:
+                by_voice = (
+                    attempt < TAKEOVER_UNCLEAR_MAX and voice_ready is not None and voice_ready()
+                )
+                with waits.paused():  # waiting does not use up the wall-time budget
+                    answer = ask_once(by_voice)
+            except Exception:  # the channel is user-interface code; fail closed
+                return False
+            if answer.reason in ("stopped", "closed"):
+                stop.request()
+                return False
+            if answer.reason != "answered":
+                return False
+            heard = takeover_answer(answer.text)
+            if heard == "go":
+                return True
+            if heard == "stop":
+                stop.request()
+                return False
         return False
 
     return pause
+
+
+def hands_free_channel(
+    voice_ready: Callable[[], bool] | None, runtime: DesktopRuntime
+) -> Callable[[ActionRequest], bool] | None:
+    """Approvals during desktop control are spoken (the mouse counts as a takeover) when voice is
+    ready: for a desktop tool, or any tool once this run holds a per-program permission."""
+    if voice_ready is None:
+        return None
+
+    def wanted(action: ActionRequest) -> bool:
+        return voice_ready() and (action.tool.startswith("desktop.") or runtime.has_permission)
+
+    return wanted
 
 
 @dataclass
@@ -160,6 +213,7 @@ def build_deps(
     user: UserChannel | None = None,
     grants: GrantStore | None = None,
     desktop: DesktopHooks | None = None,
+    voice_ready: Callable[[], bool] | None = None,
 ) -> RunDeps:
     """Build everything one run needs. `extra_tools` lets tests or later adapters add tools."""
     registry = ToolRegistry(settings.language)
@@ -177,7 +231,7 @@ def build_deps(
         mode=mode,
         language=settings.language,
         hooks=desktop,
-        pause=make_pause(user, waits, settings.language, stop),
+        pause=make_pause(user, waits, settings.language, stop, voice_ready),
         stop=stop,
         cancel=cancel,
     )
@@ -222,6 +276,7 @@ def build_deps(
         file_ops=registry.file_ops,
         grants=grants,
         app_session=runtime.covers,
+        voice_only=hands_free_channel(voice_ready, runtime),
     )
     tiers = TierController(settings, budgets, trace=trace, start=initial_tier(goal))
     start_tier = tiers.tier.value

@@ -980,7 +980,7 @@ def test_takeover_question_is_russian_in_russian(tmp_path: Path) -> None:
         UserAnswer(reason="timeout"),
         "Stop",
         "continue please",
-        "yes",
+        "maybe later",
         UserAnswer(reason="unavailable"),
     ],
 )
