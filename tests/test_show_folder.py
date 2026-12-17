@@ -585,3 +585,24 @@ def test_known_folders_failure_is_swallowed(monkeypatch: pytest.MonkeyPatch) -> 
     from deskpilot.settings import known_folders
 
     assert known_folders() == {}
+
+
+@winonly
+@pytest.mark.parametrize("name", ["a,b", "a=b"])
+def test_view_refuses_names_explorer_would_split(fx: Fixture, name: str) -> None:
+    folder = fx.other / name
+    folder.mkdir()
+    assert not fx.policy.check_view(str(folder)).ok
+
+
+@winonly
+def test_default_roots_never_become_the_home_folder_or_wider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home, good = tmp_path / "home", tmp_path / "Good"
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setattr(
+        "deskpilot.settings.known_folders",
+        lambda: {"Desktop": home, "Documents": tmp_path, "Videos": home / "AppData", "Music": good},
+    )
+    assert Settings().allowed_roots == (good,)

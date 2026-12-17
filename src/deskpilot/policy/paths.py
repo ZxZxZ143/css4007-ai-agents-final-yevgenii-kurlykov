@@ -324,6 +324,8 @@ class PathPolicy:
         names = (*expanded.replace("/", "\\").split("\\"), *resolved.parts)
         if str(resolved).startswith("\\\\") or any(_SHELL_CLASS_RE.search(n) for n in names):
             return fail(ReasonCode.PATH_INVALID, "network, device or shell object path")
+        if any(c in str(resolved) for c in ",="):  # explorer.exe splits its argument at these
+            return fail(ReasonCode.PATH_INVALID, "a folder name with ',' or '=' cannot be shown")
         if self._drive_type(resolved.drive + "\\") not in (_DRIVE_REMOVABLE, _DRIVE_FIXED):
             return fail(ReasonCode.PATH_HARD_DENY, "not a local drive")
         if any(_inside(resolved, d) for d in self._hard_dirs):

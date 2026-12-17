@@ -4,6 +4,7 @@ import logging
 import os
 import tomllib
 from collections.abc import Mapping
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
@@ -108,8 +109,12 @@ def known_folders() -> dict[str, Path]:
     return found
 
 
-def _usable_roots(candidates: list[Path]) -> list[Path]:
-    """Drop roots that validation or the path policy would refuse, so startup never fails."""
+@lru_cache(maxsize=16)
+def _usable_roots(candidates: tuple[Path, ...], home: Path) -> tuple[Path, ...]:
+    """Drop roots that validation or the path policy would refuse, so startup never fails.
+
+    A folder redirected to the home folder, above it or to AppData would widen access: dropped.
+    """
     from deskpilot.policy.paths import PathPolicy
 
     try:
@@ -121,10 +126,12 @@ def _usable_roots(candidates: list[Path]) -> list[Path]:
         try:
             _check_path(path)
             policy.usable_root(path)
+            if path in (home, *home.parents) or path == home / "AppData":
+                continue
         except ValueError:
             continue
         usable.append(path)
-    return usable
+    return tuple(usable)
 
 
 def _default_allowed_roots() -> tuple[Path, ...]:
@@ -135,7 +142,7 @@ def _default_allowed_roots() -> tuple[Path, ...]:
         return tuple(classic)  # the shell API is unavailable: the former default
     candidates = [*real, *(p for p in classic if p.exists())]
     roots: dict[str, Path] = {}
-    for path in _usable_roots(candidates):
+    for path in _usable_roots(tuple(candidates), home):
         roots.setdefault(os.path.normcase(str(path)), path)
     return tuple(roots.values())
 
