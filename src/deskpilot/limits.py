@@ -128,8 +128,15 @@ REVERSIBLE_SETTING_TOOLS: Final[frozenset[str]] = frozenset(
 # Not configurable.
 # "desktop.use" asks for the per-program permission to control one window.
 ALWAYS_APPROVE_TOOLS: Final[frozenset[str]] = frozenset(
-    {"device.lock", "device.radio_off", "desktop.use"}
+    {"device.lock", "device.radio_off", "desktop.use", "app.launch"}
 )
+
+# app.launch (adapters/launcher.py): Start-menu catalog and start-up caps.
+LAUNCH_CATALOG_TTL_S: Final = 60  # the catalog is read lazily and cached this long
+LAUNCH_CATALOG_TIMEOUT_S: Final = 20
+LAUNCH_MAX_ENTRIES: Final = 500
+LAUNCH_VERIFY_S: Final = 10  # longest wait for the window of a started program
+LAUNCH_MAX_PER_RUN: Final = 5
 
 # Desktop tools that a per-program permission (desktop/policy.py DesktopSession) may allow when
 # they are MODIFY both as declared and as computed. Without that permission they always ask, even

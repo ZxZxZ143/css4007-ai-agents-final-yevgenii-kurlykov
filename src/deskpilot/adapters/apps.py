@@ -32,6 +32,7 @@ from deskpilot.router import _DENIED_APPS, TOOL_APP_OPEN
 
 if TYPE_CHECKING:
     from deskpilot.adapters.apptext import TextLayer
+    from deskpilot.adapters.launcher import CatalogLayer
 
 TOOL_APP_FOCUS: Final = "app.focus"
 TOOL_APP_CLOSE: Final = "app.close"
@@ -499,7 +500,11 @@ def _app_spec(args: AppArgs, ctx: ToolContext) -> AppSpec:
     allowed = {_norm(a) for a in ctx.settings.app_allowlist}
     if key in _DENIED_APPS or key not in allowed or key not in APPS:
         ids = ", ".join(sorted(k for k in APPS if k in allowed and k not in _DENIED_APPS))
-        raise ToolError("unsupported", f"application is not allowed; allowed ids: {ids}")
+        raise ToolError(
+            "unsupported",
+            f"application is not allowed; allowed ids: {ids}. "
+            "For any other installed program use app.launch with its name",
+        )
     return APPS[key]
 
 
@@ -661,9 +666,12 @@ def register_app_tools(
     real_layer: ProcessLayer | None = None,
     text_mock: TextLayer | None = None,
     text_real: TextLayer | None = None,
+    catalog_mock: CatalogLayer | None = None,
+    catalog_real: CatalogLayer | None = None,
 ) -> None:
-    """Register the app tools (open, focus, close, type_text, read_text); layers are injectable."""
+    """Register the app tools (open, focus, close, launch, type_text, read_text)."""
     from deskpilot.adapters.apptext import register_text_tools
+    from deskpilot.adapters.launcher import register_launch_tools
 
     process_mock = mock_layer or MockProcessLayer()
     tools = AppTools(process_mock, real_layer)
@@ -673,6 +681,13 @@ def register_app_tools(
         process_real=real_layer,
         text_mock=text_mock,
         text_real=text_real,
+    )
+    register_launch_tools(
+        registry,
+        mock_process=process_mock,
+        real_process=real_layer,
+        mock_catalog=catalog_mock,
+        real_catalog=catalog_real,
     )
     names = f"Allowed app ids: {_CATALOG}. Russian and English names are accepted"
     for name, description, risk, run, check, result_model in (

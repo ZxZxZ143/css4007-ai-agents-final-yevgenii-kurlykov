@@ -54,6 +54,7 @@ SAMPLES: dict[str, tuple[dict[str, Any], list[str]]] = {
     "files.copy": ({"src": "C:\\Work\\a.txt", "dst_dir": "C:\\Work\\Old"}, ["a.txt", "Old"]),
     "files.delete": ({"path": "C:\\Work\\a.txt"}, ["C:\\Work\\a.txt"]),
     "app.close": ({"app": "notepad"}, ["notepad", "5"]),
+    "app.launch": ({"name": "notepad"}, ["Notepad"]),
     "app.type_text": (
         {"app": "notepad", "text": "Dear Ann", "mode": "append"},
         ["notepad", "Dear Ann", "8"],

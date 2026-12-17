@@ -49,6 +49,7 @@ EFFECT_TOOLS = frozenset(
         "app.open",
         "app.focus",
         "app.close",
+        "app.launch",
         "files.open",
         "browser.open_url",
         "files.create_folder",

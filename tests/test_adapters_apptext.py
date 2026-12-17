@@ -281,6 +281,7 @@ def test_conformance_kit(env: Env) -> None:
         "app.open": [{"app": "notepad"}],
         "app.focus": [{"app": "notepad"}],
         "app.close": [{"app": "notepad"}],
+        "app.launch": [{"name": "notepad"}],
         "app.type_text": [{"app": "notepad", "text": "hello\nworld", "mode": "append"}],
         "app.read_text": [{"app": "notepad"}],
     }
