@@ -57,11 +57,11 @@ _NAME_PHRASES: Final = (
 )  # fmt: skip
 # Parts of an AppID that name a settings, security, remote, shell or installing program.
 _ID_PARTS: Final = (
-    "rundialog", "windows.controlpanel", "windowsterminal", "sechealth", "quickassist", "powerautomate",
-    "windowsstore", "pythonmanager", "updater", "installer", "uninstall", "remotedesktop",
+    "rundialog", "windows.controlpanel", "windowsterminal", "sechealth", "quickassist",
+    "powerautomate", "windowsstore", "pythonmanager", "updater", "installer", "uninstall", "remotedesktop",
     "administrativetools", "taskmanager",
 )  # fmt: skip
-# The Settings app is an ordinary window: starting it asks, and desktop.* judges its controls.
+# The Settings app is an ordinary window: starting it asks like any program.
 _SETTINGS_APP: Final = "windows.immersivecontrolpanel_cw5n1h2txyewy!"
 _STEM_PARTS: Final = ("setup", "install", "uninst", "unins0", "update", "wizard", "wintoast")
 
@@ -75,7 +75,8 @@ _ALIASES: Final = {
     "вотсап": "whatsapp", "ватсап": "whatsapp", "дота": "dota", "обс": "obs studio",
     "нотепад": "notepad", "калькулятор": "calculator", "фотошоп": "photoshop",
     "параметры": "настройки", "пубг": "pubg", "кс": "counter strike 2",
-    "кс 2": "counter strike 2", "кс2": "counter strike 2", "эпик геймс": "epic games launcher", "ориджин": "origin",
+    "кс 2": "counter strike 2", "кс2": "counter strike 2", "эпик геймс": "epic games launcher",
+    "ориджин": "origin",
 }  # fmt: skip
 _DROP: Final = frozenset({"desktop", "app", "bit", "x64", "x86", "64bit", "64"})
 _SPLIT: Final = re.compile(r"[\W_]+")
@@ -243,12 +244,13 @@ def _tier(q_full: str, q_core: str, entry: CatalogEntry) -> int | None:
 
 def best_matches(query: str, entries: list[CatalogEntry]) -> list[CatalogEntry]:
     """The entries of the best matching tier: exact, then core name, prefix, then word match."""
-    q_full, q_core = _keys(_expand(query))
-    ranked = [(t, e) for e in entries if (t := _tier(q_full, q_core, e)) is not None]
-    if not ranked:
-        return []
-    top = min(t for t, _ in ranked)
-    return [e for t, e in ranked if t == top]
+    for text in dict.fromkeys((query, _expand(query))):  # the words as said, then the spelling
+        q_full, q_core = _keys(text)
+        ranked = [(t, e) for e in entries if (t := _tier(q_full, q_core, e)) is not None]
+        if ranked:
+            top = min(t for t, _ in ranked)
+            return [e for t, e in ranked if t == top]
+    return []
 
 
 def closest_names(query: str, entries: list[CatalogEntry]) -> list[str]:

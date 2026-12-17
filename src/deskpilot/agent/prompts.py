@@ -57,6 +57,8 @@ _GUIDANCE: Final = (
     "existing text).\n"
     "- Any other installed program (Discord, Telegram, Steam, games): app.launch with its name "
     "only; it asks the user. If several match, ask which one; never invent paths.\n"
+    "- To show the person a drive or a folder outside the roots: files.show_folder (it only opens "
+    "Explorer; the files there cannot be read or changed).\n"
     "- Volume, brightness, media, power plan, radios, windows and desktop: use device.* and "
     "window.* tools, never command.run.\n"
     "- Web questions: call web.search, then browser.navigate on result or browser.links URLs "

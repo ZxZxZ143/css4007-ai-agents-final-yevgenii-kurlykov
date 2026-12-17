@@ -88,7 +88,7 @@ def test_all_system_tools_registered_with_expected_risks() -> None:
     assert risks.pop("app.launch") == "modify"
     assert risks.pop("app.type_text") == "modify"
     assert set(risks.values()) == {"read"}
-    assert len(registry.model_tools()) == 10
+    assert len(registry.model_tools()) == 11
 
 
 # -- files.read_text / files.list --------------------------------------------

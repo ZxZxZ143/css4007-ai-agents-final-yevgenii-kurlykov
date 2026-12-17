@@ -19,7 +19,7 @@ from deskpilot.adapters.launcher import (
 )
 from deskpilot.adapters.registry import ToolRegistry
 from deskpilot.policy import ActionGate, ApprovalStore, BudgetTracker, PathPolicy, Verdict
-from deskpilot.policy.launch import CatalogEntry, classify, make_entry
+from deskpilot.policy.launch import CatalogEntry, best_matches, classify, make_entry
 from deskpilot.settings import Settings
 
 PFN = "TelegramMessengerLLP.TelegramDesktop_t4vj0pshhgkwm"
@@ -242,7 +242,6 @@ def test_exact_beats_word_match(env: Env) -> None:
 
 def test_yo_and_punctuation_fold() -> None:
     e = entry("Ёлка-Игра", "x.y_8wekyb3d8bbwe!App")
-    from deskpilot.policy.launch import best_matches
 
     assert best_matches("елка игра", [e]) == [e]
 
@@ -546,3 +545,10 @@ def test_the_run_mode_reaches_the_card(env: Env) -> None:
     owner = env.registry.get("app.launch").summary.__self__  # type: ignore[union-attr]
     bind_mode(env.registry, "real")
     assert owner.mode == "real"
+
+
+def test_a_russian_catalog_name_wins_over_the_english_spelling() -> None:
+    local = entry("Калькулятор", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")
+    english = entry("Calculator", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")
+    assert best_matches("калькулятор", [local]) == [local]
+    assert best_matches("калькулятор", [english]) == [english]

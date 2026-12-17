@@ -236,11 +236,12 @@ class LaunchResult(BaseModel):
 # -- tools --------------------------------------------------------------------------------
 
 
-def _where(entry: CatalogEntry, decision: Decision) -> str:
+def _where(entry: CatalogEntry, decision: Decision, lang: Lang = "en") -> str:
     if decision.kind == "packaged":
-        return f"package {entry.app_id}"
+        return f"{tr(lang, 'package', 'приложение')} {entry.app_id}"
     if decision.kind == "steam":
-        return f"Steam game {entry.target.rpartition('/')[2]}"
+        game = entry.target.rpartition("/")[2]
+        return tr(lang, f"Steam game {game}", f"игра Steam {game}")
     return entry.target
 
 
@@ -323,7 +324,7 @@ class LaunchTools:
         self._cards[args.name] = entry.fingerprint()
         extra_en = f", arguments {quote(entry.args)}" if entry.args else ""
         extra_ru = f", параметры {quote(entry.args)}" if entry.args else ""
-        where = quote(_where(entry, decision))
+        where = quote(_where(entry, decision, lang))
         return fit(
             tr(
                 lang,
