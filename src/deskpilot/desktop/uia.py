@@ -482,8 +482,14 @@ class ComtypesUia:
             return raws, cut, backend.passwords(win.hwnd)  # raises when it cannot finish
 
         raws, cut, secret = self._run(read, self._snapshot_timeout)
+        # The password search has the last word: a field that became a password after the tree was
+        # read (or shares its id with one) is treated as a password, never as ordinary text.
+        secret_ids = {r.runtime_id for r in secret if r.runtime_id}
+        raws = [
+            replace(r, password=True, value="") if r.runtime_id in secret_ids else r for r in raws
+        ]
         known = {r.runtime_id for r in raws if r.runtime_id}
-        raws = raws + [r for r in secret if not r.runtime_id or r.runtime_id not in known]
+        raws += [r for r in secret if not r.runtime_id or r.runtime_id not in known]
         names = parent_names(raws)
         draft = [to_element(r, "", n) for r, n in zip(raws, names, strict=True)]
         kept, over = choose(draft)

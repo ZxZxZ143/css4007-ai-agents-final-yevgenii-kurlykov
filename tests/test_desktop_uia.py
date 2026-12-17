@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import ctypes
+import itertools
 import json
 import subprocess
 import sys
@@ -34,6 +35,8 @@ from deskpilot.desktop.windows import MockWindowSource
 
 BUTTON, CHECKBOX, EDIT, TEXT, PANE, WINDOW = 50000, 50002, 50004, 50020, 50033, 50032
 
+_IDS = itertools.count(1)
+
 
 def raw(
     control_type: int = BUTTON,
@@ -46,7 +49,7 @@ def raw(
     handle = object()
     return RawElement(
         handle=handle,
-        runtime_id=rid if rid is not None else (42, id(handle) % 100000),
+        runtime_id=rid if rid is not None else (42, next(_IDS)),
         control_type=control_type,
         name=name,
         parent=parent,
@@ -456,6 +459,16 @@ def test_every_password_element_is_reported_even_beyond_the_cap() -> None:
     secrets = [e for e in snap.elements if e.password]
     assert len(secrets) == 1 and secrets[0].value == "" and snap.truncated
     assert len(snap.elements) == MAX_ELEMENTS
+    layer.close()
+
+
+def test_a_field_that_became_a_password_after_the_tree_was_read_is_secret() -> None:
+    plain = raw(EDIT, "Field", value="hunter2", patterns=frozenset({"value"}), rid=(7, 7))
+    backend = FakeBackend([plain])
+    backend.secret = [replace(plain, handle=object(), value="", password=True)]
+    layer, win, _ = make_layer(backend)
+    (element,) = layer.snapshot(win).elements
+    assert element.password and element.value == "" and element.value_tag == ""
     layer.close()
 
 
