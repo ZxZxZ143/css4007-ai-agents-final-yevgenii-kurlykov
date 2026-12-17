@@ -62,15 +62,15 @@ class Approvals(_Model):
 
 
 class Budgets(_Model):
-    steps: StrictInt = Field(30, gt=0)
-    model_calls: StrictInt = Field(40, gt=0)
-    tool_calls: StrictInt = Field(60, gt=0)
+    steps: StrictInt = Field(60, gt=0)
+    model_calls: StrictInt = Field(80, gt=0)
+    tool_calls: StrictInt = Field(120, gt=0)
     retries_per_operation: StrictInt = Field(2, ge=0)
     file_ops_per_run: StrictInt = Field(100, gt=0)
     browser_tabs: StrictInt = Field(5, gt=0)
     command_timeout_s: StrictInt = Field(30, gt=0)
-    run_seconds: StrictInt = Field(600, gt=0)
-    tokens: StrictInt = Field(200_000, gt=0)
+    run_seconds: StrictInt = Field(1200, gt=0)
+    tokens: StrictInt = Field(400_000, gt=0)
     strong_model_calls: StrictInt = Field(15, gt=0)
 
 

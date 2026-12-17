@@ -95,7 +95,7 @@ Runs after the pre-filter and before the agent. A goal that is exactly one "open
 
 ### Budgets (configurable within hard maxima)
 
-Steps, model calls, tool calls, retries per operation (default 2), file operations per run, open browser tabs, command wall time, total run time, tokens. Exhaustion stops dispatch and yields an explicit stop reason.
+Steps, model calls, tool calls, retries per operation (default 2), file operations per run, open browser tabs, command wall time, total run time, tokens. Exhaustion stops dispatch and yields an explicit stop reason. Defaults since December 17 (student decision, for long UI tasks): 60 steps, 80 model calls, 120 tool calls, 20 minutes, 400k tokens.
 - Callable-risk tools are gated at max(min_risk, computed risk); without `min_risk` the floor is `max_risk` (strict).
 
 ## 5. Untrusted content

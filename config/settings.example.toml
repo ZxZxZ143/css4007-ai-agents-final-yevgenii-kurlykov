@@ -27,15 +27,15 @@ dangerous = "text"             # "voice" or "text"; "none" is rejected
 
 # Positive integers (retries_per_operation may be 0). Values above the hard maximum are clamped with a warning.
 [budgets]
-steps = 30                     # max 100
-model_calls = 40               # max 100
-tool_calls = 60                # max 200
+steps = 60                     # max 100
+model_calls = 80               # max 100
+tool_calls = 120               # max 200
 retries_per_operation = 2      # 0 to 5
 file_ops_per_run = 100         # max 500
 browser_tabs = 5               # max 10
 command_timeout_s = 30         # max 120
-run_seconds = 600              # max 1800
-tokens = 200000                # max 500000
+run_seconds = 1200             # max 1800
+tokens = 400000                # max 500000
 strong_model_calls = 15        # max 20; strong calls also count as model_calls
 
 [cache]
