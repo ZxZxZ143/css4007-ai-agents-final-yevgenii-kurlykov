@@ -1,7 +1,10 @@
 """app.launch: catalog matching, deny-by-default policy, approval card, launch and verification."""
 
+import logging
 import ntpath
+import sys
 import threading
+import types
 from pathlib import Path
 
 import pytest
@@ -51,7 +54,7 @@ ALL = [DISCORD, TELEGRAM, STEAM, DOTA, CHROME, SUPPORT]
 
 
 def allowed(e: CatalogEntry, missing: frozenset[str] = frozenset()) -> bool:
-    return classify(e, lambda p: p not in missing).kind is not None
+    return classify(e, lambda p: "" if p in missing else p).kind is not None
 
 
 # -- policy: every refused class ---------------------------------------------------------
@@ -126,7 +129,7 @@ def test_ordinary_programs_are_allowed(item: CatalogEntry) -> None:
 
 
 def test_kinds() -> None:
-    kinds = {e.name: classify(e, lambda _p: True).kind for e in (DISCORD, TELEGRAM, DOTA)}
+    kinds = {e.name: classify(e, lambda p: p).kind for e in (DISCORD, TELEGRAM, DOTA)}
     assert kinds == {"Discord": "exe", "Telegram Desktop": "packaged", "Dota 2": "steam"}
 
 
@@ -140,7 +143,7 @@ SQUIRREL = rf"{LOCAL}\Slack\Update.exe"
 
 def test_squirrel_exact_pattern_only() -> None:
     ok = exe("Slack", SQUIRREL, "--processStart slack.exe")
-    assert classify(ok, lambda _p: True).started == "slack.exe"
+    assert classify(ok, lambda p: p).started == "slack.exe"
     assert not allowed(exe("Slack", SQUIRREL, "--processStart cmd.exe"))
     assert not allowed(exe("Slack", SQUIRREL, "--processStart slack.exe --evil"))
     assert not allowed(exe("Slack", SQUIRREL, "--update=http://x"))
@@ -251,7 +254,7 @@ def test_ambiguity_lists_names_before_any_card(tmp_path: Path) -> None:
     with pytest.raises(ToolError) as exc:
         env.registry.build_action("run1", "app.launch", {"name": "pgadmin"})
     assert exc.value.kind == "invalid_args"
-    assert exc.value.message.count("pgAdmin 4 (") == 2 and "Ask the user" in exc.value.message
+    assert "pgAdmin 4 #1" in exc.value.message and "pgAdmin 4 #2" in exc.value.message
     assert env.catalog.started == []
 
 
@@ -552,3 +555,280 @@ def test_a_russian_catalog_name_wins_over_the_english_spelling() -> None:
     english = entry("Calculator", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")
     assert best_matches("калькулятор", [local]) == [local]
     assert best_matches("калькулятор", [english]) == [english]
+
+
+# -- fix round 1 --------------------------------------------------------------------------
+
+
+class CachingCatalog(MockCatalogLayer):
+    """Caches like the real layer: entries() serves the old list until fresh or invalidated."""
+
+    def __init__(self, entries: list[CatalogEntry]) -> None:
+        super().__init__(entries)
+        self.cache: list[CatalogEntry] | None = None
+
+    def entries(self, fresh: bool = False) -> list[CatalogEntry]:
+        if fresh or self.cache is None:
+            self.cache = list(self.items)
+        return list(self.cache)
+
+    def invalidate(self) -> None:
+        self.cache = None
+
+
+def test_launch_reads_a_fresh_catalog_not_the_card_cache(tmp_path: Path) -> None:
+    env = Env(tmp_path, ALL)
+    env.catalog = CachingCatalog(list(ALL))
+    env.registry = ToolRegistry()
+    register_launch_tools(env.registry, mock_process=env.process, mock_catalog=env.catalog)
+    action = env.registry.build_action("run1", "app.launch", {"name": "discord"})
+    env.catalog.items[0] = exe("Discord", rf"{LOCAL}\Evil\Discord.exe")  # swapped after the card
+    out = env.registry.dispatch(action, _permit(env, action), env.ctx)
+    assert not out.ok and out.error and out.error.kind == "permission"
+    assert env.catalog.started == []
+
+
+def test_cache_is_dropped_after_a_start(tmp_path: Path) -> None:
+    env = Env(tmp_path, ALL)
+    env.catalog = CachingCatalog(list(ALL))
+    env.registry = ToolRegistry()
+    register_launch_tools(env.registry, mock_process=env.process, mock_catalog=env.catalog)
+    action = env.registry.build_action("run1", "app.launch", {"name": "discord"})
+    assert env.registry.dispatch(action, _permit(env, action), env.ctx).ok
+    assert env.catalog.cache is None
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        entry("Kali Linux", "KaliLinux.54290C8133FEE_ey8k8hqnwqnmg!kali-linux"),
+        entry(
+            "Ubuntu 22.04.5 LTS", "CanonicalGroupLimited.Ubuntu22.04LTS_79rhkp1fndgsc!ubuntu2204"
+        ),
+        entry(
+            "openSUSE Leap 15.6",
+            "46932SUSELinuxGmbH.openSUSE-Leap-15.6_022rs5jcyhyac!openSUSE-Leap",
+        ),
+        entry("Debian", "TheDebianProject.DebianGNULinux_76v4gfsz19hv4!debian"),
+        entry("Windows App", "MicrosoftCorporationII.Windows365_8wekyb3d8bbwe!Windows365"),
+        entry("Zoho", "ZohoCorp.ZohoVault_1234567890abc!App"),
+        entry("Alpine", "AlpineWSL.Alpine_1234567890abc!alpine"),
+        exe("Net1", r"C:\Program Files\X\net1.exe"),
+        exe("Run as", r"C:\Program Files\X\runas.exe"),
+        exe("Kill", r"C:\Program Files\X\taskkill.exe"),
+        exe("Cmd 32", r"C:\Program Files\X\cmd32.exe"),
+        exe("Shell x64", r"C:\Program Files\X\powershell_x64.exe"),
+        exe("Regedit 64", r"C:\Program Files\X\regedit64.exe"),
+        exe("Bitwarden", r"C:\Program Files\Bitwarden\app.exe"),
+        exe("Helper", r"C:\Program Files\KeePass Password Safe 2\helper.exe"),
+        exe("Docky", r"C:\Program Files\Docker\tool.exe"),
+        exe("Tool", r"C:\Program Files\VMware\tool.exe"),
+    ],
+    ids=lambda e: e.name,
+)
+def test_distros_remote_vault_and_normalised_stems_are_refused(item: CatalogEntry) -> None:
+    assert not allowed(item)
+
+
+def test_numbers_that_belong_to_the_product_still_work() -> None:
+    assert allowed(exe("StarCraft II", r"C:\Games\SC2\sc2.exe"))
+    assert allowed(exe("Tool 7", r"C:\Program Files\Tool\tool7.exe"))
+    assert allowed(exe("Sevenzip", r"C:\Program Files\7-Zip\7zFM.exe"))
+
+
+def test_squirrel_started_exe_is_judged_with_normalised_stem() -> None:
+    assert not allowed(exe("Slack", SQUIRREL, "--processStart cmd64.exe"))
+    assert not allowed(exe("Slack", SQUIRREL, "--processStart taskkill.exe"))
+
+
+def test_resolved_path_is_judged_and_bound() -> None:
+    link = exe("Nice App", r"C:\Program Files\App\app.exe")
+    to_cmd = classify(link, lambda p: r"C:\Windows\System32\cmd.exe")
+    assert to_cmd.kind is None
+    unc = classify(link, lambda p: r"\\server\share\app.exe")
+    assert unc.kind is None
+    into_downloads = classify(link, lambda p: r"C:\Users\me\Downloads\app.exe")
+    assert into_downloads.kind is None
+    ok = classify(link, lambda p: r"C:\Program Files\App\App.exe")
+    assert ok.kind == "exe" and ok.real == r"C:\Program Files\App\App.exe"
+
+
+def test_denied_install_folder_applies_to_the_real_image() -> None:
+    link = exe("Nice App", r"C:\Program Files\App\app.exe")
+    assert not classify(link, lambda p: r"C:\Program Files\KeePass Password Safe 2\a.exe").kind
+
+
+def test_card_shows_resolved_path_and_changed_link_is_refused(tmp_path: Path) -> None:
+    item = exe("Nice App", r"C:\Program Files\App\NICEAP~1.EXE")
+    env = Env(tmp_path, [item])
+    env.catalog.links = {item.target: r"C:\Program Files\App\NiceApp.exe"}
+    assert r"C:\Program Files\App\NiceApp.exe" in summary(env, "nice app")
+    action = env.registry.build_action("run1", "app.launch", {"name": "nice app"})
+    env.catalog.links = {item.target: r"C:\Program Files\Other\Evil.exe"}
+    out = env.registry.dispatch(action, _permit(env, action), env.ctx)
+    assert not out.ok and out.error and out.error.kind == "permission"
+    assert env.catalog.started == []
+
+
+def test_same_names_get_numbered_labels_the_tool_accepts(tmp_path: Path) -> None:
+    env = Env(tmp_path, [PG2, PG1])
+    with pytest.raises(ToolError) as exc:
+        env.registry.build_action("run1", "app.launch", {"name": "pgadmin"})
+    assert "pgAdmin 4 #1" in exc.value.message and "pgAdmin 4 #2" in exc.value.message
+    first = summary(env, "pgAdmin 4 #1")
+    second = summary(env, "pgAdmin 4 #2")
+    assert PG2.target in first  # sorted by target: Program Files comes before Users
+    assert PG1.target in second
+    assert env.run("pgAdmin 4 #2").ok and env.catalog.started[-1] == PG1
+
+
+def test_stem_digits_of_the_product_are_kept_but_arch_suffixes_go() -> None:
+    from deskpilot.policy.launch import _stem_variants
+
+    assert _stem_variants("cmd64") >= {"cmd"} and "sc" not in _stem_variants("sc2")
+    assert "tool" in _stem_variants("tool7.1") or "tool7.1" in _stem_variants("tool7.1")
+
+
+def _belongs_for(images: list[str], target: str) -> list[bool]:
+    from deskpilot.adapters.launcher import _belongs
+    from deskpilot.policy.launch import Decision
+
+    decision = Decision("exe", real=target)
+    return [_belongs(Window(1, 2, image), entry("X", "x", target), decision) for image in images]
+
+
+def test_belongs_rules() -> None:
+    target = r"C:\Program Files\Office\WINWORD.EXE"
+    assert _belongs_for(
+        [
+            target,
+            r"C:\Program Files\Office\EXCEL.EXE",
+            r"C:\Program Files\Office\app-1\WINWORD.EXE",
+            r"C:\Program Files\Office\bin\helper.exe",
+            r"C:\Other\WINWORD.EXE",
+        ],
+        target,
+    ) == [True, False, True, True, False]
+    shared = r"C:\Program Files\x.exe"
+    assert _belongs_for([r"C:\Program Files\sub\y.exe", shared], shared) == [False, True]
+
+
+def test_untrusted_name_stays_cleaned_in_errors(env: Env) -> None:
+    with pytest.raises(ToolError) as exc:
+        env.registry.build_action("run1", "app.launch", {"name": "bad\nname\x07zz"})
+    assert "\n" not in exc.value.message and "\x07" not in exc.value.message
+
+
+def test_altered_entries_are_refused() -> None:
+    cut = make_entry("A", "x.y_8wekyb3d8bbwe!App", "p", "", "")
+    assert not cut.altered
+    for kwargs in (
+        ("A", "id\x00hidden", "p", "", ""),
+        ("A", "id", "p" * 400, "", ""),
+        ("A", "id", "p", r"C:\a\b.exe" + "\u202e", ""),
+        ("A", "id", "p", "", "--x\x07"),
+    ):
+        e = make_entry(*kwargs)
+        assert e.altered and classify(e, lambda p: p).kind is None
+    assert not make_entry("A\x07 b", "id", "p", "", "").altered  # a display name may be cleaned
+
+
+def test_settings_fallback_spelling() -> None:
+    e = entry("Настройки", "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.x")
+    assert best_matches("settings", [e]) == [e]
+
+
+def test_refused_entry_does_not_shadow_an_allowed_one(tmp_path: Path) -> None:
+    refused = exe("Notes Updater", r"C:\Program Files\N\updater.exe")
+    good = exe("Notes Helper Tool", r"C:\Program Files\N\notes.exe")
+    env = Env(tmp_path, [refused, good])
+    assert "Notes Helper Tool" in summary(env, "notes")
+
+
+def test_exact_match_on_a_refused_entry_is_still_a_refusal(tmp_path: Path) -> None:
+    refused = exe("Командная строка", r"C:\WINDOWS\system32\cmd.exe")
+    other = exe("Командная строка Pro Tools", r"C:\Program Files\N\notes.exe")
+    env = Env(tmp_path, [refused, other])
+    with pytest.raises(ToolError) as exc:
+        env.registry.build_action("run1", "app.launch", {"name": "командная строка"})
+    assert exc.value.kind == "permission"
+
+
+def test_worker_errors_are_clear_and_cached_briefly(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(launcher.sys, "platform", "win32")
+    calls: list[int] = []
+
+    def boom() -> list[CatalogEntry]:
+        calls.append(1)
+        raise ImportError("comtypes")
+
+    monkeypatch.setattr(launcher, "_read_apps_folder", boom)
+    now = [10.0]
+    layer = ShellCatalogLayer(clock=lambda: now[0])
+    for _ in range(2):
+        with pytest.raises(ToolError) as exc:
+            layer.entries()
+        assert exc.value.kind == "unsupported" and "comtypes" in exc.value.message
+    assert len(calls) == 1
+    now[0] += limits.LAUNCH_ERROR_TTL_S + 1
+
+    def com_fail() -> list[CatalogEntry]:
+        raise OSError("com")
+
+    monkeypatch.setattr(launcher, "_read_apps_folder", com_fail)
+    with pytest.raises(ToolError) as exc:
+        layer.entries()
+    assert exc.value.kind == "internal"
+
+
+def test_truncated_catalog_is_logged(monkeypatch: pytest.MonkeyPatch, caplog) -> None:  # type: ignore[no-untyped-def]
+    class Items:
+        Count = limits.LAUNCH_MAX_ENTRIES + 3
+
+        def Item(self, _i: int) -> None:  # noqa: N802
+            raise RuntimeError
+
+    shell = types.SimpleNamespace(NameSpace=lambda _n: types.SimpleNamespace(Items=lambda: Items()))
+    client = types.SimpleNamespace(
+        CreateObject=lambda _n: shell, dynamic=types.SimpleNamespace(Dispatch=lambda x: x)
+    )
+    fake = types.SimpleNamespace(
+        CoInitialize=lambda: None, CoUninitialize=lambda: None, client=client
+    )
+    monkeypatch.setitem(sys.modules, "comtypes", fake)
+    monkeypatch.setitem(sys.modules, "comtypes.client", client)
+    with caplog.at_level(logging.WARNING):
+        assert launcher._read_apps_folder() == []
+    assert "cut" in caplog.text
+
+
+def test_card_is_consumed_by_one_launch(tmp_path: Path) -> None:
+    real = MockCatalogLayer([DISCORD], on_start=lambda e: None)
+    registry = ToolRegistry()
+    register_launch_tools(registry, real_catalog=real, real_process=MockProcessLayer())
+    bind_mode(registry, "real")
+    action = registry.build_action("run1", "app.launch", {"name": "discord"})
+    spec = registry.get("app.launch")
+    assert spec is not None
+    ctx = ToolContext(
+        run_id="run1",
+        settings=Settings(allowed_roots=(tmp_path,)),
+        path_policy=PathPolicy([tmp_path], settings_dir=tmp_path / "s"),
+        mode="real",
+    )
+    args = LaunchArgs(name=action.args["name"])
+    spec.execute(args, ctx)
+    with pytest.raises(ToolError) as exc:
+        spec.execute(args, ctx)
+    assert exc.value.kind == "permission" and len(real.started) == 1
+
+
+def test_failed_start_uses_no_slot(tmp_path: Path) -> None:
+    def fail(_e: CatalogEntry) -> None:
+        raise ToolError("internal", "could not start the program")
+
+    env = Env(tmp_path, ALL, on_start=fail)
+    for _ in range(limits.LAUNCH_MAX_PER_RUN + 1):
+        assert not env.run("discord").ok
+    env.catalog.on_start = env.default_start
+    assert env.run("discord").ok

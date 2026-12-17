@@ -11,11 +11,14 @@ start-up access goes through `CatalogLayer`: `ShellCatalogLayer` (real) or `Mock
 from __future__ import annotations
 
 import ctypes
+import logging
 import ntpath
 import os
+import re
 import sys
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable
 from typing import Final, Literal, Protocol
 
@@ -38,11 +41,12 @@ from deskpilot.policy.launch import (
     CatalogEntry,
     Decision,
     _in_windows_dir,
-    best_matches,
     classify,
     clean,
     closest_names,
+    decision_fingerprint,
     make_entry,
+    ranked_matches,
 )
 from deskpilot.policy.types import RiskClass
 
@@ -55,6 +59,9 @@ _SEE_MASK_NOASYNC: Final = 0x100
 _SEE_MASK_FLAG_NO_UI: Final = 0x400
 _COINIT_APARTMENTTHREADED: Final = 2
 _APPS_FOLDER: Final = "shell:AppsFolder"
+_log = logging.getLogger(__name__)
+_INDEX: Final = re.compile(r"^(.*\S)\s+#([0-9]{1,2})$")
+_COUNTS_MEMORY: Final = 64
 _PROPS: Final = (
     "System.AppUserModel.ID",
     "System.Link.TargetParsingPath",
@@ -63,8 +70,15 @@ _PROPS: Final = (
 
 
 class CatalogLayer(Protocol):
-    def entries(self) -> list[CatalogEntry]: ...
-    def exists(self, path: str) -> bool: ...
+    def entries(self, fresh: bool = False) -> list[CatalogEntry]:
+        """The catalog; `fresh` skips any cache (used right before starting)."""
+        ...
+
+    def invalidate(self) -> None: ...
+    def real_path(self, path: str) -> str:
+        """Real path of an existing file (links and long names resolved), or ""."""
+        ...
+
     def start(self, entry: CatalogEntry, decision: Decision) -> None:
         """Start a non-packaged entry (packaged ones go through ProcessLayer.launch)."""
         ...
@@ -108,6 +122,10 @@ def _read_apps_folder() -> list[CatalogEntry]:
         shell = comtypes.client.CreateObject("Shell.Application")
         items = shell.NameSpace(_APPS_FOLDER).Items()
         found: list[CatalogEntry] = []
+        if items.Count > limits.LAUNCH_MAX_ENTRIES:
+            _log.warning(
+                "app catalog cut: %d of %d entries", limits.LAUNCH_MAX_ENTRIES, items.Count
+            )
         for i in range(min(items.Count, limits.LAUNCH_MAX_ENTRIES)):
             try:
                 item = comtypes.client.dynamic.Dispatch(items.Item(i))
@@ -130,22 +148,58 @@ class ShellCatalogLayer:
         self._clock = clock
         self._lock = threading.Lock()
         self._cache: tuple[float, list[CatalogEntry]] | None = None
+        self._failure: tuple[float, ToolError] | None = None  # kept briefly, then retried
 
-    def entries(self) -> list[CatalogEntry]:
+    def entries(self, fresh: bool = False) -> list[CatalogEntry]:
         with self._lock:
-            if self._cache and self._clock() - self._cache[0] < limits.LAUNCH_CATALOG_TTL_S:
+            now = self._clock()
+            if self._failure and now - self._failure[0] < limits.LAUNCH_ERROR_TTL_S:
+                raise self._failure[1]
+            if not fresh and self._cache and now - self._cache[0] < limits.LAUNCH_CATALOG_TTL_S:
                 return self._cache[1]
-            box: list[list[CatalogEntry]] = []
-            worker = threading.Thread(target=lambda: box.append(_read_apps_folder()), daemon=True)
-            worker.start()
-            worker.join(limits.LAUNCH_CATALOG_TIMEOUT_S)
-            if worker.is_alive() or not box:
-                raise ToolError("timeout", "the list of installed programs could not be read")
-            self._cache = (self._clock(), box[0])
-            return box[0]
+            try:
+                found = self._read()
+            except ToolError as exc:
+                self._failure = (now, exc)
+                raise
+            self._failure = None
+            self._cache = (now, found)
+            return found
 
-    def exists(self, path: str) -> bool:
-        return os.path.isfile(path)
+    def invalidate(self) -> None:
+        with self._lock:
+            self._cache = None
+
+    @staticmethod
+    def _read() -> list[CatalogEntry]:
+        box: list[list[CatalogEntry] | ToolError] = []
+
+        def work() -> None:
+            try:
+                box.append(_read_apps_folder())
+            except ImportError:
+                box.append(ToolError("unsupported", "the 'comtypes' package is missing"))
+            except Exception:
+                box.append(
+                    ToolError("internal", "the list of installed programs could not be read")
+                )
+
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start()
+        worker.join(limits.LAUNCH_CATALOG_TIMEOUT_S)
+        if worker.is_alive() or not box:
+            raise ToolError("timeout", "reading the list of installed programs took too long")
+        if isinstance(box[0], ToolError):
+            raise box[0]
+        return box[0]
+
+    def real_path(self, path: str) -> str:
+        if not os.path.isfile(path):
+            return ""
+        real = os.path.realpath(path)
+        if real.startswith("\\\\?\\UNC\\"):
+            return "\\\\" + real[8:]
+        return real.removeprefix("\\\\?\\")
 
     def start(self, entry: CatalogEntry, decision: Decision) -> None:
         target = entry.target if decision.kind == "steam" else f"{_APPS_FOLDER}\\{entry.parsing}"
@@ -178,20 +232,25 @@ class MockCatalogLayer:
         entries: list[CatalogEntry] | None = None,
         *,
         missing: frozenset[str] = frozenset(),
+        links: dict[str, str] | None = None,
         on_start: Callable[[CatalogEntry], None] | None = None,
     ) -> None:
         self.items = list(entries or [])
         self.missing = missing
+        self.links = links or {}
         self.on_start = on_start
         self.started: list[CatalogEntry] = []
         self.reads = 0
 
-    def entries(self) -> list[CatalogEntry]:
+    def entries(self, fresh: bool = False) -> list[CatalogEntry]:
         self.reads += 1
         return list(self.items)
 
-    def exists(self, path: str) -> bool:
-        return path not in self.missing
+    def invalidate(self) -> None:
+        pass
+
+    def real_path(self, path: str) -> str:
+        return "" if path in self.missing else self.links.get(path, path)
 
     def start(self, entry: CatalogEntry, decision: Decision) -> None:
         self.started.append(entry)
@@ -242,14 +301,15 @@ def _where(entry: CatalogEntry, decision: Decision, lang: Lang = "en") -> str:
     if decision.kind == "steam":
         game = entry.target.rpartition("/")[2]
         return tr(lang, f"Steam game {game}", f"игра Steam {game}")
-    return entry.target
+    return decision.real or entry.target
 
 
 def _belongs(win: Window, entry: CatalogEntry, decision: Decision) -> bool:
     """The window belongs to the entry by package or image path; never by title.
 
-    Discord.exe starts app-1.2\\Discord.exe and steam.exe shows bin\\steamwebhelper.exe, so a
-    program inside the target's own folder counts too, unless that folder is a shared one.
+    Discord.exe starts app-1.2\\Discord.exe and steam.exe shows bin\\steamwebhelper.exe, so the
+    same image, the same file name below the target's folder or any program in a subfolder of it
+    counts, unless that folder is a shared one. A different exe right beside the target does not.
     """
     if win.cloaked or win.class_name.casefold() in _SHELL_CLASSES:
         return False
@@ -258,10 +318,15 @@ def _belongs(win: Window, entry: CatalogEntry, decision: Decision) -> bool:
         return (win.package or "").casefold() == family
     if decision.kind != "exe" or win.package is not None:
         return False
-    image, target = ntpath.normcase(win.image), ntpath.normcase(entry.target)
+    image, target = ntpath.normcase(win.image), ntpath.normcase(decision.real)
     folder = ntpath.dirname(target)
+    if image == target:
+        return True
     shared = len(folder.split("\\")) < 3 or _in_windows_dir(target)
-    return image == target or (not shared and image.startswith(folder + "\\"))
+    if shared or not image.startswith(folder + "\\"):
+        return False
+    below = ntpath.dirname(image) != folder
+    return below or ntpath.basename(image) == ntpath.basename(target)
 
 
 class LaunchTools:
@@ -288,40 +353,78 @@ class LaunchTools:
             self._real_process = Win32ProcessLayer()
         return self._real_catalog, self._real_process
 
-    def resolve(self, name: str, catalog: CatalogLayer) -> tuple[CatalogEntry, Decision]:
+    def _judge(
+        self, matched: list[tuple[int, CatalogEntry]], catalog: CatalogLayer
+    ) -> list[tuple[int, CatalogEntry, Decision]]:
+        return [(t, e, classify(e, catalog.real_path)) for t, e in matched]
+
+    @staticmethod
+    def _labels(
+        cands: list[tuple[CatalogEntry, Decision]],
+    ) -> list[tuple[str, CatalogEntry, Decision]]:
+        """Names the model can pass back: equal names get ' #1', ' #2' in target order."""
+        ordered = sorted(cands, key=lambda c: (c[0].name.casefold(), _where(*c), c[0].app_id))
+        total = Counter(e.name.casefold() for e, _ in ordered)
+        seen: Counter[str] = Counter()
+        out = []
+        for e, d in ordered:
+            key = e.name.casefold()
+            seen[key] += 1
+            out.append((f"{e.name} #{seen[key]}" if total[key] > 1 else e.name, e, d))
+        return out
+
+    def resolve(
+        self, name: str, catalog: CatalogLayer, fresh: bool = False
+    ) -> tuple[CatalogEntry, Decision]:
         """The one allowed entry the name stands for, or a ToolError that helps the model."""
-        entries = catalog.entries()
+        entries = catalog.entries(fresh)
         shown = quote(clean(name, 64), 70)
-        found = best_matches(name, entries)
-        if not found:
+        if (indexed := _INDEX.match(name.strip())) is not None:
+            judged = self._judge(ranked_matches(indexed.group(1), entries), catalog)
+            group = [(e, d) for _, e, d in judged if d.kind]
+            for label, e, d in self._labels(
+                list({e.fingerprint(): (e, d) for e, d in group}.values())
+            ):
+                if label.casefold() == " ".join(name.casefold().split()):
+                    return e, d
+        judged = self._judge(ranked_matches(name, entries), catalog)
+        if not judged:
             near = [
                 n for n in closest_names(name, entries) if self._allowed_name(n, entries, catalog)
             ]
             hint = f"; closest: {'; '.join(near[:MAX_SUGGESTIONS])}" if near else ""
             raise ToolError("not_found", f"no installed program matches {shown}{hint}")
-        decisions = [(e, classify(e, catalog.exists)) for e in found]
-        allowed = list({e.fingerprint(): (e, d) for e, d in decisions if d.kind}.values())
-        if not allowed:
-            raise ToolError("permission", f"{shown} is not allowed: {decisions[0][1].reason}")
-        if len(allowed) > 1:
-            names = "; ".join(
-                f"{e.name} ({_short(_where(e, d))})" for e, d in allowed[:MAX_SUGGESTIONS]
+        ok = [(t, e, d) for t, e, d in judged if d.kind]
+        no = [(t, e, d) for t, e, d in judged if not d.kind]
+        # A refused entry must not hide an allowed one, but an exact match on a refused entry
+        # (tier 0 or 1) is a refusal, never a silent switch to another program.
+        if not ok or (no and no[0][0] <= 1 and no[0][0] < ok[0][0]):
+            raise ToolError("permission", f"{shown} is not allowed: {no[0][2].reason}")
+        best = [(e, d) for t, e, d in ok if t == ok[0][0]]
+        unique = list({decision_fingerprint(e, d): (e, d) for e, d in best}.values())
+        if len(unique) > 1:
+            labels = "; ".join(
+                f"{quote(lab)} ({_tail(_where(e, d))})"
+                for lab, e, d in self._labels(unique)[:MAX_SUGGESTIONS]
             )
             raise ToolError(
-                "invalid_args", f"several programs match {shown}: {names}. Ask the user which one"
+                "invalid_args",
+                f"several programs match {shown}: {labels}. Ask the user which one, "
+                "then pass that exact quoted name",
             )
-        return allowed[0]
+        return unique[0]
 
     @staticmethod
     def _allowed_name(name: str, entries: list[CatalogEntry], catalog: CatalogLayer) -> bool:
-        return any(e.name == name and classify(e, catalog.exists).kind for e in entries)
+        return any(e.name == name and classify(e, catalog.real_path).kind for e in entries)
 
     def card(self, args: LaunchArgs, lang: Lang = "en") -> str:
+        # The hook gets no run id, so cards are keyed by the name; launch() consumes the card.
         catalog, _ = self._layers(self.mode)
         entry, decision = self.resolve(args.name, catalog)
         if len(self._cards) >= _CARD_MEMORY:
             self._cards.pop(next(iter(self._cards)))
-        self._cards[args.name] = entry.fingerprint()
+        self._cards[args.name] = decision_fingerprint(entry, decision)
         extra_en = f", arguments {quote(entry.args)}" if entry.args else ""
         extra_ru = f", параметры {quote(entry.args)}" if entry.args else ""
         where = quote(_where(entry, decision, lang))
@@ -336,14 +439,16 @@ class LaunchTools:
     def launch(self, args: LaunchArgs, ctx: ToolContext) -> LaunchResult:
         self.mode = ctx.mode
         catalog, process = self._layers(ctx.mode)
-        entry, decision = self.resolve(args.name, catalog)  # again, right before starting
-        shown = self._cards.get(args.name)
+        # A fresh read, not the cache the card used: the entry must still be what was shown.
+        entry, decision = self.resolve(args.name, catalog, fresh=True)
+        shown = self._cards.pop(args.name, None)  # one approval serves one launch
         # Mock runs start nothing, so a call that never had a card (a conformance probe) is fine.
-        if shown != entry.fingerprint() and (shown is not None or ctx.mode != "mock"):
+        if shown != decision_fingerprint(entry, decision) and (
+            shown is not None or ctx.mode != "mock"
+        ):
             raise ToolError("permission", "the program changed since it was shown; ask again")
         if self._counts.get(ctx.run_id, 0) >= limits.LAUNCH_MAX_PER_RUN:
             raise ToolError("permission", "too many programs started in this run")
-        self._counts[ctx.run_id] = self._counts.get(ctx.run_id, 0) + 1
 
         def mine() -> list[Window]:
             return [w for w in process.windows() if _belongs(w, entry, decision)]
@@ -354,6 +459,10 @@ class LaunchTools:
             process.launch(AppSpec("launch", entry.name, (), pfn=family, aumid=entry.app_id))
         else:
             catalog.start(entry, decision)
+        catalog.invalidate()
+        if len(self._counts) >= _COUNTS_MEMORY:
+            self._counts.pop(next(iter(self._counts)))
+        self._counts[ctx.run_id] = self._counts.get(ctx.run_id, 0) + 1  # only a real start counts
         found: Window | None = None
         window: Literal["new", "existing", "none"] = "none"
         if decision.kind != "steam":  # a game window has no identity to match
@@ -437,5 +546,5 @@ def register_launch_tools(
     )
 
 
-def _short(text: str, limit: int = 60) -> str:
+def _tail(text: str, limit: int = 60) -> str:
     return text if len(text) <= limit else "\u2026" + text[-(limit - 1) :]

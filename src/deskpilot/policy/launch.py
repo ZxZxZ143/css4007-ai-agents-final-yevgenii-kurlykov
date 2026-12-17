@@ -58,11 +58,19 @@ _NAME_PHRASES: Final = (
 # Parts of an AppID that name a settings, security, remote, shell or installing program.
 _ID_PARTS: Final = (
     "rundialog", "windows.controlpanel", "windowsterminal", "sechealth", "quickassist",
-    "powerautomate", "windowsstore", "pythonmanager", "updater", "installer", "uninstall", "remotedesktop",
+    "powerautomate", "windowsstore", "pythonmanager", "updater", "installer", "uninstall",
+    "remotedesktop",
     "administrativetools", "taskmanager",
 )  # fmt: skip
 # The Settings app is an ordinary window: starting it asks like any program.
 _SETTINGS_APP: Final = "windows.immersivecontrolpanel_cw5n1h2txyewy!"
+_EXTRA_DENIED: Final = frozenset({"runas", "taskkill", "tasklist", "net1", "netsh"})
+# Words in the name, package or file name of Linux distributions, remote access and vaults.
+_DEEP_PARTS: Final = (
+    "ubuntu", "debian", "kali", "suse", "alpine", "fedora", "archlinux", "oraclelinux", "linux",
+    "windows365", "vault", "remotedesktop", "anydesk", "teamviewer", "rustdesk", "bitwarden",
+    "keepass", "lastpass", "dashlane", "1password", "nordpass", "enpass", "roboform",
+)  # fmt: skip
 _STEM_PARTS: Final = ("setup", "install", "uninst", "unins0", "update", "wizard", "wintoast")
 
 # Spoken spellings -> catalog names. Keys are normalised (ё/е, case, punctuation).
@@ -74,7 +82,7 @@ _ALIASES: Final = {
     "аутлук": "outlook", "ворд": "word", "эксель": "excel", "пейнт": "paint", "пэйнт": "paint",
     "вотсап": "whatsapp", "ватсап": "whatsapp", "дота": "dota", "обс": "obs studio",
     "нотепад": "notepad", "калькулятор": "calculator", "фотошоп": "photoshop",
-    "параметры": "настройки", "пубг": "pubg", "кс": "counter strike 2",
+    "параметры": "настройки", "settings": "настройки", "пубг": "pubg", "кс": "counter strike 2",
     "кс 2": "counter strike 2", "кс2": "counter strike 2", "эпик геймс": "epic games launcher",
     "ориджин": "origin",
 }  # fmt: skip
@@ -86,11 +94,12 @@ _SPLIT: Final = re.compile(r"[\W_]+")
 class CatalogEntry:
     """One Start-menu item as the shell reports it. Every text is bounded and has no controls."""
 
-    name: str  # display name
+    name: str  # display name (may be cleaned)
     app_id: str  # System.AppUserModel.ID
     parsing: str  # shell parsing name: what `shell:AppsFolder\<parsing>` opens
     target: str = ""  # System.Link.TargetParsingPath
     args: str = ""  # System.Link.Arguments
+    altered: bool = False  # cleaning or cutting changed id, parsing name, target or arguments
 
     def fingerprint(self) -> str:
         text = "\x00".join((self.app_id, self.parsing, self.target, self.args))
@@ -109,13 +118,10 @@ def clean(text: object, limit: int) -> str:
 def make_entry(
     name: object, app_id: object, parsing: object, target: object, args: object
 ) -> CatalogEntry:
-    return CatalogEntry(
-        clean(name, MAX_NAME_CHARS),
-        clean(app_id, MAX_FIELD_CHARS),
-        clean(parsing, MAX_FIELD_CHARS),
-        clean(target, MAX_FIELD_CHARS),
-        clean(args, MAX_FIELD_CHARS),
-    )
+    raw = [str(v or "") for v in (app_id, parsing, target, args)]
+    fields = [clean(v, MAX_FIELD_CHARS) for v in raw]
+    altered = fields != raw
+    return CatalogEntry(clean(name, MAX_NAME_CHARS), *fields, altered=altered)
 
 
 @dataclass(frozen=True)
@@ -123,11 +129,21 @@ class Decision:
     kind: Kind | None  # None: refused
     reason: str = ""
     started: str = ""  # Squirrel: the exe the stub starts
+    real: str = ""  # exe: the target after resolving links and long names
+
+
+def decision_fingerprint(entry: CatalogEntry, decision: Decision) -> str:
+    """What an approval is bound to: the entry as shown and the path it really resolves to."""
+    return hashlib.sha256(f"{entry.fingerprint()}\x00{decision.real}".encode()).hexdigest()
 
 
 def _stem(path: str) -> str:
     name = ntpath.basename(path.strip().lower())
     return name.removesuffix(".exe")
+
+
+def _squash(text: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
 
 
 def _word_refusal(entry: CatalogEntry) -> str:
@@ -138,17 +154,40 @@ def _word_refusal(entry: CatalogEntry) -> str:
     ident = entry.app_id.casefold()
     if any(p in ident for p in _ID_PARTS):
         return "settings, security, installer and shell programs are not started"
+    whole = _squash(f"{entry.name} {entry.app_id} {_stem(entry.target)}")
+    if any(p in whole for p in _DEEP_PARTS):
+        return "Linux distributions, remote access and password programs are not started"
     return ""
 
 
-def _program_refusal(stem: str) -> str:
+def _stem_variants(base: str) -> set[str]:
+    """The stem, without an architecture suffix, and (long names only) without a version."""
+    arch = re.sub(r"[\s_.\-]*(?:x?64|x?86|32)$", "", base) or base
+    out = {base, arch}
+    if len(arch) >= 5:
+        out.add(re.sub(r"[\s_.\-]*\d+(?:\.\d+)*$", "", arch) or arch)
+    return out
+
+
+def _program_refusal(stem: str, image: str = "") -> str:
     """Reuse the desktop lists: shells, admin, security, password, remote and VM tools."""
     base = stem.removesuffix(".exe")
-    if not base or base in _DENIED_APPS or any(p in base for p in _STEM_PARTS):
+    if not base:
         return "shells, system tools and installers are not started"
-    probe = AppWindow(0, 0, f"{base}.exe", rf"C:\x\{base}.exe", "", "", Rect(0, 0, 0, 0))
-    category = _desktop_refusal(probe)
-    return "" if category in (None, "browser") else "this kind of program is not started"
+    folder = ntpath.dirname(image) if image else r"C:\x"
+    for variant in _stem_variants(base):
+        if (
+            variant in _DENIED_APPS
+            or variant in _EXTRA_DENIED
+            or any(p in variant for p in _STEM_PARTS)
+        ):
+            return "shells, system tools and installers are not started"
+        probe = AppWindow(
+            0, 0, f"{variant}.exe", ntpath.join(folder, f"{variant}.exe"), "", "", Rect(0, 0, 0, 0)
+        )
+        if _desktop_refusal(probe) not in (None, "browser"):
+            return "this kind of program is not started"
+    return ""
 
 
 def _writable(path: str) -> bool:
@@ -172,8 +211,14 @@ def _args_ok(entry: CatalogEntry) -> tuple[bool, str]:
     return False, ""
 
 
-def classify(entry: CatalogEntry, exists: Callable[[str], bool]) -> Decision:
-    """Allowed kind, or a short reason for the refusal. Deny by default."""
+def classify(entry: CatalogEntry, resolve: Callable[[str], str]) -> Decision:
+    """Allowed kind, or a short reason for the refusal. Deny by default.
+
+    `resolve(path)` returns the real path of an existing file (links, junctions and long names
+    resolved) or "". The resolved path is what is judged and what the approval is bound to.
+    """
+    if entry.altered:
+        return Decision(None, "the entry has hidden or overlong text")
     if not entry.name or not entry.app_id:
         return Decision(None, "the entry is incomplete")
     target = entry.target
@@ -194,17 +239,24 @@ def classify(entry: CatalogEntry, exists: Callable[[str], bool]) -> Decision:
     args_ok, started = _args_ok(entry)
     if not args_ok:
         return Decision(None, "the shortcut passes arguments, so it may start something else")
-    if not exists(target):
+    real = resolve(target)
+    if not real:
         return Decision(None, "the target program does not exist")
-    if _writable(target):
-        return Decision(None, "the target is in a download or temp folder")
-    stem = _stem(target)
-    if _in_windows_dir(target) and stem not in _SYSTEM_OK:
-        return Decision(None, "programs of the Windows folder are not started")
+    if real.startswith("\\\\") or not _DRIVE_PATH.match(real) or not real.lower().endswith(".exe"):
+        return Decision(None, "the target resolves to a network path or to something else")
+    for path in (target, real):
+        if _writable(path):
+            return Decision(None, "the target is in a download or temp folder")
+        if _in_windows_dir(path) and _stem(path) not in _SYSTEM_OK:
+            return Decision(None, "programs of the Windows folder are not started")
     # A Squirrel stub (Update.exe) is judged by the program it starts, never by its own name.
-    if reason := _program_refusal(_stem(started) if started else stem):
-        return Decision(None, reason)
-    return Decision("exe", started=started)
+    judged = [(_stem(target), target), (_stem(real), real)]
+    if started:
+        judged = [(_stem(started), ntpath.join(ntpath.dirname(real), started))]
+    for stem, image in judged:
+        if reason := _program_refusal(stem, image):
+            return Decision(None, reason)
+    return Decision("exe", started=started, real=real)
 
 
 # -- name matching ------------------------------------------------------------------------
@@ -242,15 +294,20 @@ def _tier(q_full: str, q_core: str, entry: CatalogEntry) -> int | None:
     return None
 
 
-def best_matches(query: str, entries: list[CatalogEntry]) -> list[CatalogEntry]:
-    """The entries of the best matching tier: exact, then core name, prefix, then word match."""
-    for text in dict.fromkeys((query, _expand(query))):  # the words as said, then the spelling
+def ranked_matches(query: str, entries: list[CatalogEntry]) -> list[tuple[int, CatalogEntry]]:
+    """(tier, entry) of the first spelling that matches: as said, then the alias; best first."""
+    for text in dict.fromkeys((query, _expand(query))):
         q_full, q_core = _keys(text)
         ranked = [(t, e) for e in entries if (t := _tier(q_full, q_core, e)) is not None]
         if ranked:
-            top = min(t for t, _ in ranked)
-            return [e for t, e in ranked if t == top]
+            return sorted(ranked, key=lambda r: r[0])
     return []
+
+
+def best_matches(query: str, entries: list[CatalogEntry]) -> list[CatalogEntry]:
+    """The entries of the best matching tier: exact, then core name, prefix, then word match."""
+    ranked = ranked_matches(query, entries)
+    return [e for t, e in ranked if t == ranked[0][0]] if ranked else []
 
 
 def closest_names(query: str, entries: list[CatalogEntry]) -> list[str]:

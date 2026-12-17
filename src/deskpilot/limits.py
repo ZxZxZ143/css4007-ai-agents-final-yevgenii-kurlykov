@@ -135,6 +135,7 @@ ALWAYS_APPROVE_TOOLS: Final[frozenset[str]] = frozenset(
 LAUNCH_CATALOG_TTL_S: Final = 60  # the catalog is read lazily and cached this long
 LAUNCH_CATALOG_TIMEOUT_S: Final = 20
 LAUNCH_MAX_ENTRIES: Final = 500
+LAUNCH_ERROR_TTL_S: Final = 5  # a failed catalog read is not retried for this long
 LAUNCH_VERIFY_S: Final = 10  # longest wait for the window of a started program
 LAUNCH_MAX_PER_RUN: Final = 5
 
