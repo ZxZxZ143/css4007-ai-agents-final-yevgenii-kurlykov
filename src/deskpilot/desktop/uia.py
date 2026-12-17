@@ -67,6 +67,7 @@ MAX_RAW_NODES: Final = 2500
 MAX_SCROLL_PAGES: Final = 10
 MAX_ENTRIES: Final = 2000
 MAX_PARENT_HOPS: Final = 64
+_GA_ROOT: Final = 2
 _GA_ROOTOWNER: Final = 3
 MAX_STUCK_WORKERS: Final = 4  # abandoned threads that are still inside a hung call
 _CONNECTION_TIMEOUT_MS: Final = 2000
@@ -184,6 +185,11 @@ class UiaBackend(Protocol):
         """Top-level window (owner chain followed) that holds the element; 0 when unknown."""
         ...
 
+    def container_of(self, handle: Any) -> str:
+        """Live name of the nearest named container above the element, as `parent_names` gives
+        it for a snapshot; "" when there is none or it cannot be read."""
+        ...
+
     def reread(self, handle: Any) -> RawElement | None: ...
 
     def act(self, handle: Any, action: ElementAction, text: str) -> None: ...
@@ -264,6 +270,12 @@ def parent_names(raws: list[RawElement]) -> list[str]:
         is_container = role_of(raw.control_type) in _CONTAINER_ROLES
         context.append(name if is_container and name else inherited)
     return result
+
+
+def _with_container(
+    backend: UiaBackend, found: tuple[RawElement, int] | None
+) -> tuple[RawElement, int, str] | None:
+    return None if found is None else (*found, backend.container_of(found[0].handle))
 
 
 def choose(elements: list[UiElement]) -> tuple[list[int], bool]:
@@ -547,33 +559,26 @@ class ComtypesUia:
             return None
         try:
             self._check_window(win)
-            raw = self._run(lambda b: b.reread(entry.handle), self._call_timeout)
+            raw, container = self._run(
+                lambda b: (b.reread(entry.handle), b.container_of(entry.handle)),
+                self._call_timeout,
+            )
         except DesktopError as exc:
             if exc.kind == "not_found":
                 return None
             raise
         if raw is None or raw.runtime_id != entry.runtime_id:
             return None
-        return to_element(raw, key, entry.parent_name)
+        return to_element(raw, key, container)
 
-    def _expose(self, found: tuple[RawElement, int] | None) -> UiElement | None:
+    def _expose(self, found: tuple[RawElement, int, str] | None) -> UiElement | None:
         if found is None:
             return None
-        raw, root = found
+        raw, root, container = found
         win = self._source().window(root) if root else None
         if win is None or win.own or win.elevated:
             return None  # nothing is shown about DeskPilot, elevated or unidentified windows
-        return self._register(win, raw, self._known_parent(win, raw))
-
-    def _known_parent(self, win: AppWindow, raw: RawElement) -> str:
-        """The container name this element had in the last snapshot: a point gives no ancestors."""
-        if not raw.runtime_id:
-            return ""
-        with self._lock:
-            for entry in reversed(self._entries.values()):
-                if entry.runtime_id == raw.runtime_id and entry.win.same_window(win):
-                    return entry.parent_name
-        return ""
+        return self._register(win, raw, container)
 
     def window_of(self, key: str) -> AppWindow | None:
         """The window that holds an element from `element_at` or `focused`.
@@ -587,10 +592,14 @@ class ComtypesUia:
         return entry.win if entry else None
 
     def element_at(self, x: int, y: int) -> UiElement | None:
-        return self._expose(self._run(lambda b: b.at_point(x, y), self._call_timeout))
+        return self._expose(
+            self._run(lambda b: _with_container(b, b.at_point(x, y)), self._call_timeout)
+        )
 
     def focused(self) -> UiElement | None:
-        return self._expose(self._run(lambda b: b.focus_owner(), self._call_timeout))
+        return self._expose(
+            self._run(lambda b: _with_container(b, b.focus_owner()), self._call_timeout)
+        )
 
     def close(self) -> None:
         with self._lock:
@@ -838,6 +847,24 @@ class _ComBackend:
             if not current:
                 return 0
         return 0
+
+    @_translate
+    def container_of(self, handle: Any) -> str:
+        walker, current = self._auto.ControlViewWalker, handle
+        try:
+            for _ in range(MAX_PARENT_HOPS):
+                native = current.CurrentNativeWindowHandle
+                if native and self._user32.GetAncestor(native, _GA_ROOT) == native:
+                    return ""  # the top-level window: above it is only the desktop
+                current = walker.GetParentElement(current)
+                if not current:
+                    return ""
+                name = clean_text(current.CurrentName or "", MAX_NAME_CHARS)
+                if name and role_of(current.CurrentControlType) in _CONTAINER_ROLES:
+                    return name
+        except self._comtypes.COMError:
+            pass
+        return ""
 
     @_translate
     def reread(self, handle: Any) -> RawElement | None:

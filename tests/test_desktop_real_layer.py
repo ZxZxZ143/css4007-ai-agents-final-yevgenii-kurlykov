@@ -6,18 +6,19 @@ does not: a point gives a fresh element without its ancestors, often the text in
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
+from test_desktop_fixes import TopSource
 from test_desktop_tools import APP, Rig, box
-from test_desktop_uia import BUTTON, EDIT, TEXT, WINDOW, FakeBackend, raw
+from test_desktop_uia import BUTTON, EDIT, PANE, TEXT, WINDOW, FakeBackend, raw
 
 from deskpilot.adapters import ToolError
 from deskpilot.desktop.pointer import MockInput
 from deskpilot.desktop.types import Rect
 from deskpilot.desktop.uia import ComtypesUia, RawElement
-from deskpilot.desktop.windows import MockWindowSource
 from deskpilot.policy import RiskClass
 
 INVOKE = frozenset({"invoke"})
@@ -32,7 +33,7 @@ class PointBackend(FakeBackend):
 
 
 def start(tmp_path: Path, *items: RawElement) -> tuple[Rig, str, PointBackend, dict[str, Any]]:
-    source = MockWindowSource()
+    source = TopSource()
     win = source.add("Друзья - Discord", exe=APP)
     area = raw(WINDOW, "Друзья - Discord", rect=win.rect)
     backend = PointBackend([area, *items])
@@ -107,3 +108,52 @@ def test_the_focused_field_is_the_one_from_the_listing(tmp_path: Path) -> None:
     listed = next(e for e in layer.snapshot(win).elements if e.name == "Поиск")
     pointed = layer.element_at(*box(0).center)
     assert listed.parent_name == pointed.parent_name == "Друзья - Discord"
+
+
+@pytest.mark.parametrize("by_mark", [True, False])
+def test_a_container_renamed_after_the_picture_counts_at_once(
+    tmp_path: Path, by_mark: bool
+) -> None:
+    group = raw(PANE, "Настройки", parent=0, rect=Rect(110, 105, 400, 200))
+    ok = raw(BUTTON, "OK", parent=1, patterns=INVOKE, rect=box(0))
+    rig, _, backend, shot = start(tmp_path, group, ok)
+    picture = rig.runtime.images.get(shot["shot_id"])
+    assert picture is not None
+    win = rig.src.windows()[0]
+    x, y = box(0).center
+    point = {
+        "x": round((x - win.rect.left) * picture.width / win.rect.width),
+        "y": round((y - win.rect.top) * picture.height / win.rect.height),
+    }
+    where: dict[str, Any] = {"mark": shot["marks"]["OK"]} if by_mark else point
+    args = {"shot_id": shot["shot_id"], **where}
+    reg, run = rig.deps.registry, rig.deps.run_id
+    before = reg.build_action(run, "desktop.click", args)
+    backend.items[1] = replace(group, name="Удалить проект навсегда?")
+    after = reg.build_action(run, "desktop.click", args)
+    assert before.risk_class is RiskClass.MODIFY and after.risk_class is RiskClass.DANGEROUS
+
+
+def test_a_listed_element_is_judged_by_its_container_of_now(tmp_path: Path) -> None:
+    group = raw(PANE, "Настройки", parent=0, rect=Rect(110, 105, 400, 200))
+    ok = raw(BUTTON, "OK", parent=1, patterns=INVOKE, rect=box(0))
+    rig, wid, backend, _ = start(tmp_path, group, ok)
+    ref = rig.refs(wid)["OK"]
+    backend.items[1] = replace(group, name="Удалить проект навсегда?")
+    with pytest.raises(ToolError, match="changed"):
+        rig.call("desktop.act", ref=ref, action="invoke")
+    assert backend.acted == []
+
+
+def test_a_dangerous_mark_under_deskpilots_window_is_clicked_after_approval(
+    tmp_path: Path,
+) -> None:
+    rig, _, _, shot = start(
+        tmp_path,
+        raw(BUTTON, "Удалить сервер", parent=0, patterns=INVOKE, rect=box(0)),
+        raw(TEXT, "Канал", parent=1, rect=Rect(160, 112, 300, 138)),
+    )
+    rig.src.add("DeskPilot", exe="deskpilot.exe", own=True, front=False, rect=box(0))
+    out = rig.call("desktop.click", shot_id=shot["shot_id"], mark=shot["marks"]["Удалить сервер"])
+    assert out.asked and out.outcome is not None and out.outcome.ok, out.outcome
+    assert rig.input.events[-1][0] == "click"

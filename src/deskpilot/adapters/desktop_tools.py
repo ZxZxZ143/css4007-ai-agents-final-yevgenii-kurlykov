@@ -46,6 +46,7 @@ from deskpilot.adapters.desktop_runtime import (
     DesktopRuntime,
     MarkInfo,
     ShotInfo,
+    Sig,
     center_inside,
     digest_of,
     interactive,
@@ -757,33 +758,37 @@ class DesktopTools:
                 raise ToolError("invalid_args", "The point is outside the picture.") from None
         el = self._under(win, point, info.known)
         inner: UiElement | None = None
-        if mark is not None and self.rt.own_covers(point):
-            el = None  # nothing can be read under DeskPilot's window; the re-read below decides
         if mark is not None:
+            covered = rt.own_covers(point)
             try:
                 now = rt.uia.read(win, mark.key)
             except DesktopError as exc:
                 raise _fail(exc) from None
             if (
                 now is None
-                or sig_of(now) != mark.sig
+                or not _same_element(sig_of(now), mark.sig)
                 or now.enabled != mark.enabled
                 or now.rect != mark.element_rect
-                or (el is None and not self.rt.own_covers(point))
+                or (el is None and not covered)
             ):
                 raise ToolError(
                     "not_found", "The marked element changed; take a new picture with desktop.look."
                 )
             # Windows answers with the deepest element, often the text inside the marked one. Then
             # both are judged and the riskier one decides and is shown.
-            if el is not None and sig_of(el) != mark.sig:
-                if interactive(el) or not _within(el.rect, now.rect):
+            if el is not None and not _same_element(sig_of(el), mark.sig):
+                inside = not interactive(el) and _within(el.rect, now.rect)
+                if covered and not inside:
+                    el = None  # read from the list, not from the point: the mark itself decides
+                elif not inside:
                     raise ToolError(
                         "not_found",
                         f"Another element {quote(el.name or el.role, 60)} is at the centre of that"
                         " mark; choose another mark or give x and y.",
                     )
                 inner = el
+            elif el is not None and sig_of(el) != sig_of(now):
+                inner = el  # the same label in another container: both are judged
         if el is None and mark is not None:
             el = now  # DeskPilot's window covers the point: the re-read marked element stands in
         risk = dp.classify_point(el, args.kind, win)
@@ -1067,3 +1072,8 @@ def _within(inner: Rect, outer: Rect) -> bool:
         and inner.right <= outer.right
         and inner.bottom <= outer.bottom
     )
+
+
+def _same_element(a: Sig, b: Sig) -> bool:
+    """Role, name and automation id. The container's live name counts for the risk instead."""
+    return a[:3] == b[:3]

@@ -88,6 +88,10 @@ class FakeBackend:
     def root_of(self, handle: Any) -> int:
         return self.root
 
+    def container_of(self, handle: Any) -> str:
+        names = uia.parent_names(self.items)
+        return next((n for r, n in zip(self.items, names, strict=True) if r.handle is handle), "")
+
     def reread(self, handle: Any) -> RawElement | None:
         if self.gone:
             return None

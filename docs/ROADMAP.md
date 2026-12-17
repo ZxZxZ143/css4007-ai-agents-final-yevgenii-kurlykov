@@ -195,6 +195,7 @@ Decision (student, December 16): a request flagged by the pre-filter keeps the o
 | UC-06 | Picture in the agent loop, newest only; guidance | UC-02 | yes | No picture bytes in trace, cache or history | DONE in code (offline; image input of the model not checked) |
 | APP-01 | `app.launch`: start any ordinary installed program by name | UC-03 | yes | Forbidden kinds refused; card shows the real target | DONE in code (offline; real start not checked) |
 | DRV-01 | Show drives and folders, real default folders, code files in Notepad | — | yes | Other tools still refuse drive roots | DONE in code (offline) |
+| UC-08 | Marked clicks work on the real UI Automation layer | UC-05 | yes | Tools tested on `ComtypesUia` with a scripted backend | DONE in code (offline; real click not checked) |
 | UC-07 | Live check on real windows with the student | UC-05, UC-06 | — | Student confirms | TODO |
 
 ## M9 — Additional adapters (on demand, one at a time)
