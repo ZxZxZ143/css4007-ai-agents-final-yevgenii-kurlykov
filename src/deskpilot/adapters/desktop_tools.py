@@ -756,6 +756,7 @@ class DesktopTools:
             except ValueError:
                 raise ToolError("invalid_args", "The point is outside the picture.") from None
         el = self._under(win, point, info.known)
+        inner: UiElement | None = None
         if mark is not None and self.rt.own_covers(point):
             el = None  # nothing can be read under DeskPilot's window; the re-read below decides
         if mark is not None:
@@ -768,18 +769,40 @@ class DesktopTools:
                 or sig_of(now) != mark.sig
                 or now.enabled != mark.enabled
                 or now.rect != mark.element_rect
-                or (el is not None and sig_of(el) != mark.sig)
                 or (el is None and not self.rt.own_covers(point))
             ):
                 raise ToolError(
                     "not_found", "The marked element changed; take a new picture with desktop.look."
                 )
+            # Windows answers with the deepest element, often the text inside the marked one. Then
+            # both are judged and the riskier one decides and is shown.
+            if el is not None and sig_of(el) != mark.sig:
+                if interactive(el) or not _within(el.rect, now.rect):
+                    raise ToolError(
+                        "not_found",
+                        f"Another element {quote(el.name or el.role, 60)} is at the centre of that"
+                        " mark; choose another mark or give x and y.",
+                    )
+                inner = el
         if el is None and mark is not None:
             el = now  # DeskPilot's window covers the point: the re-read marked element stands in
+        risk = dp.classify_point(el, args.kind, win)
+        if inner is not None:
+            outer = dp.classify_point(now, args.kind, win)
+            if risk is not RiskClass.FORBIDDEN and (
+                outer is RiskClass.FORBIDDEN or _ORDER[outer] >= _ORDER[risk]
+            ):
+                el, risk = now, outer
         unclear = el is None or sum(c.isalpha() for c in el.name) < 2
-        sig = (win.hwnd, point, args.kind, sig_of(el) if el else None)
+        sig = (
+            win.hwnd,
+            point,
+            args.kind,
+            sig_of(el) if el else None,
+            sig_of(inner) if inner else None,
+        )
         return _Eval(
-            dp.classify_point(el, args.kind, win),
+            risk,
             sig,
             win,
             info.win_id,
@@ -1035,3 +1058,12 @@ def _state_check(
     if ok is None:
         return False, NOT_VERIFIED
     return ok, "state read back" if ok else "the state did not change as expected"
+
+
+def _within(inner: Rect, outer: Rect) -> bool:
+    return (
+        inner.left >= outer.left
+        and inner.top >= outer.top
+        and inner.right <= outer.right
+        and inner.bottom <= outer.bottom
+    )

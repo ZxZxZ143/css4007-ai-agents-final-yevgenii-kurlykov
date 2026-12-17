@@ -493,8 +493,8 @@ class ComtypesUia:
         names = parent_names(raws)
         draft = [to_element(r, "", n) for r, n in zip(raws, names, strict=True)]
         kept, over = choose(draft)
-        with self._lock:
-            self._entries = {k: e for k, e in self._entries.items() if e.win.hwnd != win.hwnd}
+        # Older keys of the window stay usable (the oldest are dropped by `_register`): a picture's
+        # marks outlive the re-reads around it, and every use re-checks the live element anyway.
         elements = tuple(self._register(win, raws[i], names[i]) for i in kept)
         return UiSnapshot(win, elements, truncated=cut or over)
 
@@ -563,7 +563,17 @@ class ComtypesUia:
         win = self._source().window(root) if root else None
         if win is None or win.own or win.elevated:
             return None  # nothing is shown about DeskPilot, elevated or unidentified windows
-        return self._register(win, raw, "")
+        return self._register(win, raw, self._known_parent(win, raw))
+
+    def _known_parent(self, win: AppWindow, raw: RawElement) -> str:
+        """The container name this element had in the last snapshot: a point gives no ancestors."""
+        if not raw.runtime_id:
+            return ""
+        with self._lock:
+            for entry in reversed(self._entries.values()):
+                if entry.runtime_id == raw.runtime_id and entry.win.same_window(win):
+                    return entry.parent_name
+        return ""
 
     def window_of(self, key: str) -> AppWindow | None:
         """The window that holds an element from `element_at` or `focused`.

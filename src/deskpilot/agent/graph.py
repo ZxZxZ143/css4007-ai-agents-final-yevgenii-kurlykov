@@ -801,6 +801,16 @@ class AgentNodes:
             )
         except (ToolError, ValueError) as exc:
             text = f"Invalid call: {exc}"[:300]
+            reason = str(redact(str(exc) if isinstance(exc, ToolError) else type(exc).__name__))
+            self._emit(
+                EventKind.ERROR,
+                {
+                    "source": "proposal",
+                    "tool": call.name,
+                    "type": "refused",
+                    "detail": reason[:300],
+                },
+            )
             msgs.append(ToolMessage(content=text, tool_call_id=call_id))
             upd: Update = {
                 "messages": msgs,

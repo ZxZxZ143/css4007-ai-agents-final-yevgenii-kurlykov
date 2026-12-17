@@ -337,11 +337,17 @@ def test_read_returns_current_state_or_none() -> None:
     layer.close()
 
 
-def test_new_snapshot_replaces_old_keys() -> None:
-    layer, win, _, _, els = _ready(raw(BUTTON, "OK", patterns=frozenset({"invoke"})))
+def test_an_old_key_works_after_a_re_read_only_while_the_element_is_the_same() -> None:
+    button = raw(BUTTON, "OK", patterns=frozenset({"invoke"}))
+    layer, win, _, backend, els = _ready(button)
+    layer.snapshot(win)
+    layer.perform(win, els[0].key, "invoke")
+    assert backend.acted == [("invoke", "")]
+    backend.items = [replace(button, name="Delete")]
     layer.snapshot(win)
     with pytest.raises(DesktopError):
         layer.perform(win, els[0].key, "invoke")
+    assert len(backend.acted) == 1
     layer.close()
 
 

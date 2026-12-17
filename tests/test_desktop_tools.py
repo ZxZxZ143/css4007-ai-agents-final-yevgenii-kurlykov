@@ -80,11 +80,12 @@ class Rig:
         input_layer: MockInput | None = None,
         screen: MockScreen | None = None,
         source: MockWindowSource | None = None,
+        uia: Any = None,
     ) -> None:
         root = tmp_path / "sandbox"
         root.mkdir()
         self.src = source or MockWindowSource()
-        self.uia = MockUia(self.src)
+        self.uia: Any = uia or MockUia(self.src)
         self.input = input_layer or MockInput()
         self.store = ImageStore()
         self.screen = screen or MockScreen(store=self.store)

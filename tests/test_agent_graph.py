@@ -487,6 +487,8 @@ def test_unknown_tool_and_bad_args_are_reported_to_the_model(tmp_path: Path) -> 
     result, deps, _ = run(tmp_path, "look at the notes", chats, settings=settings)
     assert result.steps == ()
     assert "Invalid call" in sent_text(chats.fast)
+    refused = [e.payload for e in events(result, EventKind.ERROR)]
+    assert [(p["source"], p["type"]) for p in refused] == [("proposal", "refused")] * 2
     assert deps.budgets.snapshot()["used"]["tool_calls"] == 0
 
 
