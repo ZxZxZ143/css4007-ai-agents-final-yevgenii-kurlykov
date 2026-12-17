@@ -295,13 +295,14 @@ def _tier(q_full: str, q_core: str, entry: CatalogEntry) -> int | None:
 
 
 def ranked_matches(query: str, entries: list[CatalogEntry]) -> list[tuple[int, CatalogEntry]]:
-    """(tier, entry) of the first spelling that matches: as said, then the alias; best first."""
-    for text in dict.fromkeys((query, _expand(query))):
-        q_full, q_core = _keys(text)
-        ranked = [(t, e) for e in entries if (t := _tier(q_full, q_core, e)) is not None]
-        if ranked:
-            return sorted(ranked, key=lambda r: r[0])
-    return []
+    """(tier, entry), best first. The words as said and their alias both count."""
+    spellings = [_keys(text) for text in dict.fromkeys((query, _expand(query)))]
+    ranked = []
+    for entry in entries:
+        tiers = [t for full, core in spellings if (t := _tier(full, core, entry)) is not None]
+        if tiers:
+            ranked.append((min(tiers), entry))
+    return sorted(ranked, key=lambda r: r[0])
 
 
 def best_matches(query: str, entries: list[CatalogEntry]) -> list[CatalogEntry]:

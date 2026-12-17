@@ -832,3 +832,12 @@ def test_failed_start_uses_no_slot(tmp_path: Path) -> None:
         assert not env.run("discord").ok
     env.catalog.on_start = env.default_start
     assert env.run("discord").ok
+
+
+def test_settings_finds_the_settings_app_beside_another_settings_program(tmp_path: Path) -> None:
+    app = "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"
+    env = Env(
+        tmp_path,
+        [exe("WSL Settings", r"C:\Program Files\WSL\wslsettings.exe"), entry("Настройки", app)],
+    )
+    assert "Настройки" in summary(env, "settings")
