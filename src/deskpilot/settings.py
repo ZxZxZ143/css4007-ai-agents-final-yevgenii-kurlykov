@@ -80,9 +80,64 @@ class CacheSettings(_Model):
     max_entries: StrictInt = Field(200, ge=1, le=1000)
 
 
+_KNOWN_FOLDER_GUIDS = {
+    "Desktop": "B4BFCC3A-DB2C-424C-B029-7FE99A87C641",
+    "Documents": "FDD39AD0-238F-46AF-ADB4-6C85480369C7",
+    "Downloads": "374DE290-123F-4565-9164-39C4925E467B",
+    "Pictures": "33E28130-4E1E-4676-835A-98395C3BC3BB",
+    "Music": "4BD8D571-6D19-48D3-BE97-422220080E43",
+    "Videos": "18989B1D-99B5-455B-841C-AB7C74E4DDFC",
+}
+
+
+def known_folders() -> dict[str, Path]:
+    """Real locations of the default folders (OneDrive redirects, localized names), by English name.
+
+    Empty off Windows or when the shell API fails.
+    """
+    from deskpilot.policy.paths import _known_folder
+
+    found: dict[str, Path] = {}
+    for name, guid in _KNOWN_FOLDER_GUIDS.items():
+        try:
+            value = _known_folder(guid)
+        except Exception:
+            value = None
+        if value:
+            found[name] = Path(value)
+    return found
+
+
+def _usable_roots(candidates: list[Path]) -> list[Path]:
+    """Drop roots that validation or the path policy would refuse, so startup never fails."""
+    from deskpilot.policy.paths import PathPolicy
+
+    try:
+        policy = PathPolicy([])
+    except ValueError:
+        return candidates
+    usable = []
+    for path in candidates:
+        try:
+            _check_path(path)
+            policy.usable_root(path)
+        except ValueError:
+            continue
+        usable.append(path)
+    return usable
+
+
 def _default_allowed_roots() -> tuple[Path, ...]:
     home = Path.home()
-    return tuple(home / name for name in _DEFAULT_ROOT_NAMES)
+    classic = [home / name for name in _DEFAULT_ROOT_NAMES]
+    real = list(known_folders().values())
+    if not real:
+        return tuple(classic)  # the shell API is unavailable: the former default
+    candidates = [*real, *(p for p in classic if p.exists())]
+    roots: dict[str, Path] = {}
+    for path in _usable_roots(candidates):
+        roots.setdefault(os.path.normcase(str(path)), path)
+    return tuple(roots.values())
 
 
 def _check_path(path: Path) -> None:

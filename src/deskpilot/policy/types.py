@@ -175,6 +175,7 @@ class ActionRequest(_Validated):
     risk_class: RiskClass
     args: dict[str, Any] = Field(default_factory=dict)
     paths: tuple[str, ...] = ()
+    view_paths: tuple[str, ...] = ()  # folders to show to the person; judged by check_view only
     provenance: frozenset[ProvenanceFlag] = frozenset()
     summary: str = Field(default="", max_length=limits.APPROVAL_SUMMARY_MAX)
 
@@ -189,9 +190,10 @@ class ActionRequest(_Validated):
     @model_validator(mode="after")
     def _cache(self) -> Self:
         self._canonical = _dumps(self.args, sort_keys=True, separators=(",", ":"))
-        payload = _dumps(
-            [self.run_id, self.tool, self.risk_class.value, self._canonical, list(self.paths)]
-        )
+        parts = [self.run_id, self.tool, self.risk_class.value, self._canonical, list(self.paths)]
+        if self.view_paths:
+            parts.append(list(self.view_paths))
+        payload = _dumps(parts)
         self._fingerprint = hashlib.sha256(payload.encode("utf-8")).hexdigest()
         return self
 

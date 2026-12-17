@@ -104,6 +104,7 @@ class ToolSpec:
     execute: Callable[[Any, ToolContext], BaseModel]
     mock: Callable[[Any, ToolContext], BaseModel] | None = None
     paths: Callable[[Any], tuple[str, ...]] = _no_paths
+    view_paths: Callable[[Any], tuple[str, ...]] = _no_paths  # folders shown, never read or listed
     file_ops: Callable[[Any], int] = _no_file_ops
     verify: Callable[[Any, Any, ToolContext], VerifyResult] | None = None
     untrusted_fields: frozenset[str] = frozenset()

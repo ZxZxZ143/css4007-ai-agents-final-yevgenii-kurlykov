@@ -11,6 +11,10 @@ Roots: a drive root or a root inside a hard-deny zone raises ValueError at
 construction; a root that merely contains hard-deny dirs is allowed (hard deny
 still wins at check time).
 
+check_view() is the only check that lets a drive root through, and only for a folder that is
+shown to the person (files.show_folder): the gate admits it for tools in VIEW_PATH_TOOLS alone.
+In a sandbox run it falls back to check(), so the allowed roots stay the only zone.
+
 check() is check-then-use: executors must re-check right before the filesystem
 call, because a junction or symlink may be created after the check (TOCTOU).
 """
@@ -22,7 +26,7 @@ import re
 import sys
 import unicodedata
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path, PureWindowsPath
 
 from pydantic import BaseModel, ConfigDict
@@ -45,6 +49,11 @@ _RESERVED = frozenset({"CON", "PRN", "AUX", "NUL"}) | frozenset(
     f"{name}{i}" for name in ("COM", "LPT") for i in range(1, 10)
 )
 _BAD_CHARS = frozenset('<>"|?*')
+_BARE_DRIVE_RE = re.compile(r"^[A-Za-z]:$")
+_SHELL_CLASS_RE = re.compile(
+    r"\.\{[^}]*\}\s*$"
+)  # "name.{CLSID}" opens a shell object, not a folder
+_DRIVE_REMOVABLE, _DRIVE_FIXED = 2, 3
 
 
 class PathCheck(BaseModel):
@@ -76,6 +85,15 @@ def _expand(raw: str, env: Mapping[str, str], home: Path) -> str:
     if out == "~" or out[:2] in ("~/", "~\\"):
         out = str(home) + out[1:]
     return out
+
+
+def _odd_text(raw: str) -> bool:
+    return bool(
+        not raw.strip()
+        or len(raw) > MAX_PATH_CHARS
+        or any(ord(c) < 32 or ord(c) == 127 or unicodedata.category(c) == "Cf" for c in raw)
+        or unicodedata.normalize("NFKC", raw) != raw
+    )
 
 
 def _validate_syntax(expanded: str) -> None:
@@ -119,6 +137,13 @@ def _long_name(path: str) -> str:
 
 def _real(path: str) -> Path:
     return Path(_long_name(os.path.realpath(path, strict=False)))
+
+
+def _drive_type(root: str) -> int:
+    """GetDriveType of a drive root such as "E:\\"; 0 off Windows (nothing counts as local)."""
+    if sys.platform != "win32":
+        return 0
+    return int(ctypes.windll.kernel32.GetDriveTypeW(root))  # type: ignore[attr-defined]
 
 
 def _is_drive_root(path: str) -> bool:
@@ -196,7 +221,10 @@ class PathPolicy:
         install_dir: Path | None = None,
         env: Mapping[str, str] | None = None,
         home: Path | None = None,
+        drive_type: Callable[[str], int] = _drive_type,
     ) -> None:
+        self._drive_type = drive_type
+        self._sandbox = sandbox_dir is not None
         real_home = Path.home()
         contexts = [
             (os.environ if env is None else env, real_home if home is None else home),
@@ -225,6 +253,10 @@ class PathPolicy:
             raise ValueError(f"root is inside a protected zone: {root}")
         return real
 
+    def usable_root(self, root: Path) -> None:
+        """Raise ValueError when `root` cannot be an allowed root (drive root, protected zone)."""
+        self._safe_root(root)
+
     @classmethod
     def from_settings(cls, settings: Settings, **kw: object) -> "PathPolicy":
         return cls(settings.allowed_roots, settings.sandbox_dir, **kw)  # type: ignore[arg-type]
@@ -234,12 +266,7 @@ class PathPolicy:
             return PathCheck(ok=False, reason=reason, raw=raw, resolved=resolved, detail=detail)
 
         resolved: Path | None = None
-        if (
-            not raw.strip()
-            or len(raw) > MAX_PATH_CHARS
-            or any(ord(c) < 32 or ord(c) == 127 or unicodedata.category(c) == "Cf" for c in raw)
-            or unicodedata.normalize("NFKC", raw) != raw
-        ):
+        if _odd_text(raw):
             return fail(ReasonCode.PATH_INVALID, "empty, too long, control or odd characters")
         try:
             expanded = _expand(raw, self._env, self._home)
@@ -262,6 +289,51 @@ class PathPolicy:
                 return fail(ReasonCode.PATH_DENIED_FILE_PATTERN, "protected file name")
         if not any(_inside(resolved, r) for r in self._roots):
             return fail(ReasonCode.PATH_OUTSIDE_ALLOWED_ROOTS, "outside allowed roots")
+        return PathCheck(ok=True, reason=None, raw=raw, resolved=resolved, detail="allowed")
+
+    def check_view(self, raw: str) -> PathCheck:
+        """Judge a folder that is only shown in Explorer: nothing is read, listed or changed.
+
+        Allows an existing folder anywhere on a local drive (also outside the allowed roots) and
+        the root of a fixed or removable local drive. Hard-deny zones, protected names, network
+        and device paths, shell objects and files stay refused after real-path resolution.
+        """
+
+        def fail(reason: ReasonCode, detail: str) -> PathCheck:
+            return PathCheck(ok=False, reason=reason, raw=raw, resolved=resolved, detail=detail)
+
+        resolved: Path | None = None
+        if self._sandbox:
+            sandboxed = self.check(raw)
+            if sandboxed.ok and sandboxed.resolved is not None and not sandboxed.resolved.is_dir():
+                return fail(ReasonCode.PATH_INVALID, "not an existing folder")
+            return sandboxed
+        if _odd_text(raw):
+            return fail(ReasonCode.PATH_INVALID, "empty, too long, control or odd characters")
+        try:
+            expanded = _expand(raw, self._env, self._home)
+            if _BARE_DRIVE_RE.match(expanded):
+                expanded += "\\"
+            _validate_syntax(expanded)
+            resolved = _real(expanded)
+        except _Invalid as exc:
+            return fail(ReasonCode.PATH_INVALID, str(exc))
+        except (OSError, ValueError):
+            return fail(ReasonCode.PATH_INVALID, "path resolution failed")
+
+        names = (*expanded.replace("/", "\\").split("\\"), *resolved.parts)
+        if str(resolved).startswith("\\\\") or any(_SHELL_CLASS_RE.search(n) for n in names):
+            return fail(ReasonCode.PATH_INVALID, "network, device or shell object path")
+        if self._drive_type(resolved.drive + "\\") not in (_DRIVE_REMOVABLE, _DRIVE_FIXED):
+            return fail(ReasonCode.PATH_HARD_DENY, "not a local drive")
+        if any(_inside(resolved, d) for d in self._hard_dirs):
+            return fail(ReasonCode.PATH_HARD_DENY, "protected directory")
+        for comp in resolved.parts[1:]:
+            low = comp.casefold()
+            if any(fnmatch.fnmatchcase(low, pat.casefold()) for pat in HARD_DENY_FILE_PATTERNS):
+                return fail(ReasonCode.PATH_DENIED_FILE_PATTERN, "protected file name")
+        if not resolved.is_dir():
+            return fail(ReasonCode.PATH_INVALID, "not an existing folder")
         return PathCheck(ok=True, reason=None, raw=raw, resolved=resolved, detail="allowed")
 
     def check_all(self, raws: Iterable[str]) -> PathCheck:

@@ -10,7 +10,9 @@ strong_model_id = "gpt-5.5"    # strong model for code tasks and escalation, non
 language = "ru"                # "ru" or "en"
 
 # Absolute paths only. No drive roots (C:\), UNC or device paths, or '..' parts.
-# Default: Desktop, Documents, Downloads, Pictures, Music, Videos in the home folder.
+# Default: the real Desktop, Documents, Downloads, Pictures, Music and Videos folders of Windows
+# (also when redirected to OneDrive or renamed), plus the same names in the home folder if they exist.
+# Showing a folder or a drive in Explorer does not need a root: it only displays, never reads.
 # allowed_roots = ['C:\Users\me\Documents', 'C:\Users\me\Downloads']
 
 # Optional directory used for development and tests.

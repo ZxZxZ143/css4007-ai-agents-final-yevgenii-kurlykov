@@ -97,6 +97,7 @@ def test_system_adapter_is_conformant(tmp_path: Path) -> None:
         "app.type_text": [{"app": "notepad", "text": "hi", "mode": "append"}],
         "app.read_text": [{"app": "notepad"}],
         "files.open": [{"path": str(box)}],
+        "files.show_folder": [{"path": str(box)}],
         "browser.open_url": [{"url": "https://example.com"}],
     }
     layer = MockProcessLayer()

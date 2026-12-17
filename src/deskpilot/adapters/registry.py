@@ -181,6 +181,7 @@ class ToolRegistry:
             risk_class=risk,
             args=args.model_dump(mode="json"),
             paths=spec.paths(args),
+            view_paths=spec.view_paths(args),
             provenance=provenance,
             summary=summary[:_MAX_SUMMARY],
         )
@@ -199,10 +200,15 @@ class ToolRegistry:
             return _fail(action.tool, ToolError("permission", "permit does not match the action"))
         try:
             args = spec.args_model.model_validate(dict(action.args), strict=True)
-            if spec.risk_for(args) is not action.risk_class or spec.paths(args) != action.paths:
+            if (
+                spec.risk_for(args) is not action.risk_class
+                or spec.paths(args) != action.paths
+                or spec.view_paths(args) != action.view_paths
+            ):
                 raise ToolError("permission", "action does not match its validated arguments")
-            for raw in action.paths:
-                check = ctx.path_policy.check(raw)
+            checks = [ctx.path_policy.check(raw) for raw in action.paths]
+            checks += [ctx.path_policy.check_view(raw) for raw in action.view_paths]
+            for check in checks:
                 if not check.ok:
                     raise ToolError("permission", f"path denied: {check.detail}"[:MAX_ERROR_CHARS])
             run = spec.mock if ctx.mode == "mock" else spec.execute

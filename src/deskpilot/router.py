@@ -5,6 +5,7 @@ never grants permission and does no I/O. When unsure it returns `model`.
 """
 
 import ipaddress
+import os
 import re
 import unicodedata
 from enum import StrEnum
@@ -16,10 +17,11 @@ from pydantic import BaseModel, ConfigDict, model_validator
 
 from deskpilot.intent import APP_FORMS, find_app, guard_reason, load_default
 from deskpilot.policy.types import ActionRequest, ProvenanceFlag, RiskClass
-from deskpilot.settings import Settings
+from deskpilot.settings import Settings, known_folders
 
 TOOL_APP_OPEN: Final = "app.open"
 TOOL_FILES_OPEN: Final = "files.open"
+TOOL_SHOW_FOLDER: Final = "files.show_folder"
 TOOL_URL_OPEN: Final = "browser.open_url"
 TOOL_NAVIGATE: Final = "browser.navigate"
 TOOL_APP_FOCUS: Final = "app.focus"
@@ -34,6 +36,17 @@ SAFE_OPEN_SUFFIXES: Final = frozenset(
     {
         ".txt", ".md", ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp",
         ".csv", ".docx", ".xlsx", ".pptx", ".odt", ".mp3", ".wav", ".mp4", ".mkv",
+    }
+)  # fmt: skip
+
+# Plain text and source files: files.open shows them in Notepad as text, never in their own
+# association, so a script is read and not run. This does not widen SAFE_OPEN_SUFFIXES.
+TEXT_OPEN_SUFFIXES: Final = frozenset(
+    {
+        ".py", ".pyi", ".json", ".toml", ".yaml", ".yml", ".ini", ".cfg", ".conf", ".log",
+        ".xml", ".html", ".htm", ".css", ".js", ".mjs", ".ts", ".tsx", ".jsx", ".java", ".c",
+        ".cpp", ".h", ".hpp", ".cs", ".go", ".rs", ".sql", ".sh", ".ps1", ".bat", ".cmd",
+        ".rb", ".php", ".kt", ".lua", ".tex", ".rst", ".gradle",
     }
 )  # fmt: skip
 
@@ -164,6 +177,13 @@ _FOLDER_ALIASES: Final = {
     "видео": "Videos",
     "videos": "Videos",
 }
+_DRIVE_LETTERS: Final = {
+    "а": "a", "бэ": "b", "с": "c", "це": "c", "цэ": "c", "д": "d", "дэ": "d", "е": "e", "эф": "f",
+}  # fmt: skip
+_DRIVE_WORDS: Final = re.compile(
+    r"^(?:the\s+)?(?:диск|drive|disk)\s+([a-zа-я]{1,2})(?::[\\/]?)?(?:\s+drive)?$"
+)
+_DRIVE_ONLY: Final = re.compile(r"^([a-z]):[\\/]?$")
 _SANDBOX_WORDS: Final = frozenset({"песочницу", "sandbox"})
 
 _FILLER: Final = r"(?:пожалуйста|плиз|please|pls|мне)"
@@ -223,6 +243,7 @@ class _Target(BaseModel):
     tool: str
     args: dict[str, str]
     paths: tuple[str, ...] = ()
+    view_paths: tuple[str, ...] = ()
     summary: str
 
 
@@ -286,8 +307,17 @@ def _resolve_folder(obj: str, settings: Settings) -> _Target | None:
     if key in _SANDBOX_WORDS:
         folder = settings.sandbox_dir
     elif key in _FOLDER_ALIASES:
-        name = _FOLDER_ALIASES[key].lower()
-        folder = next((r for r in settings.allowed_roots if r.name.lower() == name), None)
+        name = _FOLDER_ALIASES[key]
+        real = known_folders().get(name)  # the real place, also when redirected or localized
+        roots = settings.allowed_roots
+        folder = next(
+            (
+                r
+                for r in roots
+                if real is not None and os.path.normcase(r) == os.path.normcase(real)
+            ),
+            None,
+        ) or next((r for r in roots if r.name.lower() == name.lower()), None)
     if folder is None:
         return None
     path = str(folder)
@@ -297,6 +327,25 @@ def _resolve_folder(obj: str, settings: Settings) -> _Target | None:
         args={"path": path},
         paths=(path,),
         summary=f"{_words(settings.language, 'Открыть папку', 'Open the folder')}: {path}",
+    )
+
+
+def _resolve_drive(obj: str, settings: Settings) -> _Target | None:
+    """ "open drive E": show a local drive in Explorer. Not in a sandbox run (roots only)."""
+    if settings.sandbox_dir is not None:
+        return None
+    key = _fold(obj)
+    match = _DRIVE_WORDS.match(key) or _DRIVE_ONLY.match(key)
+    letter = None if match is None else _DRIVE_LETTERS.get(match.group(1), match.group(1))
+    if letter is None or len(letter) != 1 or not letter.isascii():
+        return None
+    path = f"{letter.upper()}:\\"
+    return _Target(
+        intent="show_drive",
+        tool=TOOL_SHOW_FOLDER,
+        args={"path": path},
+        view_paths=(path,),
+        summary=f"{_words(settings.language, 'Показать диск', 'Show drive')}: {path}",
     )
 
 
@@ -314,7 +363,7 @@ def _resolve_path(obj: str, quoted: bool, language: str = "ru") -> _Target | Non
     if last != last.strip() or last in {".", ".."} or last.endswith("."):
         return None
     suffix = PureWindowsPath(obj).suffix.lower()
-    if suffix and suffix not in SAFE_OPEN_SUFFIXES:
+    if suffix and suffix not in SAFE_OPEN_SUFFIXES | TEXT_OPEN_SUFFIXES:
         return None
     label = _words(language, "файл" if suffix else "папку", "file" if suffix else "folder")
     verb = _words(language, "Открыть", "Open")
@@ -464,7 +513,8 @@ def route(goal: str, settings: Settings, run_id: str) -> RouteDecision:
     if target is None and verb in _OPEN_VERBS:
         lang = settings.language
         target = (
-            _resolve_folder(obj, settings)
+            _resolve_drive(obj, settings)
+            or _resolve_folder(obj, settings)
             or _resolve_path(obj, quoted, lang)
             or _resolve_url(obj, lang)
         )
@@ -488,6 +538,7 @@ def route(goal: str, settings: Settings, run_id: str) -> RouteDecision:
         risk_class=target.risk,
         args=target.args,
         paths=target.paths,
+        view_paths=target.view_paths,
         provenance=frozenset({ProvenanceFlag.FAST_PATH}),
         summary=target.summary[:MAX_SUMMARY_LENGTH],
     )

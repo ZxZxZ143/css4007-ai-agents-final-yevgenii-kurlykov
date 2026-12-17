@@ -1,4 +1,4 @@
-"""System adapter: open a file or URL, list a directory, read a text file.
+"""System adapter: open a file or URL, show a folder, list a directory, read a text file.
 
 Mocks never touch the desktop. files.list and files.read_text are read-only, so their mock
 is the real implementation (tests point it at a sandbox directory).
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import subprocess
 import webbrowser
 from collections.abc import Callable
 from pathlib import Path
@@ -26,10 +27,13 @@ from deskpilot.adapters.base import (
     VerifyResult,
 )
 from deskpilot.adapters.registry import ToolRegistry
+from deskpilot.policy.paths import _windows_dir
 from deskpilot.policy.types import RiskClass
 from deskpilot.router import (
     SAFE_OPEN_SUFFIXES,
+    TEXT_OPEN_SUFFIXES,
     TOOL_FILES_OPEN,
+    TOOL_SHOW_FOLDER,
     TOOL_URL_OPEN,
     _resolve_url,
 )
@@ -48,7 +52,12 @@ class PathArgs(_Args):
 
 class FilesOpenResult(BaseModel):
     path: str
-    kind: Literal["directory", "file"]
+    kind: Literal["directory", "file", "text"]  # "text": shown in Notepad, not run or associated
+
+
+class ShowFolderResult(BaseModel):
+    path: str
+    requested: bool = True  # only that the window was asked for; its contents are not read
 
 
 class UrlArgs(_Args):
@@ -84,15 +93,48 @@ def _resolve(ctx: ToolContext, raw: str) -> Path:
     return check.resolved
 
 
-def _openable(args: PathArgs, ctx: ToolContext) -> tuple[Path, Literal["directory", "file"]]:
+def _launch(argv: list[str]) -> None:
+    """Start a fixed program with an argument list: no shell, no verb lookup, not awaited."""
+    null = subprocess.DEVNULL
+    try:
+        subprocess.Popen(argv, shell=False, close_fds=True, stdin=null, stdout=null, stderr=null)
+    except OSError as exc:
+        raise ToolError("transient", "the program could not be started") from exc
+
+
+def _windows_exe(*parts: str) -> str:
+    """A program under the real Windows directory (from the OS, not from the environment)."""
+    return str(Path(_windows_dir() or r"C:\Windows", *parts))
+
+
+def open_in_explorer(path: Path) -> None:
+    """Show a verified folder in a new Explorer window.
+
+    explorer.exe with the folder as its only argument, not os.startfile: startfile looks up the
+    default verb of the folder class in the registry, which can be replaced. A drive root is
+    shown the same way; Explorer does not run autorun.inf of fixed or removable drives, and
+    desktop.ini of a folder only customises its view.
+    """
+    _launch([_windows_exe("explorer.exe"), str(path)])
+
+
+def open_in_notepad(path: Path) -> None:
+    """Show a verified text or source file in Notepad, never in the program of its extension."""
+    _launch([_windows_exe("System32", "notepad.exe"), str(path)])
+
+
+def _openable(
+    args: PathArgs, ctx: ToolContext
+) -> tuple[Path, Literal["directory", "file", "text"]]:
     path = _resolve(ctx, args.path)
     if path.is_dir():
         return path, "directory"
-    if path.suffix.lower() not in SAFE_OPEN_SUFFIXES:
+    suffix = path.suffix.lower()
+    if suffix not in SAFE_OPEN_SUFFIXES | TEXT_OPEN_SUFFIXES:
         raise ToolError("unsupported", "file type cannot be opened")
     if not path.is_file():
         raise ToolError("not_found", "path not found")
-    return path, "file"
+    return path, "file" if suffix in SAFE_OPEN_SUFFIXES else "text"
 
 
 def _files_open_mock(args: PathArgs, ctx: ToolContext) -> FilesOpenResult:
@@ -102,8 +144,28 @@ def _files_open_mock(args: PathArgs, ctx: ToolContext) -> FilesOpenResult:
 
 def _files_open(args: PathArgs, ctx: ToolContext) -> FilesOpenResult:
     path, kind = _openable(args, ctx)
-    os.startfile(str(path))  # type: ignore[attr-defined]
+    if kind == "text":
+        open_in_notepad(path)
+    else:
+        os.startfile(str(path))  # type: ignore[attr-defined]
     return FilesOpenResult(path=str(path), kind=kind)
+
+
+def _view_target(args: PathArgs, ctx: ToolContext) -> Path:
+    check = ctx.path_policy.check_view(args.path)
+    if not check.ok or check.resolved is None:
+        raise ToolError("permission", f"path denied: {check.detail}")
+    return check.resolved
+
+
+def _show_folder_mock(args: PathArgs, ctx: ToolContext) -> ShowFolderResult:
+    return ShowFolderResult(path=str(_view_target(args, ctx)))
+
+
+def _show_folder(args: PathArgs, ctx: ToolContext) -> ShowFolderResult:
+    path = _view_target(args, ctx)  # checked again right before the window is requested
+    open_in_explorer(path)
+    return ShowFolderResult(path=str(path))
 
 
 def _loopback_url(url: str) -> str | None:
@@ -259,6 +321,16 @@ def _verify_files_open(_args: PathArgs, result: FilesOpenResult, _ctx: ToolConte
 
 
 @_safe_verify
+def _verify_show_folder(
+    _args: PathArgs, result: ShowFolderResult, _ctx: ToolContext
+) -> VerifyResult:
+    found = _exists_as(result.path, want_dir=True)
+    if not found.ok:
+        return found
+    return VerifyResult(ok=True, detail="window requested; it cannot be observed")
+
+
+@_safe_verify
 def _verify_url_open(_args: UrlArgs, result: UrlResult, _ctx: ToolContext) -> VerifyResult:
     if not result.url.lower().startswith(("http://", "https://")):
         return VerifyResult(ok=False, detail="unexpected URL scheme")
@@ -290,7 +362,10 @@ def register_system_tools(
     registry.register(
         ToolSpec(
             name=TOOL_FILES_OPEN,
-            description="Open a folder, or a document with a safe file type, in its default app.",
+            description=(
+                "Open a folder or a document in its default app. Text and source files open in "
+                "Notepad as text and are never run."
+            ),
             args_model=PathArgs,
             result_model=FilesOpenResult,
             risk=read,
@@ -298,6 +373,23 @@ def register_system_tools(
             mock=_files_open_mock,
             verify=_verify_files_open,
             paths=_one_path,
+            file_ops=_one_op,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name=TOOL_SHOW_FOLDER,
+            description=(
+                "Show a folder or a local drive (E:, E:\\) in Explorer for the person. "
+                "Returns only the path: nothing is listed or read."
+            ),
+            args_model=PathArgs,
+            result_model=ShowFolderResult,
+            risk=read,
+            execute=_show_folder,
+            mock=_show_folder_mock,
+            verify=_verify_show_folder,
+            view_paths=_one_path,
             file_ops=_one_op,
         )
     )

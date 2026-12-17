@@ -80,12 +80,13 @@ def test_all_system_tools_registered_with_expected_risks() -> None:
         "files.list",
         "files.open",
         "files.read_text",
+        "files.show_folder",
     }
     risks = registry.tool_risks()
     assert risks.pop("app.close") == "modify"
     assert risks.pop("app.type_text") == "modify"
     assert set(risks.values()) == {"read"}
-    assert len(registry.model_tools()) == 9
+    assert len(registry.model_tools()) == 10
 
 
 # -- files.read_text / files.list --------------------------------------------
@@ -169,7 +170,7 @@ def test_list_rejects_file_and_missing(env: Env) -> None:
 # -- files.open --------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["a.exe", "a.bat", "a.lnk", "a.ps1"])
+@pytest.mark.parametrize("name", ["a.exe", "a.lnk", "a.vbs", "a.msi", "a.reg", "a.dll"])
 def test_files_open_rejects_dangerous_suffixes(env: Env, name: str) -> None:
     f = env.root / name
     f.write_text("x")

@@ -185,7 +185,7 @@ def _check_runtime(
     if not isinstance(declared, tuple) or not all(isinstance(p, str) for p in declared):
         rep.add(spec.name, "paths", "paths() must return a tuple of str")
         return
-    for stray in _undeclared_paths(args, declared):
+    for stray in _undeclared_paths(args, (*declared, *spec.view_paths(args))):
         rep.add(spec.name, "paths", f"path-like argument not declared by paths(): {stray}")
     permit = Permit(
         action_fingerprint=action.fingerprint(), decision=decision, approval_id="conformance"

@@ -27,7 +27,8 @@ def write(tmp_path: Path, text: str) -> Path:
     return path
 
 
-def test_defaults_without_file(tmp_path: Path) -> None:
+def test_defaults_without_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("deskpilot.settings.known_folders", dict)
     loaded = load_settings(tmp_path / "missing.toml")
     assert loaded.source is None
     assert loaded.warnings == ()
@@ -44,6 +45,7 @@ def test_defaults_without_file(tmp_path: Path) -> None:
 
 
 def test_default_roots_follow_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("deskpilot.settings.known_folders", dict)
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("HOME", str(tmp_path))
     assert Settings().allowed_roots[0].parent == tmp_path

@@ -43,6 +43,8 @@ from deskpilot.trace import EventKind, TraceRecorder
 
 _ORDER = {RiskClass.READ: 0, RiskClass.MODIFY: 1, RiskClass.DANGEROUS: 2, RiskClass.FORBIDDEN: 3}
 _DETAIL_MAX = 300
+# Code ceiling: only these tools may name view paths, and each must (PathPolicy.check_view).
+VIEW_PATH_TOOLS = frozenset({"files.show_folder"})
 _APPROVAL_MISSING = "approval missing, expired, used or for another action"
 
 
@@ -224,7 +226,12 @@ class ActionGate:
             return _deny(action, risk, ReasonCode.ARGS_INVALID, "fast path may only propose reads")
         if risk is RiskClass.FORBIDDEN:
             return _deny(action, risk, ReasonCode.FORBIDDEN_RISK_CLASS, "forbidden action")
+        if bool(action.view_paths) != (action.tool in VIEW_PATH_TOOLS):
+            return _deny(action, risk, ReasonCode.ARGS_INVALID, "view paths misused")
         check = self._paths.check_all(action.paths)
+        for raw in action.view_paths:
+            if check.ok:
+                check = self._paths.check_view(raw)
         if not check.ok:
             return _deny(action, risk, check.reason or ReasonCode.PATH_INVALID, check.detail)
         budget = self._budgets.check_tool_call(self._file_ops(action))
