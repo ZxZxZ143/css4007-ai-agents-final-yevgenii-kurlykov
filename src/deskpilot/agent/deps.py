@@ -79,7 +79,21 @@ _PAUSE_TEXT: dict[str, tuple[str, str, str]] = {
 
 _GO_WORDS: Final = frozenset({"продолжить", "продолжай", "продолжаем", "да", "continue", "yes"})
 _HALT_WORDS: Final = frozenset(
-    {"остановить", "стоп", "хватит", "нет", "отмена", "stop", "no", "cancel"}
+    {
+        "остановить",
+        "останови",
+        "остановись",
+        "остановитесь",
+        "стоп",
+        "хватит",
+        "нет",
+        "отмена",
+        "отменить",
+        "отмени",
+        "stop",
+        "no",
+        "cancel",
+    }
 )
 TAKEOVER_UNCLEAR_MAX: Final = 3  # unclear answers that are asked again (and listened to)
 

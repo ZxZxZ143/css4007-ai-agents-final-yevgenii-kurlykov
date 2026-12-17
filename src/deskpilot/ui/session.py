@@ -29,7 +29,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 
 from deskpilot import __version__
 from deskpilot.agent import RunResult, build_deps, run_goal
-from deskpilot.agent.deps import WebHooks
+from deskpilot.agent.deps import WebHooks, takeover_answer
 from deskpilot.agent.dialog import UserAnswer, UserQuestion
 from deskpilot.agent.runner import PREFILTER_REFUSED, report_for
 from deskpilot.agent.session import SessionStore
@@ -43,7 +43,7 @@ from deskpilot.policy import (
     GrantStore,
     PathPolicy,
 )
-from deskpilot.policy.approvals import ApprovalStatus, VoiceResult
+from deskpilot.policy.approvals import VOICE_MIN_CONFIDENCE, ApprovalStatus, VoiceResult
 from deskpilot.policy.grant_phrases import (
     PhraseAnalysis,
     analyze_grant_phrase,
@@ -342,6 +342,16 @@ class AgentSession:
             self._voice_lost(item_id)
         else:
             self._emit(UiError(message=self._text["voice_lost"]))
+
+    def answer_listened(self, question_id: str, text: str, confidence: float | None) -> bool:
+        """A hands-free answer to the takeover question. False: not taken, go on listening.
+
+        A poorly recognized text (an echo, noise) may only stop, never continue.
+        """
+        sure = isinstance(confidence, float) and VOICE_MIN_CONFIDENCE <= confidence <= 1
+        if not sure and takeover_answer(text) != "stop":
+            return False
+        return self._resolve_question(question_id, text, "answered")
 
     def answer_question(self, text: str) -> bool:
         """The answer to the current question (the voice controller). False if none waits."""

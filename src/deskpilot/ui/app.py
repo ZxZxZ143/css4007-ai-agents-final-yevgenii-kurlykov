@@ -569,6 +569,12 @@ class SessionHolder:
         if setter is not None:
             setter(listener)
 
+    def answer_listened(self, question_id: str, text: str, confidence: float | None) -> bool:
+        with self._lock:
+            session = self._current
+        answer = getattr(session, "answer_listened", None)
+        return bool(answer(question_id, text, confidence)) if answer is not None else False
+
     def listen_failed(self, kind: str, item_id: str) -> None:
         with self._lock:
             session = self._current

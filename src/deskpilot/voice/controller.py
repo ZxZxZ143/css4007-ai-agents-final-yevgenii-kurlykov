@@ -130,7 +130,8 @@ class VoiceHost(Protocol):
 
     def answer_voice(self, approval_id: str, transcript: str, confidence: float | None) -> None: ...
 
-    # Optional, looked up defensively: `listen_failed(kind, item_id)` and `answer_question(text)`.
+    # Optional, looked up defensively: `answer_question(text)`,
+    # `listen_failed(kind, item_id)` and `answer_listened(item_id, text, confidence)`.
 
 
 @dataclass(frozen=True)
@@ -559,8 +560,9 @@ class VoiceController:
     def listen_for(self, kind: ListenKind, item_id: str) -> None:
         """Open the microphone by itself for this request, until `stop_listening` or a failure.
 
-        "approval": utterances go to `host.answer_voice`. "answer": the first heard text goes to
-        `host.answer_question` (the takeover question). Never blocks. Replaces an older listening.
+        "approval": utterances go to `host.answer_voice`. "answer": texts go to
+        `host.answer_listened` (the takeover question) until it takes one. Never blocks. Replaces
+        an older listening.
         """
         self._end_listen(None, 2.0)
         with self._lock:
@@ -629,11 +631,10 @@ class VoiceController:
         if listen.kind == "approval":
             self._deliver_answer(listen.item_id, text, confidence)
             return
-        answer = getattr(self._host, "answer_question", None)
+        answer = getattr(self._host, "answer_listened", None)
         self._emit(protocol.VoiceFinal(purpose="approval", text=text[:PARTIAL_MAX]))
-        if callable(answer):
-            answer(text)
-        listen.done.set()  # one answer per question: an unclear one is asked again by the agent
+        if callable(answer) and answer(listen.item_id, text, confidence):
+            listen.done.set()  # an unclear answer is asked again by the agent
 
     def _listen_failed(self, listen: _Listen) -> None:
         """The microphone or a model failed: stop trying for a while, tell the host (buttons)."""

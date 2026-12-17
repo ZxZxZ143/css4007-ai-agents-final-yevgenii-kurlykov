@@ -196,6 +196,7 @@ Decision (student, December 16): a request flagged by the pre-filter keeps the o
 | APP-01 | `app.launch`: start any ordinary installed program by name | UC-03 | yes | Forbidden kinds refused; card shows the real target | DONE in code (offline; real start not checked) |
 | DRV-01 | Show drives and folders, real default folders, code files in Notepad | — | yes | Other tools still refuse drive roots | DONE in code (offline) |
 | UC-08 | Marked clicks work on the real UI Automation layer | UC-05 | yes | Tools tested on `ComtypesUia` with a scripted backend | DONE in code (offline; real click not checked) |
+| UC-09 | Voice-only approvals during desktop control; the island folds to the pill after every run | UC-05 | yes | Mouse is not needed to approve; a microphone failure brings the buttons back; nothing but the spoken code approves | DONE in code (offline; real microphone not checked) |
 | UC-07 | Live check on real windows with the student | UC-05, UC-06 | — | Student confirms | TODO |
 
 ## M9 — Additional adapters (on demand, one at a time)

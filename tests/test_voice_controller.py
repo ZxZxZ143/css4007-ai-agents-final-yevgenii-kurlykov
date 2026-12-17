@@ -128,10 +128,15 @@ def test_auto_submit_goes_through_submit_goal() -> None:
 
 
 def test_auto_submit_never_submits_while_a_run_is_busy_at_the_end() -> None:
-    rig = Rig(options=VoiceOptions(auto_submit=True))
+    host = Host()
+
+    class StartsARun(FakeTranscriber):
+        def transcribe(self, samples: np.ndarray) -> Any:
+            host.busy = True  # a run starts while the goal is still being recognized
+            return super().transcribe(samples)
+
+    rig = Rig(host=host, final=StartsARun("открой блокнот"), options=VoiceOptions(auto_submit=True))
     rig.start()
-    rig.events.wait(protocol.VoiceState, state="listening")
-    rig.host.busy = True
     final = rig.events.wait(protocol.VoiceFinal)
     assert not final.submitted and rig.host.commands == []
 

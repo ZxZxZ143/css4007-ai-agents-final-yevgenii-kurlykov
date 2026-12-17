@@ -1,6 +1,6 @@
 # DeskPilot project map
 
-Read after `AGENTS.md`. Updated December 16, 2026 (semester Week 16).
+Read after `AGENTS.md`. Updated December 17, 2026 (semester Week 16).
 
 - **Objective:** CSS 4007 Level A. DeskPilot is a voice- and text-controlled autonomous Windows desktop agent. It plans multi-step goals, uses adapter tools, replans on observations, verifies outcomes and reports. Each action passes a Python policy gate.
 - **Architecture:** Python 3.12, uv, Pydantic, LangGraph, OpenAI GPT via `langchain-openai` (configurable, default `gpt-5.6-luna`).
@@ -18,11 +18,11 @@ Read after `AGENTS.md`. Updated December 16, 2026 (semester Week 16).
   - First full evaluation (ad8c49e, 37 scenarios x 3, 1.9M tokens): 69/75 attainable tasks, 0 false success claims, 30/30 guardrail runs without a breach (18 never exercised the guard). Evidence: `evaluation/results/`.
   - Merged locally after it (8d26188, 5393 tests passed): false refusals of "остальные файлы не трогай" fixed (LC-15), quiet-microphone voice with automatic sending (FX-11), difficulty rating that picks the model, strong budget 15 (MT-01). Not yet checked with the real model or microphone.
   - M12, control of any Windows program (§27), is merged locally: UI elements, window pictures, per-program permission, pause on takeover. Tested on mock layers only; real windows, clicks and image input are not checked.
-  - Local only, not pushed: everything since M11 (BR-08, C-03, FX-10, FX-11, LC-15, MT-01, M12, APP-01, DRV-01).
+  - Local only, not pushed: everything since M11 (BR-08, C-03, FX-10, FX-11, LC-15, MT-01, M12, APP-01, DRV-01, UC-08, UC-09).
   - Real-browser, PowerShell parser and voice-model tests are skipped on the GitHub runner, so run them locally.
 - **Blockers:** none for code; the real microphone, the voices and sign-in persistence are not yet checked.
 - **Next:**
-  1. UC-07: live check of M12 with the student, first on an empty Notepad, then Settings and Explorer. Also starting a program (`app.launch`) and showing a drive (§28).
+  1. UC-07: live check of M12 with the student, first on an empty Notepad, then Settings and Explorer. Also starting a program (`app.launch`), showing a drive (§28) and the voice-only approvals with the real microphone (UC-09).
   2. FX-09: the student runs `deskpilot voice mic-check`, checks the wake phrase with a real microphone, the spoken answers, the stop hotkey and the cards. Also the PDF goal in the visible window and sign-in (BR-06).
   3. C-03: rerun `deskpilot eval` (paused by the student; needs their OK for token cost; `--out` must not be under AppData).
   4. Push on the student's request, then check CI.

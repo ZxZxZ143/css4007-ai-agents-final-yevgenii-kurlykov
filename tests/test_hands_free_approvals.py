@@ -442,7 +442,20 @@ def test_only_a_lone_continue_word_continues(text: str) -> None:
 
 @pytest.mark.parametrize(
     "text",
-    ["остановить", "стоп", "хватит", "нет", "отмена", "stop", "No", "cancel", "да нет", "yes stop"],
+    [
+        "остановить",
+        "стоп",
+        "хватит",
+        "нет",
+        "отмена",
+        "останови",
+        "Остановись!",
+        "stop",
+        "No",
+        "cancel",
+        "да нет",
+        "yes stop",
+    ],
 )
 def test_a_stop_or_refusal_word_stops_whatever_else_is_said(text: str) -> None:
     assert takeover_answer(text) == "stop"
@@ -794,7 +807,12 @@ def test_the_takeover_question_listens_only_when_asked_to_and_after_it_was_spoke
     while not listener.calls and time.monotonic() < deadline:
         time.sleep(0.02)
     assert listener.calls == [("answer", asked.question_id)]
-    assert session.answer_question("продолжить")
+    # an echo or noise read as "yes", or an answer to an older question, continues nothing
+    for low in (0.1, None, float("nan")):
+        assert not session.answer_listened(asked.question_id, "да", low)
+    assert not session.answer_listened("older", "продолжить", 0.95)
+    assert answers == []
+    assert session.answer_listened(asked.question_id, "продолжить", 0.95)
     thread.join(5)
     assert answers[0].text == "продолжить" and listener.stops == [asked.question_id]
 
@@ -807,6 +825,22 @@ def test_the_takeover_question_listens_only_when_asked_to_and_after_it_was_spoke
     assert listener.calls == []
     session.answer_question("ok")
     plain.join(5)
+    session.close()
+
+
+@windows_only
+def test_a_stop_word_stops_the_takeover_question_even_when_poorly_recognized(
+    tmp_path: Path,
+) -> None:
+    session, sink = make_session(tmp_path)
+    answers: list[UserAnswer] = []
+    question = UserQuestion(question="Продолжить?", options=("Продолжить", "Остановить"))
+    thread = threading.Thread(target=lambda: answers.append(session.ask(question)), daemon=True)
+    thread.start()
+    asked = sink.wait(protocol.QuestionAsk)
+    assert session.answer_listened(asked.question_id, "стоп", 0.3)
+    thread.join(5)
+    assert answers[0].text == "стоп"
     session.close()
 
 
@@ -886,14 +920,15 @@ class ListenHost(Host):
     def __init__(self) -> None:
         super().__init__()
         self.failed: list[tuple[str, str]] = []
-        self.questions: list[str] = []
+        self.questions: list[tuple[str, str, float | None]] = []
+        self.takes = 1  # the answer that the host accepts
 
     def listen_failed(self, kind: str, item_id: str) -> None:
         self.failed.append((kind, item_id))
 
-    def answer_question(self, text: str) -> bool:
-        self.questions.append(text)
-        return True
+    def answer_listened(self, question_id: str, text: str, confidence: float | None) -> bool:
+        self.questions.append((question_id, text, confidence))
+        return len(self.questions) >= self.takes
 
 
 class Listening(VoiceRig):
@@ -1060,10 +1095,12 @@ def test_a_newer_listening_replaces_the_older_one() -> None:
 
 def test_the_takeover_answer_goes_to_the_question_once() -> None:
     mic = Mic(SPEECH)
-    rig = Listening(Script(("продолжить", 0.4)), mic)  # confidence does not matter here
+    rig = Listening(Script(("да", 0.4), ("продолжить", 0.9)), mic)
+    rig.host.takes = 2  # the host does not take the first text: listening goes on
     rig.controller.listen_for("answer", "q-1")
-    assert rig.wait_for(lambda: rig.host.questions)
-    assert rig.host.questions == ["продолжить"] and rig.host.answers == []
+    assert rig.wait_for(lambda: len(rig.host.questions) == 2)
+    assert rig.host.questions == [("q-1", "да", 0.4), ("q-1", "продолжить", 0.9)]
+    assert rig.host.answers == []
     assert no_listener_threads() and mic.open == 0  # one answer per question
 
 
