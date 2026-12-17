@@ -363,3 +363,12 @@ Offline tests on mock layers only. Real windows, clicks and the model's image in
 - **Loop guard.** Three views of one window without a change after actions end the run as `no_visible_change`.
 - **Known limits.** Large windows read slowly (about 3 ms per element, at most 400 elements). Programs with few UI elements need pictures. DeskPilot moves its own window away from a click point and puts it back at the end.
 
+## 28. Installed programs and folder viewing (December 17, 2026)
+
+Requested by the student after live failures ("открой Discord", "открой диск E", "открой main.py с рабочего стола"). Tested offline; nothing was really started.
+
+- **`app.launch`** (`policy/launch.py`, `adapters/launcher.py`). The model passes only a name. Code finds it in the Start menu catalog (`shell:AppsFolder`) and judges the resolved entry, deny by default: packaged apps, plain `.exe` targets and `steam://rungameid/<digits>` only. Shells, interpreters, Linux distributions, system, security, password, remote-access and VM programs, installers and shortcuts with arguments are refused. It always asks; the card shows the real path. The catalog is read again right before the start, and a changed entry is refused. An unseen window is reported as not verified.
+- **`files.show_folder`**. Opens a local drive root or an ordinary folder in Explorer. `PathPolicy.check_view` is a separate check, admitted by the gate only for `VIEW_PATH_TOOLS`; the model gets only the path back. For every other tool drive roots stay denied as before. With `--sandbox` it is limited to the allowed roots.
+- **Default folders** come from Windows (OneDrive redirects, localized names). A folder redirected to the home folder or wider is dropped.
+- **`files.open`** shows source and configuration files in Notepad as text and never runs them.
+

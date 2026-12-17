@@ -193,6 +193,8 @@ Decision (student, December 16): a request flagged by the pre-filter keeps the o
 | UC-03 | Window and action policy, per-program permission in the gate | UC-00 | yes | No route to starting a program without a question | DONE in code (offline) |
 | UC-05 | `desktop.*` tools, permissions, pause | UC-01..UC-03 | yes | Whole flows on mocks | DONE in code (offline; whole-loop review, 2 rounds) |
 | UC-06 | Picture in the agent loop, newest only; guidance | UC-02 | yes | No picture bytes in trace, cache or history | DONE in code (offline; image input of the model not checked) |
+| APP-01 | `app.launch`: start any ordinary installed program by name | UC-03 | yes | Forbidden kinds refused; card shows the real target | DONE in code (offline; real start not checked) |
+| DRV-01 | Show drives and folders, real default folders, code files in Notepad | — | yes | Other tools still refuse drive roots | DONE in code (offline) |
 | UC-07 | Live check on real windows with the student | UC-05, UC-06 | — | Student confirms | TODO |
 
 ## M9 — Additional adapters (on demand, one at a time)
