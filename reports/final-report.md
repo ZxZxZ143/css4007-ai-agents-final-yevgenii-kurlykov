@@ -2,7 +2,7 @@
 
 ## Fork URL and Final Commit Hash
 
-[DeskPilot student fork](https://github.com/ZxZxZ143/css4007-ai-agents-final-yevgenii-kurlykov) · [Final source and tests at 6b0547e6ab2a30cdd2ca5d26ef6bae28182585c9](https://github.com/ZxZxZ143/css4007-ai-agents-final-yevgenii-kurlykov/commit/6b0547e6ab2a30cdd2ca5d26ef6bae28182585c9). The delivery commit adds reports and evidence. Use the full submission SHA accompanying the fork link to check out the delivery, verify it with `git rev-parse HEAD` and match it to the [validation run](https://github.com/ZxZxZ143/css4007-ai-agents-final-yevgenii-kurlykov/actions).
+[DeskPilot student fork](https://github.com/ZxZxZ143/css4007-ai-agents-final-yevgenii-kurlykov) · [Integrated source and tests at 6b0547e6ab2a30cdd2ca5d26ef6bae28182585c9](https://github.com/ZxZxZ143/css4007-ai-agents-final-yevgenii-kurlykov/commit/6b0547e6ab2a30cdd2ca5d26ef6bae28182585c9). The delivery includes reports, evidence, a pytest path fix and a shorter system prompt for long Windows paths. Use the full submission SHA accompanying the fork link to check out the delivery, verify it with `git rev-parse HEAD` and match it to the [validation run](https://github.com/ZxZxZ143/css4007-ai-agents-final-yevgenii-kurlykov/actions).
 
 [Live demo plan](../docs/DEMO.md) · [Presentation](pace-defense.pptx) · [Speaker notes](pace-defense.md) · [Russian defense guide](../docs/DEFENSE_QUICKSTART_RU.md)
 
@@ -28,7 +28,7 @@ The 111 judged runs consumed 1,361,239 recorded tokens, down 28.6% from 1,905,52
 
 See the [scenario comparison](../evaluation/results/2026-12-21-local/comparison.md), [evaluation summary](../evaluation/results/2026-12-21-local/summary.md), [raw attempts](../evaluation/results/2026-12-21-local/results.jsonl) and [methods](../evaluation/README.md).
 
-The local Windows suite passed 7,850 distinct Python tests and 10 Node tests. Six Python tests were skipped and 10 live tests were excluded. A separate sample of seven real voice requests recorded six completed and one partial (Discord), 18,932 tokens and zero approvals. See [local tests](../docs/TEST_RESULTS.md).
+The December 21 local Windows suite passed 7,919 Python tests and 10 Node tests. After a final prompt shortening, 10 targeted tests passed with a long temporary path. Six Python tests were skipped and 10 live tests were excluded. A separate sample of seven real voice requests recorded six completed and one partial (Discord), 18,932 tokens and zero approvals. See [local tests](../docs/TEST_RESULTS.md).
 
 ### Live desktop retest on December 21
 

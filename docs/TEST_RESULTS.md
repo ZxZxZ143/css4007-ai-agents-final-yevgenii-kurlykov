@@ -2,6 +2,8 @@
 
 ## Delivery checks
 
+The full local Windows run on December 21 passed **7,919 tests** in 1,022.31 seconds with six skipped and ten live cases excluded. It used the local voice models, managed browser cache and hostname smoke option. This run preceded the final prompt shortening. The CI runner exposed a 4,433-character prompt on a long root path against a 4,400-character limit. After removing repeated wording, the same long-root probe measured 4,362 characters. All 10 targeted tests passed with a long temporary path, including the four regressions. These overlap with the full suite.
+
 On December 21 the course checks passed with 10 Node tests, proposal validation, explicit validation of Weeks 16 and 17, and `REQUIRED_WEEK=17` for the full report validator. Ruff lint and format checks passed across 327 Python files. The [demo](DEMO.md) injection guard test also passed separately. See the [workflow runs](https://github.com/ZxZxZ143/css4007-ai-agents-final-yevgenii-kurlykov/actions) for the full test job associated with each published SHA.
 
 ## December 21 voice regression through §43

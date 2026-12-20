@@ -20,7 +20,7 @@ Read after `AGENTS.md`. Updated December 21, 2026 (semester Week 17).
   - M12 (§27) includes UI elements, window pictures, per-program permission and takeover pause. Picture handling and sign-in persistence still need live evidence.
   - MT-1 through MT-7 (§29) locally reviewed. Matched sample used 245,266 then 118,640 tokens, 6/6 attainable on each side. Only one guard was exercised. See evaluation/results/2026-12-19-token-comparison/.
   - CI passed for faa4f52. Local work includes mic-check isolation, optional PowerShell alias handling and reviewed download/ZIP recovery (§30, 178 focused tests passed).
-- **Local verification:** §43 passed review and 1,757 focused tests. Offline replay completed all seven commands without model calls and asked twice. Through §41, [7,850 Python and 10 Node tests passed](TEST_RESULTS.md), six skipped and ten live tests excluded. Course validation passed through Week 17.
+- **Local verification:** §43 passed review and 1,757 focused tests. Offline replay completed all seven commands without model calls and asked twice. [7,919 Python and 10 Node tests passed](TEST_RESULTS.md), six skipped and ten live tests excluded. The subsequent prompt trim passed 10 long-path tests. Course validation passed through Week 17.
 - **Next:**
   1. [Live desktop retest](../evaluation/results/2026-12-21-desktop/summary.md) covered 21 checklist items. Investigate Steam launch and focus, and Notepad recovery after a missing window. Discord passed.
   2. UC-07 Paint recorded five takeover events. Confirm the intended edit and test deliberate interruption during a square stroke. The circle was cancelled.
