@@ -4,6 +4,22 @@ Milestones are ordered by dependency, not by date. The orchestrator splits each 
 
 Statuses: TODO, IN_PROGRESS, BLOCKED, REVIEW, DONE. DONE requires verified acceptance criteria (`AGENTS.md` §6). **Par** = tasks with the same letter in one milestone can run in parallel once their dependencies are done.
 
+Local verification, December 19, 2026 (SY-03 and FX-11): FIX-01 and FIX-02 DONE locally. The alias drift test allows only missing cfs/fhx and checks their targets. Mic-check fixtures use isolated settings. Both test modules passed (805 tests). Live microphone verification remains open.
+
+## Token efficiency, December 19, 2026
+
+All seven tasks passed local checks and adversarial review. Published CI is pending a student-requested push.
+
+| Task | Acceptance evidence | Status |
+|---|---|---|
+| MT-1 Usage | Provider metadata and TOML prices through the graph, missing rates remain unknown | DONE locally |
+| MT-2 Catalog | Selected tool families, expansion and fallback, policy retained | DONE locally |
+| MT-3 Memory | Four recent observations, bounded untrusted recall twice, full graph test | DONE locally |
+| MT-4 Duplicates | Repeated read stubs retain call IDs and newest evidence | DONE locally |
+| MT-5 Tiers | Routine calls can use fast, strong reconsideration and budget fallback tested | DONE locally |
+| MT-6 Tools | Local math, approved single-file ZIP with verification, existing search and input tools reused | DONE locally |
+| MT-7 Comparison | [Matched sample](../evaluation/results/2026-12-19-token-comparison/README.md), 245266 to 118640 tokens, 6/6 attainable both sides | DONE locally |
+
 ## Open decisions
 
 | ID | Decision | Needed before | Status |
@@ -42,7 +58,7 @@ Statuses: TODO, IN_PROGRESS, BLOCKED, REVIEW, DONE. DONE requires verified accep
 | A-02 | LangGraph loop: plan → act → gate → execute → observe → assess → replan/verify/report, explicit typed state | F-04, P-05, A-01 | — | Scripted fake-model runs show branching on observations, not a fixed sequence | DONE (2026-11-26, CI run 45693115222 green on windows-latest for af59b77) |
 | A-03 | Untrusted-content wrapping: bounds, provenance, observation IDs | A-02 | c | Injection text in observations cannot change settings or satisfy approval; tests | DONE (2026-11-26, CI run 45693115222 green on windows-latest for af59b77) |
 | A-04 | Failure recovery: typed tool errors, transient retry, fallback, safe stop | A-02 | c | Repeated failure stops after configured retries with evidence (G2) | DONE (2026-11-26, CI run 45693115222 green on windows-latest for af59b77) |
-| A-05 | Outcome verification and final report: completed / partial / failed / unverified | A-02 | c | Claimed effects re-checked by verifiers; unverifiable → `unverified` | DONE (2026-11-26, CI run 45693115222 green on windows-latest for af59b77) |
+| A-05 | Outcome verification and final report: completed / partial / failed / unverified | A-02 | Claimed effects re-checked by verifiers; unverifiable → `unverified` | December 20 follow-up accepted locally (§§30–31). Stable-target retry and resumed toggle evidence reviewed. See [audit](audits/2026-12-20-final.md). New CI pending. |
 | A-06 | Text CLI: run a goal, approve in console, print trace summary, `--sandbox` | A-02, P-03 | c | End-to-end run against mock adapters from the CLI | DONE (2026-11-26, CI run 45693115222 green on windows-latest for af59b77) |
 | A-07 | Recipe cache: a repeated goal replays its stored, verified tool-call sequence without a model call (added 2026-11-25 at the user's request) | A-01, A-02, A-05 | — | Second identical goal runs with 0 model calls and still passes the gate; tainted, dangerous, failed or unverified runs are never stored; a failed replay invalidates the entry and falls back to the model | DONE (2026-11-26, CI run 45693115222 green on windows-latest for af59b77) |
 | A-08 | Model tiers: fast default model, strong model for hard goals via a rule-based start or a model-requested escalation tool (added 2026-11-25 at the user's request) | F-04, A-02 | — | Code-like goal starts on the strong tier; the fast model's escalation call switches tier once; repeated failures auto-escalate; strong-call budget enforced; every switch traced | DONE (2026-11-26, CI run 45693115222 green on windows-latest for af59b77) |
@@ -177,6 +193,7 @@ Scope decided with the student. Contracts shared by the tasks:
 | FX-09 | Live check with the real model and the student's microphone | FX-07 | 4 | — | Student confirms | IN PROGRESS (real model checked; microphone, voice and window wait for the student) |
 | FX-10 | `files.append`: add to the end of a file without rewriting it | FX-05 | 5 | yes | Old bytes kept; own standing permission, suspended after untrusted content | DONE in code (offline tests; the line break fix is not yet checked with the real model) |
 | FX-11 | Voice activation that works on a quiet microphone; the spoken goal is sent at the end of speech; wake switch in the island; `voice mic-check` | FX-07 | 6 | yes | Wake phrase heard at low levels in tests with the real models; nothing spoken can approve an action | DONE in code (8d26188; real microphone waits for the student) |
+| SP-01 | Quieter speech and restricted window buttons (§32) | FX-02, FX-03, FX-06, UC-09 | 7 | yes | Progress silent, spoken replies bounded, ordinary button invokes scoped to one window and run | Implemented locally. Manual voice and installed Calculator checks pending. |
 | MT-01 | The fast model rates the task while planning; hard tasks start on the strong model; default strong budget 15 | A-08 | 6 | no | Hard plan switches before the first action; a bad rating changes nothing | DONE in code (8d26188; accuracy of the rating not measured) |
 
 ## M12 — Control of any Windows program (requested by the student, December 16)
@@ -199,6 +216,117 @@ Decision (student, December 16): a request flagged by the pre-filter keeps the o
 | UC-09 | Voice-only approvals during desktop control; the island folds to the pill after every run | UC-05 | yes | Mouse is not needed to approve; a microphone failure brings the buttons back; nothing but the spoken code approves | DONE in code (offline; real microphone not checked) |
 | UC-07 | Live check on real windows with the student | UC-05, UC-06 | — | Student confirms | TODO |
 
+### Windows speed follow-up (December 20)
+
+All eight changes passed independent review. See [matched measurements](audits/2026-12-20-windows-speed.md).
+
+| ID | Acceptance checked locally | Status |
+|---|---|---|
+| W1 | Desktop phase timings include rejected proposals and isolate successive actions | DONE locally |
+| W2 | Same-target failures across fresh picture IDs trigger advice and a bounded stop | DONE locally |
+| W3 | Next button can be invoked from verified read-back without another listing | DONE locally |
+| W4 | Direct device and active-window commands use the gate and verify without a model | DONE locally |
+| W5 | One conversion per raw UIA node with fresh registered keys | DONE locally |
+| W6 | Guidance survives long listings and respects click-only mode | DONE locally |
+| W7 | Final poll supplies the report and moving windows respect the deadline | DONE locally |
+| W8 | Reproducible matched offline comparison, three runs per version per scenario | DONE locally |
+
+### Spoken commands and Windows interaction (December 20)
+
+Each item received independent adversarial review. [Matched offline measurements](audits/2026-12-20-spoken-windows.md) cover the recorded voice wording and selected Windows operations.
+
+| ID | Acceptance checked locally | Status |
+|---|---|---|
+| P1 | Absolute spoken levels use verified device actions without model calls | DONE locally |
+| P2 | Ordered brightness and volume actions have separate checks and stop on failure | DONE locally |
+| P3 | Ambiguous spoken window commands produce editable drafts | DONE locally |
+| P4 | Validated tool groups expand without exposing the full catalog by default on the app path | DONE locally |
+| P5 | A recent filtered listing avoids a scan while actions still revalidate live | DONE locally |
+| P6 | Explicit window permission includes ordinary tab selection with per-action checks | DONE locally |
+| P7 | Exact active executable reuse and one window enumeration per launch poll | DONE locally |
+| P8 | Late state checks require the same target and reject unrelated changes | DONE locally |
+| P9 | Same four scripted cases repeated three times on each checkout | DONE locally |
+
+### Everyday Windows confirmations (December 20, §35)
+
+| ID | Acceptance | Status |
+|---|---|---|
+| Q1 | Exact fast volume, brightness and window commands skip the approval dialog | Verified offline |
+| Q2 | Revalidate the preceding application when DeskPilot takes focus | One live success and one failure. S1 adds diagnostics |
+| Q3 | Bind direct trusted launches to a verified executable without shortcut arguments | Spoken Steam alias missed in live run. S3 and S4 address it |
+
+### Local Windows requests (December 20, §36)
+
+Each task passed independent review and local checks. The [measurement notes](audits/2026-12-20-local-windows.md) distinguish offline regressions from the remaining voice retest.
+
+| ID | Verified scope | Status |
+|---|---|---|
+| S1 | Survive exited parents and identify foreground tracking failures | DONE locally |
+| S2 | Resolve a unique named window and recheck safety before changing state | DONE locally |
+| S3 | Match spoken aliases and inflected app names | DONE locally |
+| S4 | Complete successful known launches without model calls, retaining the gate | DONE locally |
+| S5 | Reuse one eligible running window and verify focus | DONE locally |
+| S6 | Limit fresh catalog property reads and reject ambiguous trusted targets | DONE locally |
+| S7 | Check direct signed Discord identity and exclude updater arguments | DONE locally |
+| S8 | Bind native caption commands and reject stale proof | DONE locally |
+| S9 | Record phase timings and repeat eight mock requests | DONE locally |
+| F1–F2 | Hand recoverable fast-path failures to the planner and prevent duplicate changes | Verified offline |
+
+### Paint checks (§37)
+
+| ID | Local acceptance | Status |
+|---|---|---|
+| Paint-1 | Fresh approval for a request to expand limited access, including refusal | Reviewed locally |
+| Paint-2 | Restrict selection to verified Paint Eraser and Pencil buttons in the approved window | Reviewed locally, live metadata checked |
+| Paint-3 | Ask separately for each picture under limited access without granting coordinate input | Reviewed locally |
+| Paint-4 | Expose supported actions and checked state to the model | Reviewed locally |
+| Paint-5 | Stop equivalent refused proposals early and preserve real progress | Reviewed locally |
+
+The two voice requests completed on December 20. Their access mode was not logged. A separate erasing request failed after five clicks, including three takeover prompts.
+
+### Paint follow-up (§38)
+
+| ID | Change | Evidence |
+|---|---|---|
+| M1 | Keep injected input tags intact on narrow paths | Reviewed locally, live pointer retest pending |
+| M2 | Log takeover and timeout categories | Reviewed locally |
+| M3 | Distinguish prompt input and preserve later external input | Reviewed locally, live UI retest pending |
+| M4 | Stop repeated equivalent system failures | Reviewed locally, graph replay |
+| M5 | Add a separately approved stroke inside a verified Paint canvas | Reviewed locally, read-only native lookup passed, live stroke pending |
+| M6 | Reuse the Paint permission for verified Eraser and Pencil selection | Reviewed locally, full and limited tests |
+| M7 | Record granted permission, including upgrades | Reviewed locally, limited voice retest pending |
+
+The next voice session confirmed limited picture access and found the Eraser already selected. The two erasing requests ended partial. Four strokes were delivered on retry, without verification of the requested effect.
+
+### Paint feedback (§39)
+
+| ID | Change | Evidence |
+|---|---|---|
+| S1 | Map picture pixels once including offset and scaling | Reviewed, mock coordinates and masked region tests |
+| S2 | Identify a blocking window without its title | Reviewed, read-only native check found DeskPilot Island |
+| S3 | Move only a blocking own window after approval | Reviewed, simulated topmost window and full stroke dispatch |
+| S4 | Stop equivalent unsuccessful strokes | Reviewed, graph replay including alternating targets |
+| S5 | Compare the local stroke area | Reviewed, change, noise, budget and takeover tests |
+| S6 | Crop a fresh redacted picture and prevent retransmission | Reviewed, mock and message-history tests |
+| S7 | Check real mouse activity | Student movement detected by Windows watcher, simulated interruption and release |
+| S8 | Require approval for indirect minimize actions | Reviewed, direct and indirect policy cases |
+
+The student confirmed that a single stroke erased the arm on December 20. That run ended unverified before the visual verification update.
+
+### Paint evidence and optional consent (§40)
+
+| ID | Change | Local status |
+|---|---|---|
+| V1 | Link changed pixels to a fresh view actually delivered to the model and an explicit positive assessment | Reviewed with positive and negative graph tests |
+| V2 | Record only allowlisted stroke progress in the tool result | Reviewed and tested |
+| V3 | Offer a combined control and screenshot choice for this request while requiring separate stroke approval | Reviewed and tested with text, voice and fallback |
+
+UC-07 still needs a live retest with combined consent and final visual evidence, an interruption during input and a tool transition from a different selected tool.
+
+### Filtered automatic approval (§41, December 21)
+
+AUTO-1–3 passed independent review and local focused checks (1,143 passed, one short-name test skipped). They cover action classification, saved settings and the settings page. Acceptance requires new files and folders inside allowed roots to work in a clean run, text fallback on uncertainty and unchanged dangerous approvals and denials.
+
 ## M9 — Additional adapters (on demand, one at a time)
 
 | ID | Task | Depends on | Acceptance | Status |
@@ -210,12 +338,14 @@ Decision (student, December 16): a request flagged by the pre-filter keeps the o
 
 | ID | Task | Depends on | Acceptance | Status |
 |---|---|---|---|---|
-| C-01 | Select eligible research paper (released June 22 – December 22, 2026) and fill `reports/paper-selection.md` | — | Metadata verified; **due December 6** | TODO |
-| C-02 | Test suite: ≥12 application tests (target 16) incl. G1–G4, mapped in the proposal | A-04, P-05, B-04 | pytest + CI green | DONE locally (December 3, 2026; merge 8fa650c): `docs/TEST_MAP.md`, 15 of 16 proposal tests covered, T12 voice planned; CI pending (not pushed) |
-| C-03 | Real-model evaluation runs on scenario set, metrics with denominators | SY-05, B-04 | Raw evidence stored, failures kept | IN PROGRESS (first full run 2026-12-16 on ad8c49e, 37 scenarios x 3: 69/75 attainable tasks, 0 false success claims, evidence in `evaluation/results/2026-12-16-ad8c49e`; two false refusals open, rerun after the fix) |
-| C-04 | Live demo script and rehearsal (voice + text fallback) | C-03, U-04 | Timed rehearsal recorded | TODO |
-| C-05 | Research presentation (5–7 min) | C-01 | Rehearsed | TODO |
-| C-06 | Weekly reports, final report, AI-use disclosure, submission | all | Course validators + exact-SHA green CI | TODO |
+| C-01 | Select eligible research paper (released June 22 – December 22, 2026) and fill `reports/paper-selection.md` | — | Metadata verified; **due December 6** | DONE (selection committed December 6 in `65b9769`) |
+| C-02 | Test suite: ≥12 application tests (target 16) incl. G1–G4, mapped in the proposal | A-04, P-05, B-04 | pytest + CI green | DONE locally (December 20): [test map](TEST_MAP.md) covers all 16 proposal cases, including T12 with simulated transcripts. Submission CI pending. |
+| C-03 | Real-model evaluation runs on scenario set, metrics with denominators | SY-05, B-04 | Raw evidence stored, failures kept | DONE locally (2026-12-21, [evidence](../evaluation/results/2026-12-21-local/comparison.md), 111 judged across 112 attempts, 74/75 attainable, 0 false success claims, 9/30 guards exercised, 3 under-claims) |
+| C-03a | §42 follow-up R1–R4 | C-03 | Verified maximize retry, singular close and pending save, refusal scoring, forced guard exercises | DONE locally, [1,042 passes](TEST_RESULTS.md), independent review accepted. Live and paid results predate these changes. |
+| C-03b | §43 voice follow-up N1–N9 | C-03a | Route the seven recorded commands locally, preserve file approvals and verify effects | DONE locally, [1,757 passes](TEST_RESULTS.md). Each task passed adversarial review. Live retest pending. |
+| C-04 | Live demo script and rehearsal (voice + text fallback) | C-03, U-04 | Timed rehearsal recorded | IN PROGRESS ([script](DEMO.md) ready, student rehearsal pending) |
+| C-05 | Research presentation (5–7 min) | C-01 | Rehearsed | IN PROGRESS (slides and speaker notes prepared, timed rehearsal pending) |
+| C-06 | Weekly reports, final report, AI-use disclosure, submission | all | Course validators + exact-SHA green CI | IN PROGRESS (Weeks 16–17, final report and AI disclosure prepared. Match the submitted SHA to CI and confirm course hand-in.) |
 
 ## Minimum path to Level A
 

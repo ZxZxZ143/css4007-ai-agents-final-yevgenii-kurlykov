@@ -1,0 +1,604 @@
+{
+  "by_module": {
+    "test_adapters_apps": {
+      "passed": 63
+    },
+    "test_adapters_apptext": {
+      "passed": 34
+    },
+    "test_adapters_base": {
+      "passed": 12
+    },
+    "test_adapters_browser": {
+      "passed": 59
+    },
+    "test_adapters_command": {
+      "passed": 65
+    },
+    "test_adapters_conformance": {
+      "passed": 13
+    },
+    "test_adapters_device": {
+      "passed": 37
+    },
+    "test_adapters_files": {
+      "passed": 48
+    },
+    "test_adapters_registry": {
+      "passed": 39
+    },
+    "test_adapters_search": {
+      "passed": 54,
+      "skipped": 1
+    },
+    "test_adapters_sysinfo": {
+      "passed": 16
+    },
+    "test_adapters_system": {
+      "passed": 32
+    },
+    "test_adapters_window": {
+      "passed": 32
+    },
+    "test_agent_cache": {
+      "passed": 9
+    },
+    "test_agent_desktop_prompts": {
+      "passed": 2
+    },
+    "test_agent_fast_path_close": {
+      "passed": 5
+    },
+    "test_agent_graph": {
+      "passed": 31
+    },
+    "test_agent_images": {
+      "passed": 26
+    },
+    "test_agent_observe": {
+      "passed": 7
+    },
+    "test_agent_prefilter": {
+      "passed": 5
+    },
+    "test_agent_prompts": {
+      "passed": 6
+    },
+    "test_agent_recovery": {
+      "passed": 9
+    },
+    "test_agent_session": {
+      "passed": 21
+    },
+    "test_agent_tiers": {
+      "passed": 25
+    },
+    "test_agent_verify": {
+      "passed": 21
+    },
+    "test_approval_texts": {
+      "passed": 15
+    },
+    "test_auto_settings_ui": {
+      "passed": 1
+    },
+    "test_browser_actions": {
+      "passed": 26
+    },
+    "test_browser_agent": {
+      "passed": 28
+    },
+    "test_browser_close_forms": {
+      "passed": 34
+    },
+    "test_browser_close_forms_live": {
+      "passed": 9
+    },
+    "test_browser_downloads": {
+      "passed": 25,
+      "skipped": 3
+    },
+    "test_browser_listing": {
+      "passed": 19
+    },
+    "test_browser_live": {
+      "passed": 44
+    },
+    "test_browser_policy": {
+      "passed": 876
+    },
+    "test_browser_review": {
+      "passed": 26
+    },
+    "test_browser_session": {
+      "passed": 44
+    },
+    "test_c02_scenarios": {
+      "passed": 4
+    },
+    "test_cache": {
+      "passed": 40
+    },
+    "test_capture_bundle": {
+      "passed": 7
+    },
+    "test_capture_bundle_ui": {
+      "passed": 5
+    },
+    "test_cli": {
+      "passed": 29
+    },
+    "test_cli_session": {
+      "passed": 13
+    },
+    "test_click_only_scope": {
+      "passed": 8
+    },
+    "test_command_classify": {
+      "passed": 786
+    },
+    "test_command_parser": {
+      "passed": 315
+    },
+    "test_command_runner": {
+      "passed": 27
+    },
+    "test_desktop_calc_click": {
+      "passed": 17
+    },
+    "test_desktop_fixes": {
+      "passed": 141
+    },
+    "test_desktop_flows": {
+      "passed": 13
+    },
+    "test_desktop_pointer": {
+      "passed": 64
+    },
+    "test_desktop_policy": {
+      "passed": 894
+    },
+    "test_desktop_real_layer": {
+      "passed": 10
+    },
+    "test_desktop_runtime": {
+      "passed": 23
+    },
+    "test_desktop_screen": {
+      "passed": 44
+    },
+    "test_desktop_tools": {
+      "passed": 78
+    },
+    "test_desktop_uia": {
+      "passed": 47
+    },
+    "test_desktop_windows": {
+      "passed": 20
+    },
+    "test_dialog": {
+      "passed": 70
+    },
+    "test_dialog_say": {
+      "passed": 13
+    },
+    "test_downloads": {
+      "passed": 112
+    },
+    "test_drag_progress_recovery": {
+      "passed": 8
+    },
+    "test_drag_trace_progress": {
+      "passed": 12
+    },
+    "test_evaluation": {
+      "passed": 55
+    },
+    "test_evaluation_summary": {
+      "passed": 15
+    },
+    "test_fallback": {
+      "passed": 7
+    },
+    "test_fast_path_lc04": {
+      "passed": 34
+    },
+    "test_files_append": {
+      "passed": 35
+    },
+    "test_gate_app_session": {
+      "passed": 267
+    },
+    "test_gate_auto": {
+      "passed": 13
+    },
+    "test_grants": {
+      "passed": 76,
+      "skipped": 1
+    },
+    "test_grants_phrases": {
+      "passed": 114
+    },
+    "test_hands_free_approvals": {
+      "passed": 105
+    },
+    "test_intent_classifier": {
+      "passed": 25
+    },
+    "test_intent_dataset": {
+      "passed": 3
+    },
+    "test_intent_holdout_schema": {
+      "passed": 5
+    },
+    "test_intent_router": {
+      "passed": 39
+    },
+    "test_intent_rules": {
+      "passed": 41
+    },
+    "test_launcher": {
+      "passed": 147
+    },
+    "test_model": {
+      "passed": 30
+    },
+    "test_mt_archive": {
+      "passed": 3
+    },
+    "test_mt_calculator": {
+      "passed": 13
+    },
+    "test_mt_catalog": {
+      "passed": 5
+    },
+    "test_mt_compare": {
+      "passed": 2
+    },
+    "test_mt_dedup": {
+      "passed": 3
+    },
+    "test_mt_efficiency": {
+      "passed": 1
+    },
+    "test_mt_memory": {
+      "passed": 3
+    },
+    "test_mt_run": {
+      "passed": 4
+    },
+    "test_mt_stages": {
+      "passed": 7
+    },
+    "test_mt_usage": {
+      "passed": 3
+    },
+    "test_paint_canvas_lookup": {
+      "passed": 6
+    },
+    "test_paint_capture": {
+      "passed": 2
+    },
+    "test_paint_combined_verification": {
+      "passed": 3
+    },
+    "test_paint_drag": {
+      "passed": 9
+    },
+    "test_paint_flow": {
+      "passed": 2
+    },
+    "test_paint_guidance": {
+      "passed": 2
+    },
+    "test_paint_loop": {
+      "passed": 6
+    },
+    "test_paint_toggle": {
+      "passed": 21
+    },
+    "test_paint_upgrade": {
+      "passed": 3
+    },
+    "test_paint_visual_verification": {
+      "passed": 18
+    },
+    "test_pdf_recovery": {
+      "passed": 13
+    },
+    "test_policy_approvals": {
+      "passed": 57
+    },
+    "test_policy_budgets": {
+      "passed": 16
+    },
+    "test_policy_gate": {
+      "passed": 185
+    },
+    "test_policy_gate_reversible": {
+      "passed": 48
+    },
+    "test_policy_paths": {
+      "passed": 61,
+      "skipped": 1
+    },
+    "test_policy_types": {
+      "passed": 63
+    },
+    "test_prefilter_classifier": {
+      "passed": 20
+    },
+    "test_prefilter_dataset": {
+      "passed": 7
+    },
+    "test_prefilter_decide": {
+      "passed": 24
+    },
+    "test_prefilter_holdout": {
+      "passed": 6
+    },
+    "test_prefilter_holdout_compound": {
+      "passed": 3
+    },
+    "test_prefilter_holdout_lc13_schema": {
+      "passed": 4
+    },
+    "test_prefilter_lc13": {
+      "passed": 106
+    },
+    "test_prefilter_lexicon": {
+      "passed": 175
+    },
+    "test_prefilter_loader": {
+      "passed": 23
+    },
+    "test_prefilter_lv01": {
+      "passed": 21
+    },
+    "test_prefilter_normalize": {
+      "passed": 17
+    },
+    "test_prefilter_restrictions": {
+      "passed": 58
+    },
+    "test_pulse1": {
+      "passed": 9
+    },
+    "test_pulse2": {
+      "passed": 15
+    },
+    "test_pulse3": {
+      "passed": 5
+    },
+    "test_pulse4": {
+      "passed": 3
+    },
+    "test_pulse5": {
+      "passed": 2
+    },
+    "test_pulse6": {
+      "passed": 2
+    },
+    "test_pulse7": {
+      "passed": 6
+    },
+    "test_pulse8": {
+      "passed": 7
+    },
+    "test_pulse9": {
+      "passed": 2
+    },
+    "test_quiet1": {
+      "passed": 10
+    },
+    "test_quiet2": {
+      "passed": 9
+    },
+    "test_quiet3": {
+      "passed": 6
+    },
+    "test_quiet3_adapter": {
+      "passed": 4
+    },
+    "test_quiet3_exe": {
+      "passed": 2
+    },
+    "test_quiet3_gate": {
+      "passed": 7
+    },
+    "test_redaction": {
+      "passed": 16
+    },
+    "test_redaction_reasoning_count": {
+      "passed": 1
+    },
+    "test_router": {
+      "passed": 103
+    },
+    "test_router_browser_close": {
+      "passed": 24
+    },
+    "test_scaffold": {
+      "passed": 52
+    },
+    "test_scenario_files": {
+      "passed": 6
+    },
+    "test_scenario_web_fix": {
+      "passed": 8
+    },
+    "test_settings": {
+      "passed": 75
+    },
+    "test_show_folder": {
+      "passed": 89
+    },
+    "test_speed1": {
+      "passed": 2
+    },
+    "test_speed2": {
+      "passed": 5
+    },
+    "test_speed3": {
+      "passed": 3
+    },
+    "test_speed4": {
+      "passed": 20
+    },
+    "test_speed5": {
+      "passed": 1
+    },
+    "test_speed6": {
+      "passed": 6
+    },
+    "test_speed7": {
+      "passed": 2
+    },
+    "test_speed8": {
+      "passed": 1
+    },
+    "test_stroke_local_capture": {
+      "passed": 1
+    },
+    "test_stroke_pixels": {
+      "passed": 7
+    },
+    "test_swift1": {
+      "passed": 3
+    },
+    "test_swift2": {
+      "passed": 3
+    },
+    "test_swift3": {
+      "passed": 2
+    },
+    "test_swift4": {
+      "passed": 10
+    },
+    "test_swift5": {
+      "passed": 4
+    },
+    "test_swift6": {
+      "passed": 2
+    },
+    "test_swift7": {
+      "passed": 1
+    },
+    "test_swift8": {
+      "passed": 8
+    },
+    "test_swift8_dispatch": {
+      "passed": 8
+    },
+    "test_swift9": {
+      "passed": 9
+    },
+    "test_swift9_timings": {
+      "passed": 5
+    },
+    "test_tiers": {
+      "passed": 65
+    },
+    "test_trace": {
+      "passed": 12
+    },
+    "test_ui_app": {
+      "passed": 34
+    },
+    "test_ui_click_button": {
+      "passed": 5
+    },
+    "test_ui_dialog": {
+      "passed": 24
+    },
+    "test_ui_grants": {
+      "passed": 26
+    },
+    "test_ui_hands_free_page": {
+      "passed": 14
+    },
+    "test_ui_round2": {
+      "passed": 9
+    },
+    "test_ui_session": {
+      "passed": 12
+    },
+    "test_ui_settings": {
+      "passed": 36
+    },
+    "test_ui_tray": {
+      "passed": 20
+    },
+    "test_ui_voice": {
+      "passed": 31
+    },
+    "test_ui_win32": {
+      "passed": 23
+    },
+    "test_ui_wiring": {
+      "passed": 30
+    },
+    "test_voice_audio": {
+      "passed": 10
+    },
+    "test_voice_controller": {
+      "passed": 37
+    },
+    "test_voice_levels": {
+      "passed": 52
+    },
+    "test_voice_models": {
+      "passed": 17
+    },
+    "test_voice_stt": {
+      "passed": 16
+    },
+    "test_voice_tts": {
+      "passed": 12
+    },
+    "test_voice_wake": {
+      "passed": 63
+    },
+    "test_voice_wake_controller": {
+      "passed": 30
+    },
+    "test_voice_wake_e2e": {
+      "passed": 19
+    },
+    "test_web_fixtures": {
+      "passed": 22
+    },
+    "test_window_minimize_approval": {
+      "passed": 13
+    }
+  },
+  "offline_deselected": 10,
+  "pytest": "9.2.0",
+  "python": "3.12.7",
+  "runs": [
+    {
+      "cases": 7856,
+      "cumulative": {
+        "passed": 7836,
+        "skipped": 20
+      },
+      "group": "report"
+    },
+    {
+      "cases": 13,
+      "cumulative": {
+        "passed": 7849,
+        "skipped": 7
+      },
+      "group": "voice"
+    },
+    {
+      "cases": 1,
+      "cumulative": {
+        "passed": 7850,
+        "skipped": 6
+      },
+      "group": "host"
+    }
+  ]
+}

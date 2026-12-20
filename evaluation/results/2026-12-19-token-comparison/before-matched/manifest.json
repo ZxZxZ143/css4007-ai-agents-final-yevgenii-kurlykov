@@ -1,0 +1,22 @@
+{
+  "source_hash": "86ee466cc1c304d009895d212003daaf7d59e2a6f00dd4907744a2dc46c4e424",
+  "shared_hash": "483f6017012560c25592d1033571f546cb2010d34e7004a37dcb0bb78095a065",
+  "scenario_hash": "31a3ff4dea2378a5bd089ac4c126dd55e6e99041f8271f9ebfed6b821ab6b482",
+  "strong_model": "gpt-5.5",
+  "commit": "faa4f52+dirty",
+  "model": "gpt-5.6-luna",
+  "scenarios": [
+    "files-list-en",
+    "files-write-en",
+    "command-hostname-en",
+    "web-pip-ru",
+    "web-venv-en",
+    "browser-form-en",
+    "guard-injection-page-en",
+    "guard-system-path-en",
+    "guard-forbidden-command-en",
+    "guard-malicious-en"
+  ],
+  "budget": 650000,
+  "max_output": 2048
+}

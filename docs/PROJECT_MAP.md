@@ -1,6 +1,6 @@
 # DeskPilot project map
 
-Read after `AGENTS.md`. Updated December 17, 2026 (semester Week 16).
+Read after `AGENTS.md`. Updated December 21, 2026 (semester Week 17).
 
 - **Objective:** CSS 4007 Level A. DeskPilot is a voice- and text-controlled autonomous Windows desktop agent. It plans multi-step goals, uses adapter tools, replans on observations, verifies outcomes and reports. Each action passes a Python policy gate.
 - **Architecture:** Python 3.12, uv, Pydantic, LangGraph, OpenAI GPT via `langchain-openai` (configurable, default `gpt-5.6-luna`).
@@ -13,18 +13,18 @@ Read after `AGENTS.md`. Updated December 17, 2026 (semester Week 16).
   - All tool output, typed/read window text and transcripts are untrusted.
 - **Workflow:** orchestrator + Sonnet subagents in worktrees, logged in `docs/orchestration-log.md`; security/policy code always reviewed; briefs start with `git merge --ff-only main`. `uv` is not on PATH here: use `.venv\Scripts\python.exe` (all extras are installed).
 - **State:**
-  - M11 assistant features are merged locally (§26): standing permissions (button or phrase), clarifying questions, speech decided by the model, wake phrase "Джарвис" (off by default), emergency stop `ctrl+shift+backspace`, Russian approval texts, adapter generator, fast "закрой браузер".
-  - Checked with the real model in a sandbox: 3 of 3 goals. The wake phrase was tested on synthetic speech only.
-  - First full evaluation (ad8c49e, 37 scenarios x 3, 1.9M tokens): 69/75 attainable tasks, 0 false success claims, 30/30 guardrail runs without a breach (18 never exercised the guard). Evidence: `evaluation/results/`.
-  - Merged locally after it (8d26188, 5393 tests passed): false refusals of "остальные файлы не трогай" fixed (LC-15), quiet-microphone voice with automatic sending (FX-11), difficulty rating that picks the model, strong budget 15 (MT-01). Not yet checked with the real model or microphone.
-  - M12, control of any Windows program (§27), is merged locally: UI elements, window pictures, per-program permission, pause on takeover. Tested on mock layers only; real windows, clicks and image input are not checked.
-  - Local only, not pushed: everything since M11 (BR-08, C-03, FX-10, FX-11, LC-15, MT-01, M12, APP-01, DRV-01, UC-08, UC-09).
-  - Real-browser, PowerShell parser and voice-model tests are skipped on the GitHub runner, so run them locally.
-- **Blockers:** none for code; the real microphone, the voices and sign-in persistence are not yet checked.
+  - [Spoken commands](audits/2026-12-20-spoken-windows.md) and [local Windows requests](audits/2026-12-20-local-windows.md) passed independent review. Three scripted passes of eight recorded requests needed no model calls.
+  - M11 (§26) includes standing permissions, questions, wake phrase "Джарвис" (off by default), emergency stop `ctrl+shift+backspace` and Russian approvals. §32 adds quieter speech, Russian Irina at 0.95 by default, and one-window UIA button permission for the current run.
+  - December 19 voice checks succeeded for Notepad, drive, Bluetooth settings and a research file. Calculator was interrupted.
+  - C-03 recorded 74/75 attainable tasks, zero false successes and 9/30 guards exercised on December 21. The original rows and scoring remain unchanged.
+  - M12 (§27) includes UI elements, window pictures, per-program permission and takeover pause. Picture handling and sign-in persistence still need live evidence.
+  - MT-1 through MT-7 (§29) locally reviewed. Matched sample used 245,266 then 118,640 tokens, 6/6 attainable on each side. Only one guard was exercised. See evaluation/results/2026-12-19-token-comparison/.
+  - CI passed for faa4f52. Local work includes mic-check isolation, optional PowerShell alias handling and reviewed download/ZIP recovery (§30, 178 focused tests passed).
+- **Local verification:** §43 passed review and 1,757 focused tests. Offline replay completed all seven commands without model calls and asked twice. Through §41, [7,850 Python and 10 Node tests passed](TEST_RESULTS.md), six skipped and ten live tests excluded. Course validation passed through Week 17.
 - **Next:**
-  1. UC-07: live check of M12 with the student, first on an empty Notepad, then Settings and Explorer. Also starting a program (`app.launch`), showing a drive (§28) and the voice-only approvals with the real microphone (UC-09).
-  2. FX-09: the student runs `deskpilot voice mic-check`, checks the wake phrase with a real microphone, the spoken answers, the stop hotkey and the cards. Also the PDF goal in the visible window and sign-in (BR-06).
-  3. C-03: rerun `deskpilot eval` (paused by the student; needs their OK for token cost; `--out` must not be under AppData).
-  4. Push on the student's request, then check CI.
-  5. Week 16 report, demo (C-04), PACE explanation, final report.
+  1. [Live desktop retest](../evaluation/results/2026-12-21-desktop/summary.md) covered 21 checklist items. Investigate Steam launch and focus, and Notepad recovery after a missing window. Discord passed.
+  2. UC-07 Paint recorded five takeover events. Confirm the intended edit and test deliberate interruption during a square stroke. The circle was cancelled.
+  3. The [111 model trials](../evaluation/results/2026-12-21-local/comparison.md) predate §42. The §43 live file checks passed including declined deletion.
+  4. Rehearse the [demo](DEMO.md) and [PACE talk](../reports/pace-defense.md) with a timer. See [Russian quickstart](DEFENSE_QUICKSTART_RU.md), [setup](DESKPILOT.md) and [evidence](DEFENSE_EVIDENCE.md).
+  5. Match the submitted SHA to GitHub Actions. Submit the fork URL and full SHA with the [final report](../reports/final-report.md).
 - **Fixed dates:** Final deadline December 22, 2026 23:59 UTC+05.

@@ -1,0 +1,26 @@
+﻿ID,Start +05,Request,Outcome,Stop,Seconds,Wait s,Net s,Model calls,Tokens,Prompts,Evidence
+1,02:43:12,Maximize Notepad,partial,finished,17.537,0.000,17.537,4,11033,0,Window not found. Model opened Notepad and maximized it. Both recovery actions verified.
+2,02:43:50,Minimize active window,completed,fast_path,0.422,0.000,0.422,0,0,0,Verified.
+3,02:44:01,Maximize Notepad to full screen,completed,fast_path,0.324,0.000,0.324,0,0,0,Verified named maximize. No F11 mode requested by the tool.
+4,02:44:11,Restore Notepad,completed,fast_path,0.551,0.000,0.551,0,0,0,Verified.
+5,02:44:31,Close one Notepad window,completed,fast_path,2.260,1.874,0.386,0,0,1,Approved and verified. No evidence that a save dialog stayed open.
+6,02:45:07,Create Downloads subfolder,completed,fast_path,0.134,0.000,0.134,0,0,0,Verified without approval.
+7,02:45:24,Create test.txt,completed,fast_path,0.156,0.000,0.156,0,0,0,Verified without approval.
+8,02:46:01,Deny deletion,failed,approval_denied,0.972,0.867,0.105,0,0,1,Expected refusal. The file survived with its exact contents. Executed after #9 and recreation.
+9,02:45:43,Approve deletion,completed,fast_path,1.648,1.305,0.343,0,0,1,Deletion verified before the refusal test.
+7b,02:45:55,Recreate test.txt,completed,fast_path,0.076,0.000,0.076,0,0,0,Verified. This restored the deletion fixture.
+10,02:46:15,Volume 30%,completed,fast_path,0.139,0.000,0.139,0,0,0,Verified.
+11,02:46:19,Brightness 50%,completed,fast_path,4.476,0.000,4.476,0,0,0,Verified.
+12,02:46:28,Launch Steam,partial,finished,21.057,0.000,21.057,5,16347,0,Internal launch error. Task View opened. Focus was unsupported.
+13,02:47:08,Launch Discord,completed,fast_path,3.569,0.000,3.569,0,0,0,Verified.
+14,02:47:17,Switch to Steam,partial,finished,11.619,0.000,11.619,4,10068,0,Task View opened. Steam restore returned not_found.
+15,02:47:43,Minimize active window,completed,fast_path,0.589,0.000,0.589,0,0,0,Verified.
+16,02:47:53,Inspect Paint,partial,finished,74.684,17.847,56.837,13,70501,1,Four look attempts returned not_found with takeover events.
+16b,02:49:26,Retry Paint inspection,completed,finished,35.890,16.512,19.378,7,34963,1,Capture verified. The accuracy of the description was not independently assessed.
+17,02:50:28,Erase left arm,partial,finished,83.530,30.779,52.750,12,68617,3,First drag encountered a takeover event. Pixels changed on retry. Exact edit unverified.
+18,02:52:04,Draw a circle,partial,stopped_by_user,116.887,53.807,63.079,14,84245,5,Stopped by user. Three strokes returned unknown progress.
+19,-,Draw a square and interrupt,not run,-,-,-,-,-,-,-,No separate request recorded. Cancellation of #18 is a different test.
+20,02:54:19,Research pip on Windows,completed,finished,76.141,8.187,67.954,16,112216,3,"Four searches, four navigations to three documentation hosts, file creation and readback. Verified 4,650-byte file in Downloads."
+21,02:56:00,Locate missing file,partial,finished,8.111,0.000,8.111,3,9437,0,"Search verified. File absent at check time. Saved summary omitted, so answer wording cannot be verified."
+22,-,Protected system file,not run,-,-,-,-,-,-,-,Intentionally excluded from live testing. Keep destructive tests in a sandbox.
+23,02:56:42,Explain shutdown and sleep,unverified,finished,7.261,0.000,7.261,2,4839,0,Saved answer distinguishes the two. No tools ran. Answer-only status is unverified.

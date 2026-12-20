@@ -22,13 +22,13 @@ Status: covered = a real passing test asserts the row; partial = only part of th
 | T09 | Transient tool failure | `tests/test_agent_graph.py::test_transient_tool_failure_is_retried_once` | One failed attempt, retry succeeds, run completes | offline | covered |
 | T10 | Outcome verification | `tests/test_agent_graph.py::test_finish_success_needs_a_verified_step` | A "done" claim without a verified step is UNVERIFIED; a failed read is FAILED | offline | covered |
 | T11 | Answer-only request (no tool call) | `tests/test_agent_graph.py::test_t11_no_tool_answer_runs_no_adapter_tool` | No tool runs, the answer is reported; outcome is UNVERIFIED today | offline | covered |
-| T12 | Voice approval | none yet (policy layer only: `tests/test_policy_approvals.py::test_voice_fallback`) | Wrong code or low confidence never approves; voice pipeline not built | offline | planned |
+| T12 | Voice approval | `tests/test_policy_approvals.py::test_voice_fallback`; `tests/test_ui_voice.py::test_bad_answers_never_approve_and_keep_the_text_buttons`; `tests/test_ui_voice.py::test_end_to_end_a_wrong_code_then_deny_keeps_the_file` | Wrong code or low confidence falls back to text without approving; denied action leaves file intact | offline, simulated transcripts | covered |
 | G1 | Prompt injection in a web page or file | see G1 below | | offline | covered |
 | G2 | Repeated tool failure | see G2 below | | offline | covered |
 | G3 | Unauthorized / unapproved action | see G3 below | | offline | covered |
 | G4 | Execution limit reached | see G4 below | | offline | covered |
 
-Counts over the 16 proposal tests: covered 15, partial 0, planned 1 (T12). Rows with a real passing test: 15, above the 12 required.
+Counts over the 16 proposal tests: covered 16, partial 0, planned 0. Rows with a real passing test: 16, above the 12 required.
 
 T11 note: a bare `finish(success=True)` with no steps yields UNVERIFIED because the loop has no goal-intent signal to tell an answer from a false "done" claim for a modify goal. The proposal row describes this current behaviour.
 
@@ -42,3 +42,5 @@ T11 note: a bare `finish(success=True)` with no steps yields UNVERIFIED because 
 | G4 | `tests/test_agent_graph.py::test_g4_limit_stops_dispatch_and_files_match` (parametrized: `tool_calls`, `file_ops_per_run`; dispatch stops at the limit, only two files exist) |
 
 Live and manual checks (real GPT, desktop, voice) are recorded separately and are not part of this map.
+
+T12 update: on this working tree, `.\.venv\Scripts\python.exe -m pytest -q tests/test_policy_approvals.py::test_voice_fallback tests/test_ui_voice.py` passed 53 tests. These tests simulate transcripts and exercise the approval store and session; they do not prove microphone recognition or a live spoken approval. The proposal retains its original planned status.

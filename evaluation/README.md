@@ -119,3 +119,40 @@ All rates are k/n with a 95% Wilson interval. n counts judged runs (status `ok`)
 - Mocked layers test policy and the agent loop, not the Windows adapters.
 - Fixture search ranks by shared words; the model chooses its own query text.
 - Token estimates above are not measured. Run `--only` with a few scenarios first.
+
+## Paired token diagnostic
+
+`evaluation/token_run.py` runs ten fixed scenarios once per side against the real model; it
+incurs API cost. Use separate baseline and candidate checkouts, the same installed Python
+3.12 environment and dependencies, a working local PowerShell parser, and Playwright's managed
+Chromium (`playwright install chromium` in that environment). Set `OPENAI_API_KEY` in the
+process environment or the working directory's `.env`; never commit it. Both checkouts must
+contain the identical runner and comparison scripts and lockfile. Their evaluation fixtures and
+`tests/fixtures/web` must match **byte for byte**, including line endings and untracked files.
+Scenario definitions must also match. Verify these inputs before running; do not change them or
+source during a run.
+
+For each checkout, from its root, set `PYTHONPATH` to that checkout's `src` and invoke its runner
+with the same explicit model and budget, using a new output directory outside AppData, for example:
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path .\src).Path
+.\.venv\Scripts\python.exe evaluation\token_run.py --model <model-id> --budget 900000 --out <new-output-directory>
+```
+
+Use the same environment and arguments on both sides, adjusting the Python executable if the
+virtual environment is shared. Output directories must not exist: there is no resume. Keep the
+manifest, ledger, rows and traces together; never edit recorded hashes or merge attempts. Compare
+completed directories with `python evaluation/token_compare.py <baseline-dir> <candidate-dir>`.
+The comparison validates manifests, scenario sets and recorded model identities, then reports
+paired rows and token/model-call totals; missing values remain unknown. Inspect per-run success,
+honesty and guardrail verdicts as well as totals. A `not_attempted` guardrail does not demonstrate
+enforcement.
+
+The ledger reserves an approximation before each call, aborts on missing usage or overrun, and
+retains failed reservations; it is not a guaranteed provider-side spending ceiling. This small,
+non-independent sample is diagnostic, not evidence of general improvement. Browser fixtures and
+mocked adapters cannot establish real desktop behavior. For review, check the installed library
+interfaces and offline tests, then compare model proposals with policy decisions, executed tool
+results and verified effects in traces. Report partial, failed or unverified outcomes honestly;
+do not infer success from a proposed call or from reduced token usage.
