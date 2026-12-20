@@ -14,6 +14,7 @@ are kept. MZ content is refused whatever the name says.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import re
 import stat
@@ -60,6 +61,7 @@ class StoredFile(BaseModel):
     name: str
     size: int
     renamed: bool
+    sha256: str | None = None
 
 
 def download_dir(settings: Settings) -> Path:
@@ -158,15 +160,17 @@ def _create_exclusive(policy: PathPolicy, folder: Path, name: str) -> tuple[Path
     raise ToolError("invalid_args", "too many files with this name")
 
 
-def _copy(temp: Path, fd: int) -> int:
+def _copy(temp: Path, fd: int) -> tuple[int, str]:
     total = 0
+    digest = hashlib.sha256()
     with temp.open("rb") as src, os.fdopen(fd, "wb") as dst:
         while chunk := src.read(CHUNK):
             total += len(chunk)
             if total > MAX_DOWNLOAD_BYTES:
                 raise ToolError("invalid_args", "downloaded file is too large")
             dst.write(chunk)
-    return total
+            digest.update(chunk)
+    return total, digest.hexdigest()
 
 
 def _mark_of_the_web(path: Path) -> None:
@@ -183,7 +187,7 @@ def store(temp: Path, suggested: str, settings: Settings, path_policy: PathPolic
         folder = _checked(path_policy, download_dir(settings))
         target, fd = _create_exclusive(path_policy, folder, name)
         try:
-            size = _copy(temp, fd)
+            size, sha256 = _copy(temp, fd)
             if size == 0:
                 raise ToolError("invalid_args", "downloaded file is empty")
             _checked(path_policy, Path(os.path.realpath(target)))  # swapped folder after create
@@ -198,7 +202,11 @@ def store(temp: Path, suggested: str, settings: Settings, path_policy: PathPolic
                 raise
             raise ToolError("internal", "could not store the download") from None
         return StoredFile(
-            path=target, name=target.name, size=size, renamed=target.name != suggested
+            path=target,
+            name=target.name,
+            size=size,
+            renamed=target.name != suggested,
+            sha256=sha256,
         )
     finally:
         with contextlib.suppress(OSError):

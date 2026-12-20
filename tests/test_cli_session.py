@@ -91,7 +91,8 @@ def test_console_channel_numbers_text_and_no_answer() -> None:
     assert channel.ask(question).reason == "timeout"  # empty line
     assert channel.ask(question).reason == "timeout"  # EOF
     assert "  1. a.txt" in out.getvalue() and "  2. b.txt" in out.getvalue()
-    assert channel.say("hello") and "hello" in out.getvalue()
+    assert not channel.say("hello")
+    assert "hello" in out.getvalue()
 
 
 def _console_env(tmp_path: Path) -> tuple[object, object, Path]:

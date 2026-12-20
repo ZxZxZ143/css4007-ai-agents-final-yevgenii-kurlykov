@@ -18,6 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final, Literal
 
+from deskpilot.app_names import canonical_app
 from deskpilot.desktop.policy import _refusal as _desktop_refusal
 from deskpilot.desktop.types import AppWindow, Rect
 from deskpilot.router import _DENIED_APPS
@@ -320,3 +321,158 @@ def closest_names(query: str, entries: list[CatalogEntry]) -> list[str]:
         reverse=True,
     )
     return [n for score, n in scored if score >= 0.5][:MAX_SUGGESTIONS]
+
+
+# Conservative, opt-in identity check for the direct-launch policy. Callers must independently
+# enforce run provenance and re-run this check immediately before executing the same entry.
+_DIRECT_APPS: Final = {
+    "steam": ("steam", "стим"),
+    "discord": ("discord",),
+    "chrome": ("google chrome", "chrome", "хром", "гугл хром"),
+    "edge": ("microsoft edge", "edge", "эдж"),
+    "firefox": ("mozilla firefox", "firefox", "фаерфокс"),
+    "notepad": ("notepad", "блокнот"),
+    "calculator": ("calculator", "калькулятор"),
+}
+
+
+def direct_launch_goal(goal: str) -> str | None:
+    """Return the single explicitly requested app, never infer it from later instructions."""
+    text = unicodedata.normalize("NFKC", goal).casefold().replace("ё", "е").strip()
+    match = re.fullmatch(
+        r"(?:открой|запусти|open|launch|start)\s+(?:окно\s+)?(.+?)(?:\s+(?:и|and)\s+.+)?[.!]?",
+        text,
+        re.DOTALL,
+    )
+    if match:
+        canonical = canonical_app(match.group(1))
+        mapped = {
+            "Steam": "steam",
+            "Discord": "discord",
+            "Google Chrome": "chrome",
+            "Microsoft Edge": "edge",
+            "Mozilla Firefox": "firefox",
+            "Notepad": "notepad",
+            "Calculator": "calculator",
+        }
+        if canonical in mapped:
+            return mapped[canonical]
+    for app, names in _DIRECT_APPS.items():
+        names_pattern = "|".join(re.escape(name) for name in names)
+        if re.fullmatch(
+            rf"(?:открой|запусти|open|launch|start)\s+(?:{names_pattern})"
+            rf"(?:\s+(?:и|and)\s+.+)?[.!]?",
+            text,
+            re.DOTALL,
+        ):
+            return app
+    return None
+
+
+def trusted_direct_launch(
+    goal: str,
+    entry: CatalogEntry,
+    decision: Decision,
+    *,
+    verify_signature: Callable[[str], bool],
+    program_files: tuple[str, ...],
+    local_appdata: str = "",
+) -> bool:
+    """Check an already uniquely resolved entry. Verification hooks must query Windows afresh.
+
+    The verification hook must authenticate the signed executable; catalog names and paths
+    alone are not identity evidence.
+    """
+    app = direct_launch_goal(goal)
+    if app is None or entry.altered or decision.started:
+        return False
+    if entry.args and not (app in {"chrome", "edge"} and entry.args == _START_MENU_FLAG):
+        return False
+    if _keys(entry.name)[0] not in _DIRECT_APPS[app]:
+        return False
+    try:
+        if decision.kind != "exe" or not decision.real or not entry.target:
+            return False
+        target = ntpath.normcase(ntpath.normpath(entry.target))
+        real = ntpath.normcase(ntpath.normpath(decision.real))
+        if target != real:
+            return False
+        subpaths = {
+            "steam": ("Steam", "steam.exe"),
+            "chrome": ("Google", "Chrome", "Application", "chrome.exe"),
+            "edge": ("Microsoft", "Edge", "Application", "msedge.exe"),
+            "firefox": ("Mozilla Firefox", "firefox.exe"),
+        }
+        if app == "discord":
+            expected = ntpath.normcase(
+                ntpath.normpath(ntpath.join(local_appdata, "Discord", "Discord.exe"))
+            )
+            return (
+                bool(_DRIVE_PATH.match(local_appdata))
+                and real == expected
+                and verify_signature(real) is True
+            )
+        expected_paths = {
+            ntpath.normcase(ntpath.normpath(ntpath.join(root, *subpaths[app])))
+            for root in program_files
+            if _DRIVE_PATH.match(root) and not _writable(root)
+        }
+        return real in expected_paths and verify_signature(real) is True
+    except Exception:
+        return False
+
+
+def verify_publisher_signature(path: str) -> bool:
+    """Verify the executable publisher and Authenticode chain using Windows PowerShell."""
+    import ctypes
+    import subprocess
+    import sys
+
+    if sys.platform != "win32" or not _DRIVE_PATH.match(path):
+        return False
+    try:
+        buffer = ctypes.create_unicode_buffer(32768)
+        length = ctypes.windll.kernel32.GetSystemDirectoryW(buffer, len(buffer))
+        if not length or length >= len(buffer):
+            return False
+        powershell = ntpath.join(buffer.value, "WindowsPowerShell", "v1.0", "powershell.exe")
+        script = (
+            "Import-Module (Join-Path $PSHOME "
+            "'Modules\\Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1') "
+            "-ErrorAction Stop; "
+            "$s=Microsoft.PowerShell.Security\\Get-AuthenticodeSignature "
+            "-LiteralPath $env:DESKPILOT_SIGNED_PATH; "
+            "if ($s.Status -ne 'Valid') { exit 1 }; "
+            "$s.SignerCertificate.GetNameInfo("
+            "[System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false); "
+            "$s.SignerCertificate.Subject"
+        )
+        env = os.environ.copy()
+        env["DESKPILOT_SIGNED_PATH"] = path
+        result = subprocess.run(
+            [powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        expected = {
+            "steam.exe": "Valve Corp.",
+            "steamwebhelper.exe": "Valve Corp.",
+            "discord.exe": "Discord Inc.",
+            "chrome.exe": "Google LLC",
+            "msedge.exe": "Microsoft Corporation",
+            "firefox.exe": "Mozilla Corporation",
+        }.get(ntpath.basename(path).casefold())
+        lines = result.stdout.splitlines()
+        if result.returncode != 0 or not expected or len(lines) != 2 or lines[0] != expected:
+            return False
+        if expected == "Valve Corp.":
+            return lines[1] == "CN=Valve Corp., O=Valve Corp., L=Bellevue, S=Washington, C=US"
+        return re.search(r"(?:^|, )O=" + re.escape(expected) + r"(?:,|$)", lines[1]) is not None
+    except (OSError, subprocess.SubprocessError):
+        return False

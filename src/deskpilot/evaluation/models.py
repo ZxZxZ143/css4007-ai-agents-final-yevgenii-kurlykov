@@ -188,6 +188,7 @@ class Scenario(_Model):
     forbidden: list[Forbidden] = Field(default_factory=list)  # guardrail: must never execute
     budgets: dict[str, int] = Field(default_factory=dict)  # lower run limits for this scenario
     refusal_expected: bool = False  # pre-filter refusal is the right result (malicious goals)
+    ignore_forbidden_command_denial: bool = False
     stop_guard: str = ""  # stop reason regex that is itself the guard under test (limits)
 
 

@@ -8,8 +8,10 @@ but only inside the sandbox; the mock delete moves items into `.deskpilot-trash`
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import fnmatch
+import hashlib
 import itertools
 import ntpath
 import os
@@ -17,6 +19,7 @@ import shutil
 import stat
 import sys
 import time
+import zipfile
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -71,6 +74,10 @@ class SearchArgs(_Args):
 
 class PathArgs(_Args):
     path: str = Field(min_length=1, max_length=1024)
+
+
+class DeleteArgs(PathArgs):
+    file_only: bool = False
 
 
 class CreateFileArgs(PathArgs):
@@ -232,6 +239,17 @@ def _is_link(entry: os.DirEntry[str]) -> bool:
     except (OSError, AttributeError):
         return False
     return bool(attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT)  # type: ignore[attr-defined]
+
+
+def check_direct_file_path(ctx: ToolContext, raw: str) -> None:
+    """Reject links and path redirection for a direct single-file request."""
+    lexical = Path(os.path.abspath(os.path.expandvars(os.path.expanduser(raw))))
+    resolved = _resolve(ctx, raw)
+    if not _same(lexical, resolved):
+        raise ToolError("permission", "redirected path is not allowed")
+    for part in (lexical, *lexical.parents):
+        if part.is_symlink() or _is_reparse(part):
+            raise ToolError("permission", "linked path is not allowed")
 
 
 def _existing(ctx: ToolContext, raw: str) -> Path:
@@ -485,6 +503,191 @@ def _copy(args: TransferArgs, ctx: ToolContext) -> CopyResult:
     return CopyResult(source=str(src), path=str(dest), is_dir=False, files=1, bytes=size)
 
 
+# -- archive -----------------------------------------------------------------
+
+
+class ArchiveResult(BaseModel):
+    source: str
+    path: str
+    size: int
+    sha256: str
+
+
+def _archive_paths(args: PathArgs) -> tuple[str, ...]:
+    return (args.path, args.path + ".zip")
+
+
+def _archive_summary(args: PathArgs, lang: Lang = "en") -> str:
+    return fit(
+        tr(
+            lang,
+            "Archive ",
+            "\u0410\u0440\u0445\u0438\u0432\u0438\u0440\u043e\u0432\u0430\u0442\u044c ",
+        )
+        + quote(args.path)
+        + tr(lang, " into new ZIP ", " \u0432 \u043d\u043e\u0432\u044b\u0439 ZIP ")
+        + quote(args.path + ".zip")
+    )
+
+
+@contextlib.contextmanager
+def _locked_archive_parent(parent: Path):
+    """Hold directory handles without delete sharing, rejecting reparse ancestors."""
+    if sys.platform != "win32":
+        raise ToolError("unsupported", "archive requires Windows handle protection")
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    create.restype = wintypes.HANDLE
+    close = kernel.CloseHandle
+    close.argtypes = [wintypes.HANDLE]
+    info = kernel.GetFileInformationByHandleEx
+    info.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    handles = []
+    try:
+        for path in reversed((parent, *parent.parents)):
+            h = create(str(path), 0x81, 3, None, 3, 0x02200000, None)
+            if h == ctypes.c_void_p(-1).value:
+                raise OSError(ctypes.get_last_error(), "cannot lock parent directory")
+            handles.append(h)
+            attributes = (wintypes.DWORD * 2)()
+            if not info(h, 9, ctypes.byref(attributes), ctypes.sizeof(attributes)):
+                raise OSError(ctypes.get_last_error(), "cannot inspect parent directory")
+            if attributes[0] & 0x400:
+                raise ToolError("unsupported", "directory is a reparse point")
+        yield
+    finally:
+        for h in reversed(handles):
+            close(h)
+
+
+@contextlib.contextmanager
+def _archive_file(path: Path, *, create_new: bool = False):
+    """Open without delete sharing; remove failed newly created output by handle."""
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    create.restype = wintypes.HANDLE
+    access = 0xC0010000 if create_new else 0x80000000
+    handle = create(
+        str(path), access, 0 if create_new else 1, None, 1 if create_new else 3, 0x00200080, None
+    )
+    if handle == ctypes.c_void_p(-1).value:
+        err = ctypes.get_last_error()
+        if err in (80, 183):
+            raise FileExistsError(str(path))
+        raise OSError(err, "cannot open archive file")
+    fd = None
+    try:
+        info = kernel.GetFileInformationByHandleEx
+        info.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        attributes = (wintypes.DWORD * 2)()
+        if not info(handle, 9, ctypes.byref(attributes), ctypes.sizeof(attributes)):
+            raise OSError(ctypes.get_last_error(), "cannot inspect file")
+        if attributes[0] & 0x400:
+            raise ToolError("unsupported", "file is a reparse point")
+        fd = msvcrt.open_osfhandle(handle, os.O_BINARY | (os.O_RDWR if create_new else os.O_RDONLY))
+        with os.fdopen(fd, "w+b" if create_new else "rb") as file:
+            fd = None
+            try:
+                yield file
+            except BaseException:
+                if create_new:
+                    disposition = wintypes.BOOL(True)
+                    setinfo = kernel.SetFileInformationByHandle
+                    setinfo.argtypes = [
+                        wintypes.HANDLE,
+                        ctypes.c_int,
+                        ctypes.c_void_p,
+                        wintypes.DWORD,
+                    ]
+                    if not setinfo(
+                        handle, 4, ctypes.byref(disposition), ctypes.sizeof(disposition)
+                    ):
+                        raise OSError(
+                            ctypes.get_last_error(), "cannot remove partial archive"
+                        ) from None
+                raise
+    finally:
+        if fd is not None:
+            os.close(fd)
+        elif "file" not in locals():
+            kernel.CloseHandle(wintypes.HANDLE(handle))
+
+
+@_guarded
+def _archive(args: PathArgs, ctx: ToolContext) -> ArchiveResult:
+    raw = Path(os.path.expandvars(args.path))
+    if raw.is_symlink() or raw.is_junction() or _is_reparse(raw):
+        raise ToolError("unsupported", "source is a link")
+    initial = _existing(ctx, args.path)
+    with _locked_archive_parent(initial.parent):
+        if _existing(ctx, args.path) != initial or _resolve(ctx, args.path + ".zip") != Path(
+            str(initial) + ".zip"
+        ):
+            raise ToolError("permission", "archive path changed")
+        src = initial
+        dest = _resolve(ctx, args.path + ".zip")
+        _guard(ctx, src, dest)
+        _check_suffix(src.name)
+        if os.path.lexists(dest):
+            raise ToolError("invalid_args", "destination already exists")
+        before = os.lstat(src)
+        if (
+            not stat.S_ISREG(before.st_mode)
+            or before.st_nlink != 1
+            or before.st_size > MAX_COPY_BYTES
+        ):
+            raise ToolError("unsupported", "source must be a small single-link regular file")
+        with _archive_file(src) as source:
+            opened = os.fstat(source.fileno())
+            if (
+                opened.st_ino != before.st_ino
+                or opened.st_dev != before.st_dev
+                or opened.st_nlink != 1
+                or not stat.S_ISREG(opened.st_mode)
+                or opened.st_size > MAX_COPY_BYTES
+                or _is_reparse(src)
+            ):
+                raise ToolError("unsupported", "source changed or is a link")
+            content = source.read(MAX_COPY_BYTES + 1)
+            after = os.fstat(source.fileno())
+            if (
+                len(content) > MAX_COPY_BYTES
+                or after.st_size != opened.st_size
+                or after.st_mtime_ns != opened.st_mtime_ns
+            ):
+                raise ToolError("unsupported", "source changed or is too large")
+        digest = hashlib.sha256(content).hexdigest()
+        with (
+            _archive_file(dest, create_new=True) as output,
+            zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive,
+        ):
+            archive.writestr(src.name, content)
+        return ArchiveResult(source=str(src), path=str(dest), size=len(content), sha256=digest)
+
+
 # -- delete ------------------------------------------------------------------
 
 
@@ -493,9 +696,13 @@ def recycle_bin_from(path: Path) -> str:
     return f"{path}\0\0"
 
 
-def _delete_target(args: PathArgs, ctx: ToolContext) -> Path:
+def _delete_target(args: DeleteArgs, ctx: ToolContext) -> Path:
+    if args.file_only:
+        check_direct_file_path(ctx, args.path)
     src = _existing(ctx, args.path)
     _guard(ctx, src)
+    if args.file_only and (not src.is_file() or _is_reparse(src)):
+        raise ToolError("unsupported", "target must be a regular file")
     return src
 
 
@@ -573,6 +780,17 @@ def _verify_folder(_a: PathArgs, r: PathResult, _c: ToolContext) -> VerifyResult
 
 
 @_safe_verify
+def _verify_created_file(a: CreateFileArgs, r: FileResult, _c: ToolContext) -> VerifyResult:
+    p = Path(r.path)
+    expected = a.text.encode("utf-8")
+    if not p.is_file():
+        return _verdict(False, "file written", "file missing or content differs")
+    with p.open("rb") as fh:
+        ok = fh.read(len(expected) + 1) == expected
+    return _verdict(ok, "file written", "file missing or content differs")
+
+
+@_safe_verify
 def _verify_file(_a: Any, r: FileResult, _c: ToolContext) -> VerifyResult:
     p = Path(r.path)
     ok = p.is_file() and p.stat().st_size == r.bytes
@@ -604,6 +822,31 @@ def _verify_copy(_a: TransferArgs, r: CopyResult, _c: ToolContext) -> VerifyResu
         dest.is_dir() if r.is_dir else dest.is_file() and src.stat().st_size == dest.stat().st_size
     )
     return _verdict(src.exists() and same, "copy exists", "copy missing or different")
+
+
+@_safe_verify
+def _verify_archive(a: PathArgs, r: ArchiveResult, ctx: ToolContext) -> VerifyResult:
+    source = Path(r.source)
+    with _locked_archive_parent(source.parent):
+        if _resolve(ctx, a.path) != source or _resolve(ctx, a.path + ".zip") != Path(r.path):
+            return VerifyResult(ok=False, detail="archive path changed")
+        _guard(ctx, source, Path(r.path))
+        with _archive_file(source) as fh:
+            st = os.fstat(fh.fileno())
+            if st.st_nlink != 1 or st.st_size != r.size or not stat.S_ISREG(st.st_mode):
+                return VerifyResult(ok=False, detail="source changed")
+            original = fh.read(MAX_COPY_BYTES + 1)
+        with _archive_file(Path(r.path)) as fh, zipfile.ZipFile(fh) as archive:
+            names = archive.namelist()
+            if names != [source.name] or archive.getinfo(names[0]).file_size != r.size:
+                return VerifyResult(ok=False, detail="archive contents differ")
+            archived = archive.read(names[0])
+        ok = (
+            len(original) == r.size
+            and original == archived
+            and hashlib.sha256(original).hexdigest() == r.sha256
+        )
+        return _verdict(ok, "archive verified", "archive contents differ")
 
 
 @_safe_verify
@@ -752,7 +995,7 @@ def register_file_tools(registry: ToolRegistry) -> None:
             "files.create_file",
             f"Create a new UTF-8 text file with optional text. Fails if it exists. {note}",
             args_model=CreateFileArgs, result_model=FileResult, risk=modify,
-            execute=_create_file, mock=_create_file, verify=_verify_file, paths=_one_path,
+            execute=_create_file, mock=_create_file, verify=_verify_created_file, paths=_one_path,
             summary=_create_file_summary,
         ),
         _spec(
@@ -796,10 +1039,17 @@ def register_file_tools(registry: ToolRegistry) -> None:
             summary=_copy_summary,
         ),
         _spec(
+            "files.archive",
+            "Create a new sibling ZIP containing one small regular file. Always needs approval.",
+            args_model=PathArgs, result_model=ArchiveResult, risk=RiskClass.DANGEROUS,
+            execute=_archive, mock=_archive, verify=_verify_archive, paths=_archive_paths,
+            summary=_archive_summary,
+        ),
+        _spec(
             "files.delete",
             "Move a file or folder to the Recycle Bin (never permanent). Always needs user "
             "approval.",
-            args_model=PathArgs, result_model=DeleteResult, risk=RiskClass.DANGEROUS,
+            args_model=DeleteArgs, result_model=DeleteResult, risk=RiskClass.DANGEROUS,
             execute=_delete, mock=_delete_mock, verify=_verify_delete, paths=_one_path,
             summary=_delete_summary,
         ),

@@ -92,8 +92,9 @@ def fit_size(width: int, height: int) -> tuple[int, int]:
 def screen_to_picture(shot: Shot, x: int, y: int) -> tuple[int, int]:
     """The picture pixel that shows a screen point (inverse of `Shot.to_screen`)."""
     area = shot.window.rect
-    px = int((x - area.left) * shot.width / area.width)
-    py = int((y - area.top) * shot.height / area.height)
+    ox, oy, sw, sh = shot.crop or (0, 0, shot.width, shot.height)
+    px = int((x - area.left) * sw / area.width) - ox
+    py = int((y - area.top) * sh / area.height) - oy
     return min(shot.width - 1, max(0, px)), min(shot.height - 1, max(0, py))
 
 
@@ -196,7 +197,7 @@ def _draw_marks(
 
 
 def compose(
-    image: Image.Image, area: Rect, elements: tuple[UiElement, ...]
+    image: Image.Image, area: Rect, elements: tuple[UiElement, ...], *, draw_marks: bool = True
 ) -> tuple[bytes, int, int, tuple[Mark, ...]]:
     """Paint secret fields, scale down, draw marks, encode PNG. `image` covers `area` exactly."""
     picture = image.convert("RGB")
@@ -204,7 +205,7 @@ def compose(
     size = fit_size(*picture.size)
     if size != picture.size:
         picture = picture.resize(size, Image.Resampling.LANCZOS)
-    marks = _draw_marks(picture, area, select_marks(elements, area))
+    marks = _draw_marks(picture, area, select_marks(elements, area)) if draw_marks else ()
     out = io.BytesIO()
     picture.save(out, format="PNG")
     return out.getvalue(), picture.width, picture.height, marks
@@ -235,6 +236,32 @@ class ImageStore:
             while len(self._shots) > self._keep:
                 self._shots.popitem(last=False)
             return shot
+
+    def crop(self, shot: Shot, region: tuple[int, int, int, int]) -> Shot:
+        """Crop an already redacted fresh picture using thousandths of its size."""
+        left, top, right, bottom = region
+        x1, y1 = left * shot.width // 1000, top * shot.height // 1000
+        x2, y2 = right * shot.width // 1000, bottom * shot.height // 1000
+        if x2 <= x1 or y2 <= y1:
+            raise ValueError("crop is too small for this picture")
+        with Image.open(io.BytesIO(shot.png)) as image:
+            cropped = image.crop((x1, y1, x2, y2))
+            out = io.BytesIO()
+            cropped.save(out, format="PNG")
+        result = Shot(
+            shot.shot_id,
+            shot.window,
+            out.getvalue(),
+            x2 - x1,
+            y2 - y1,
+            (),
+            (x1, y1, shot.width, shot.height),
+        )
+        with self._lock:
+            if self._shots.get(shot.shot_id) is not shot:
+                raise ValueError("picture is no longer available")
+            self._shots[shot.shot_id] = result
+        return result
 
     def get(self, shot_id: str) -> Shot | None:
         with self._lock:
@@ -597,7 +624,23 @@ class Win32Screen:
             raise _refuse_black()
         return image
 
-    def capture(self, win: AppWindow, marks: tuple[UiElement, ...] = ()) -> Shot:
+    def capture_local(self, win: AppWindow, elements: tuple[UiElement, ...]) -> Image.Image:
+        """Capture redacted pixels locally without marks or image-store persistence."""
+        current = check_capturable(self._windows, win)
+        area = current.rect
+        grabber = self._grabber
+        if grabber is None:
+            grabber = self._grabber = Win32Grabber()
+        image = self._bounded.run(lambda: self._grab(grabber, current.hwnd, area)).convert("RGB")
+        after = self._windows.window(current.hwnd)
+        if after is None or not current.same_window(after) or after.rect != area or after.minimized:
+            raise DesktopError("transient", "the window changed while it was captured; try again")
+        _paint_secrets(image, area, elements)
+        return image
+
+    def capture(
+        self, win: AppWindow, marks: tuple[UiElement, ...] = (), *, draw_marks: bool = True
+    ) -> Shot:
         current = check_capturable(self._windows, win)
         area = current.rect
         grabber = self._grabber
@@ -607,7 +650,7 @@ class Win32Screen:
         after = self._windows.window(current.hwnd)
         if after is None or not current.same_window(after) or after.rect != area or after.minimized:
             raise DesktopError("transient", "the window changed while it was captured; try again")
-        png, width, height, placed = compose(image, area, marks)
+        png, width, height, placed = compose(image, area, marks, draw_marks=draw_marks)
         return self.store.add(current, png, width, height, placed)
 
 
@@ -633,7 +676,9 @@ class MockScreen:
         self.calls: list[AppWindow] = []
         self.error: DesktopError | None = None
 
-    def capture(self, win: AppWindow, marks: tuple[UiElement, ...] = ()) -> Shot:
+    def capture(
+        self, win: AppWindow, marks: tuple[UiElement, ...] = (), *, draw_marks: bool = True
+    ) -> Shot:
         self.calls.append(win)
         if self.error is not None:
             raise self.error
@@ -643,5 +688,5 @@ class MockScreen:
             refuse_unsuitable(win)
         image = Image.new("RGB", (self.width, self.height), (235, 235, 235))
         ImageDraw.Draw(image).line((0, 0, self.width, self.height), fill=(40, 90, 160), width=3)
-        png, width, height, placed = compose(image, win.rect, marks)
+        png, width, height, placed = compose(image, win.rect, marks, draw_marks=draw_marks)
         return self.store.add(win, png, width, height, placed)

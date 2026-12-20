@@ -140,7 +140,9 @@ def _walk_mapping(value: Mapping[Any, Any], secrets: tuple[str, ...], depth: int
             break
         norm = _normalize_key(str(raw_key))
         key = _unique_key(_clean_text(str(raw_key), secrets), out)
-        if any(part in norm for part in _PRIVATE_KEY_PARTS):
+        if norm == "reasoning_tokens" and (item is None or type(item) is int and item >= 0):
+            out[key] = item
+        elif any(part in norm for part in _PRIVATE_KEY_PARTS):
             out[key] = OMITTED
         elif _is_secret_key(norm, item):
             out[key] = REDACTED

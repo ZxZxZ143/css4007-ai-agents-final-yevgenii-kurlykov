@@ -674,15 +674,26 @@ def test_live_hostname_smoke(tmp_path: Path) -> None:  # pragma: no cover
     settings = Settings(allowed_roots=(root,), sandbox_dir=root)
     policy = PathPolicy([root], settings_dir=tmp_path / "settings")
     registry = ToolRegistry()
-    tools = register_command_tools(
+    register_command_tools(
         registry,
         path_policy=policy,
         parser=PowerShellParser(),
+        real_mode=True,
         runner=RealRunner((root,)),
         sandbox_dir=root,
         allowed_roots=(root,),
     )
     ctx = ToolContext(run_id="r", settings=settings, path_policy=policy, mode="real")
-    result = tools.execute(CommandRunArgs(command="hostname"), ctx)
-    assert result.exit_code == 0 and result.stdout.strip()
+    gate = ActionGate(
+        settings,
+        tool_risks=registry.tool_risks(),
+        paths=policy,
+        budgets=BudgetTracker(settings.budgets),
+        approvals=ApprovalStore(),
+        file_ops=registry.file_ops,
+    )
+    action = registry.build_action("r", "command.run", {"command": "hostname"})
+    assert gate.evaluate(action).verdict is Verdict.ALLOW
+    result = registry.dispatch(action, gate.authorize(action), ctx)
+    assert result.ok and result.data["exit_code"] == 0 and result.data["stdout"].strip()
     assert subprocess.Popen  # the unit tests never start a process; this one is opt-in

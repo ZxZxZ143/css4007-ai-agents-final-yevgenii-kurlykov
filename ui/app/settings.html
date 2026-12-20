@@ -19,11 +19,12 @@
   <label>Сильная модель
     <input id="strong_model_id" maxlength="100" spellcheck="false">
   </label>
-  <label>Подтверждение изменений (modify)
-    <select id="approvals_modify"><option value="text">text</option><option value="voice">voice</option><option value="none">none</option></select>
+  <label>Подтверждение изменений
+    <select id="approvals_modify"><option value="text">Кнопкой</option><option value="voice">Голосом</option><option value="auto">Авто по фильтру</option><option value="none">Без запроса, где разрешено (старый режим)</option></select>
+    <span class="note">В режиме «Авто по фильтру» создание новых файлов и папок в разрешённых папках выполняется автоматически. Для других изменений может потребоваться подтверждение кнопкой. Опасные действия требуют подтверждения. Запрещённые действия остаются запрещёнными.</span>
   </label>
-  <label>Подтверждение опасных действий (dangerous)
-    <select id="approvals_dangerous"><option value="text">text</option><option value="voice">voice</option></select>
+  <label>Подтверждение опасных действий
+    <select id="approvals_dangerous"><option value="text">Кнопкой</option><option value="voice">Голосом</option></select>
   </label>
   <label>Горячая клавиша (после перезапуска)
     <input id="hotkey" maxlength="40" spellcheck="false">

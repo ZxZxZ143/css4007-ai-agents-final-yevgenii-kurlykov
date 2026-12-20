@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
 import sys
 from collections.abc import Sequence
@@ -106,6 +107,32 @@ def test_mapping_from_a_scaled_screenshot_at_150_percent() -> None:
 
 
 # -- clicks, wheel -------------------------------------------------------------
+
+
+def test_drag_releases_button_on_interruption() -> None:
+    layer, system = make()
+    calls = iter([True, True, False])
+    with pytest.raises(DesktopError):
+        layer.drag([(10, 20), (30, 40)], lambda: next(calls))
+    assert system.sent == [
+        [MouseEvent("move", x=10, y=20)],
+        [MouseEvent("down")],
+        [MouseEvent("up")],
+    ]
+
+
+def test_drag_path_and_bounds() -> None:
+    layer, system = make()
+    layer.drag([(1, 2), (3, 4), (5, 6)], always)
+    assert system.sent == [
+        [MouseEvent("move", x=1, y=2)],
+        [MouseEvent("down")],
+        [MouseEvent("move", x=3, y=4)],
+        [MouseEvent("move", x=5, y=6)],
+        [MouseEvent("up")],
+    ]
+    with pytest.raises(DesktopError):
+        layer.drag([(0, 0)] * 65, always)
 
 
 def test_click_kinds() -> None:
@@ -398,7 +425,35 @@ def test_anchor_comes_from_the_cursor_position_at_mark_idle() -> None:
 def test_own_cookie_is_random_per_process_and_set_on_our_events() -> None:
     from deskpilot.desktop import pointer
 
-    assert pointer._COOKIE > 1 << 16 and pointer._COOKIE & 1
+    assert 0 < pointer._COOKIE < 1 << 31 and pointer._COOKIE & 1
+    assert ctypes.c_uint32(pointer._COOKIE).value == pointer._COOKIE
+
+
+def test_hook_recognizes_only_injected_events_with_exact_cookie() -> None:
+    from deskpilot.desktop import pointer
+
+    class User32:
+        def CallNextHookEx(self, *args: object) -> int:
+            return 0
+
+    system = object.__new__(pointer.Win32InputSystem)
+    system._u = User32()
+    system._tracker = pointer.TakeoverTracker()
+    info = pointer._KeyHook()
+    info.flags = pointer._INJECTED_KEY
+    info.dwExtraInfo = ctypes.c_uint32(pointer._COOKIE).value
+    system._on_key(0, 0x100, ctypes.addressof(info))
+    assert system._tracker.own_seen == 1
+    assert not system._tracker.active
+    info.flags = 0
+    system._on_key(0, 0x100, ctypes.addressof(info))
+    assert system._tracker.active
+    system._tracker.mark_idle()
+    info.flags = pointer._INJECTED_KEY
+    info.dwExtraInfo = pointer._COOKIE ^ 2
+    system._on_key(0, 0x100, ctypes.addressof(info))
+    assert system._tracker.active
+    assert system._tracker.reason == "injected_press"
 
 
 def test_run_aborts_before_every_batch_while_the_tracker_is_active() -> None:
@@ -589,3 +644,65 @@ def test_a_left_click_stays_a_left_click_with_swapped_buttons(swapped, left, rig
         for b in ("left", "right")
     ]
     assert flags == [left, right]
+
+
+def test_takeover_reason_is_bounded_and_cleared() -> None:
+    tracker = TakeoverTracker()
+    tracker.mark_idle((0, 0))
+    tracker.on_move(10, 0, False)
+    assert tracker.reason == "movement"
+    tracker.on_press(False, reason="keyboard")
+    assert tracker.reason == "movement"
+    tracker.mark_idle()
+    assert tracker.reason is None
+    tracker.on_press(False, reason="keyboard")
+    assert tracker.reason == "keyboard"
+
+
+def test_ui_events_do_not_clear_external_takeover() -> None:
+    tracker = TakeoverTracker()
+    tracker.set_ui_prompt(True)
+    tracker.on_move(10, 10, False)
+    tracker.on_move(50, 50, False, ui=True)
+    tracker.on_press(False, reason="mouse", ui=True)
+    tracker.on_press(False, reason="keyboard", ui=True)
+    assert not tracker.active
+    tracker.on_press(False, reason="mouse")
+    tracker.on_move(60, 60, False, ui=True)
+    tracker.on_press(False, ui=True)
+    assert tracker.active and tracker.reason == "mouse"
+
+
+def test_acknowledgement_preserves_new_activity() -> None:
+    tracker = TakeoverTracker()
+    tracker.on_press(False, reason="mouse")
+    active, seq = tracker.snapshot()
+    assert active
+    tracker.on_press(False, reason="keyboard")
+    tracker.acknowledge(seq)
+    assert tracker.active
+
+
+def test_ui_movement_during_input_is_not_suppressed() -> None:
+    tracker = TakeoverTracker()
+    tracker.mark_idle((0, 0))
+    tracker.on_move(100, 100, False, ui=True)
+    assert tracker.active
+
+
+def test_injected_movement_has_bounded_reason() -> None:
+    tracker = TakeoverTracker()
+    tracker.mark_idle((0, 0))
+    tracker.on_move(100, 0, False, injected=True)
+    assert tracker.reason == "injected_movement"
+
+
+def test_picture_pixels_map_once_with_scaling_and_negative_offset() -> None:
+    area = Rect(-1800, 100, -600, 1000)
+    win = AppWindow(1, 1, "a.exe", "a", "c", "t", area)
+    shot = Shot("s", win, b"", 600, 450)
+    assert shot.to_screen(0, 0) == (-1799, 101)
+    assert shot.to_screen(300, 225) == (-1199, 551)
+    assert shot.to_screen(599, 449) == (-601, 999)
+    with pytest.raises(ValueError):
+        shot.to_screen(600, 0)

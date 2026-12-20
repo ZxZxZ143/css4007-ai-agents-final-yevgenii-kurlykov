@@ -1064,3 +1064,29 @@ def test_live_password_field_is_reported_among_hundreds_of_elements() -> None:
             layer.close()
     finally:
         window.stop()
+
+
+def test_com_at_point_uses_single_cached_call_and_handles_failure() -> None:
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from deskpilot.desktop.uia import _ComBackend
+
+    class FakeComError(Exception):
+        pass
+
+    backend = _ComBackend.__new__(_ComBackend)
+    backend._ui = SimpleNamespace(tagPOINT=lambda x, y: (x, y))
+    backend._comtypes = SimpleNamespace(COMError=FakeComError)
+    backend._cache_one = object()
+    element = object()
+    backend._auto = Mock()
+    backend._auto.ElementFromPointBuildCache.return_value = element
+    backend._raw = Mock(return_value="raw")
+    backend.root_of = Mock(return_value=42)
+    assert backend.at_point(3, 4) == ("raw", 42)
+    backend._auto.ElementFromPointBuildCache.assert_called_once_with((3, 4), backend._cache_one)
+    backend._auto.ElementFromPoint.assert_not_called()
+    backend._auto.ElementFromPointBuildCache.side_effect = FakeComError()
+    assert backend.at_point(3, 4) is None
+    assert backend._raw.call_count == 1

@@ -247,6 +247,9 @@ class WindowShell:
         scale = win32.dpi_scale(self.hwnd)
         width, height = round(WINDOW_CSS_W * scale), round(WINDOW_CSS_H * scale)
         x, y = win32.top_centre(win32.work_area(), width, round(TOP_MARGIN_CSS * scale))
+        from deskpilot.adapters.window import start_foreground_tracker
+
+        start_foreground_tracker(self.hwnd)
         win32.make_tool_window(self.hwnd)
         win32.disable_backdrop(self.hwnd)
         win32.set_no_activate(self.hwnd, True)
@@ -367,10 +370,11 @@ class SpeechGate:
         else:
             self.stop()
 
-    def speak(self, text: str, language: str) -> None:
+    def speak(self, text: str, language: str) -> bool:
         engine = self._engine_if_enabled()
         if engine is not None:
-            engine.speak(text, language)
+            return engine.speak(text, language) is not False
+        return False
 
     def stop(self) -> None:
         engine = self._engine
@@ -891,5 +895,8 @@ def run_ui(
         webview.start(boot)
     finally:
         lifecycle.cleanup()
+        from deskpilot.adapters.window import stop_foreground_tracker
+
+        stop_foreground_tracker()
         pump.detach()
     return 0

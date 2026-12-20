@@ -17,6 +17,7 @@ from deskpilot.adapters import (
     ToolContext,
     ToolRegistry,
     register_browser_tools,
+    register_calculator_tools,
     register_command_tools,
     register_desktop_tools,
     register_device_tools,
@@ -31,13 +32,14 @@ from deskpilot.adapters.browser import BrowserLayer, KeepOpenPolicy
 from deskpilot.adapters.browser_actions import goal_urls
 from deskpilot.adapters.browser_policy import WebTaint
 from deskpilot.adapters.desktop_runtime import DesktopHooks, DesktopRuntime, UserStop
+from deskpilot.adapters.launcher import is_trusted_launch
 from deskpilot.adapters.search import SearchProvider
 from deskpilot.adapters.system import bind_url_taint
 from deskpilot.adapters.user import bind_user_channel
 from deskpilot.agent.dialog import UserAnswer, UserChannel, UserQuestion, WaitClock
 from deskpilot.cache import RecipeCache
 from deskpilot.command.parser import PowerShellParser
-from deskpilot.model import ModelClient, ModelConfig
+from deskpilot.model import ModelClient, ModelConfig, UsageRates
 from deskpilot.policy import (
     ActionGate,
     ApprovalRequest,
@@ -195,6 +197,7 @@ class RunDeps:
     user: UserChannel | None = None  # asks questions and speaks; None: the user is unavailable
     waits: WaitClock = field(default_factory=lambda: WaitClock(time.monotonic))
     images: ImageStore | None = None  # window pictures of this run, in memory only
+    before_user: Callable[[], None] | None = None
     after_user: Callable[[], None] | None = None  # the person has just answered a card
     closers: list[Callable[[], None]] = field(default_factory=list)  # run once when the run ends
     desktop: DesktopRuntime | None = None  # desktop control state of this run
@@ -233,6 +236,7 @@ def build_deps(
     registry = ToolRegistry(settings.language)
     taint = WebTaint()
     taint.note_trusted_urls(goal_urls(goal))
+    register_calculator_tools(registry)
     register_system_tools(registry)
     bind_url_taint(registry, taint)
     register_file_tools(registry)
@@ -290,12 +294,23 @@ def build_deps(
         file_ops=registry.file_ops,
         grants=grants,
         app_session=runtime.covers,
+        trusted_launch=lambda action: is_trusted_launch(registry, goal, mode, action.args["name"]),
         voice_only=hands_free_channel(voice_ready, runtime),
     )
     tiers = TierController(settings, budgets, trace=trace, start=initial_tier(goal))
     start_tier = tiers.tier.value
     pool = ModelPool(
-        lambda model_id: ModelClient(chat_factory(model_id), ModelConfig(model_id=model_id))
+        lambda model_id: ModelClient(
+            chat_factory(model_id),
+            ModelConfig(
+                model_id=model_id,
+                usage_rates=(
+                    UsageRates.model_validate(settings.usage_rates[model_id].model_dump())
+                    if model_id in settings.usage_rates
+                    else None
+                ),
+            ),
+        )
     )
     ctx = ToolContext(
         run_id=run_id,
@@ -326,6 +341,7 @@ def build_deps(
         user=user,
         waits=waits,
         images=runtime.images,
+        before_user=runtime.before_user,
         after_user=runtime.after_user,
         closers=[runtime.close],
         desktop=runtime,

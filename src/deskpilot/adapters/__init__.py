@@ -10,6 +10,7 @@ from deskpilot.adapters.base import (
     VerifyResult,
 )
 from deskpilot.adapters.browser import register_browser_tools
+from deskpilot.adapters.calculator import register_calculator_tools
 from deskpilot.adapters.command import register_command_tools
 from deskpilot.adapters.device import register_device_tools
 from deskpilot.adapters.files import register_file_tools
@@ -37,6 +38,7 @@ __all__ = [
     "ToolSpec",
     "VerifyResult",
     "register_browser_tools",
+    "register_calculator_tools",
     "register_command_tools",
     "register_desktop_tools",
     "register_device_tools",

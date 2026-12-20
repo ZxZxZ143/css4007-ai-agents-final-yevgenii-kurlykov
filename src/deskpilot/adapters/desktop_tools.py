@@ -14,7 +14,10 @@ names and values are untrusted data, listed in `untrusted_fields`, and never gra
 
 from __future__ import annotations
 
+import hashlib
 import json
+import ntpath
+import os
 import re
 import unicodedata
 from collections.abc import Callable
@@ -28,6 +31,7 @@ from deskpilot.adapters.desktop_models import (
     ActArgs,
     ActionResult,
     ClickArgs,
+    DragArgs,
     ElementsArgs,
     ElementsResult,
     KeyArgs,
@@ -37,8 +41,8 @@ from deskpilot.adapters.desktop_models import (
     ScrollArgs,
     SetTextArgs,
     TypeArgs,
+    UseArgs,
     UseResult,
-    WindowArgs,
     WindowInfo,
     WindowsResult,
 )
@@ -135,6 +139,7 @@ class _Eval:
     kind: str = "left"
     entered: tuple[str, ...] = ()  # texts DeskPilot put into this window (send-like actions)
     may_remain: bool = False  # the fields could not be read: the texts may still be there
+    caption: str | None = None
 
 
 class DesktopTools:
@@ -229,7 +234,7 @@ class DesktopTools:
 
     def _below(self, win: AppWindow, point: tuple[int, int]) -> UiElement | None:
         """The smallest element of the window around a point that DeskPilot's window covers."""
-        found = [e for e in self.rt.uia.snapshot(win).elements if e.rect.contains(*point)]
+        found = [e for e in self.rt.snapshot(win).elements if e.rect.contains(*point)]
         return min(found, key=lambda e: e.rect.width * e.rect.height, default=None)
 
     def _clear(self, point: tuple[int, int]) -> bool:
@@ -336,33 +341,55 @@ class DesktopTools:
 
     # -- desktop.use ----------------
 
-    def _eval_use(self, args: WindowArgs) -> _Eval:
+    def _eval_use(self, args: UseArgs) -> _Eval:
         win = self.rt.window_of(args.window)
         return _Eval(RiskClass.MODIFY, (win.hwnd,), win, args.window)
 
-    def use_summary(self, args: WindowArgs, lang: Lang) -> str:
+    def use_summary(self, args: UseArgs, lang: Lang) -> str:
         self.rt.check_run()
         win = self._eval_use(args).win
         if self.rt.session.controls(win):
             raise ToolError(
                 "invalid_args",
-                "This program is already allowed until the task ends; go on with desktop.elements.",
+                "Full program control is already allowed; continue with desktop.elements.",
             )
+        if self.rt.session.clicks(win):
+            if not getattr(args, "upgrade", False):
+                raise ToolError(
+                    "invalid_args",
+                    "Limited window permission: buttons, safe tabs and supported Paint tools. "
+                    "Pictures need separate consent. For full control, "
+                    "request desktop.use with upgrade=true; the person must approve.",
+                )
+            prefix = (
+                "Upgrade to full program control. "
+                if lang == "en"
+                else "Расширить до полного управления программой. "
+            )
+            return fit(prefix + dp.control_permission_text(win, lang))
+        if getattr(args, "upgrade", False):
+            raise ToolError("invalid_args", "No click-only permission to upgrade.")
         return fit(dp.control_permission_text(win, lang))
 
-    def use(self, args: WindowArgs, _ctx: ToolContext) -> UseResult:
+    def use(self, args: UseArgs, _ctx: ToolContext) -> UseResult:
         self.rt.check_run()
         win = self.rt.window_of(args.window)
         self.rt.check_takeover()
         try:
             front = self.rt.windows.activate(win)
-            self.rt.session.allow_control(win)  # only here, after the approval was consumed
+            if self.rt.click_only_dispatch:
+                self.rt.session.allow_clicks(win)
+            else:
+                self.rt.session.allow_control(win)  # only after approval was consumed
+                if self.rt.capture_bundle_dispatch:
+                    self.rt.session.allow_capture(win)
         except DesktopError as exc:
             raise _fail(exc) from None
         except ValueError:
             raise ToolError("permission", "This window can never be controlled.") from None
         self.rt.current = args.window
         return UseResult(
+            permission="click_only_window" if self.rt.click_only_dispatch else "full_program",
             window=args.window,
             program=one_line(win.exe, 40, exact=True),
             title=one_line(win.title, 80),
@@ -374,7 +401,7 @@ class DesktopTools:
     def elements_summary(self, args: ElementsArgs, lang: Lang) -> str:
         self.rt.check_run()
         win = self.rt.window_of(args.window)
-        self.rt.require_control(win)
+        self.rt.require_control(win, clicks=True)
         self.rt.check_cap("listings")
         return tr(
             lang,
@@ -386,16 +413,21 @@ class DesktopTools:
         rt = self.rt
         rt.check_run()
         win = rt.window_of(args.window)
-        rt.require_control(win)
+        rt.require_control(win, clicks=True)
         rt.spend("listings")
         try:
-            snap = rt.uia.snapshot(win)
+            snap, reused = rt.listing_snapshot(win, filtered=bool(args.query or args.offset))
         except DesktopError as exc:
-            raise _fail(exc) from None
+            raise ToolError(
+                exc.kind,
+                "UI elements could not be read; ask the user for help. "
+                "A picture also requires a successful UI read.",
+            ) from None
         found = list(snap.elements)
         digest = digest_of(snap.elements)
         focus = next((e for e in found if e.focused and not is_secret(e)), None)
-        rt.listed(args.window, sum(usable(e) for e in found), digest, focus)
+        usable_count = sum(usable(e) for e in found)
+        rt.listed(args.window, usable_count, digest, focus)
         rt.current = args.window
         needle = args.query.casefold() if args.query else None
         chosen = [
@@ -422,18 +454,36 @@ class DesktopTools:
             f" showing {args.offset + 1 if lines else 0}-{end}."
             + (f" More: offset={end}." if more else "")
             + (" The window has more elements than were read." if snap.truncated else "")
+            + (" Prior observation, reused within five seconds." if reused else "")
             + f" {_UNTRUSTED_NOTE}"
         )
+        if not rt.session.controls(win):
+            strategy = (
+                "Limited permission: use offered invoke for buttons, select for safe tabs, "
+                "or toggle for an unchecked Paint Eraser or Pencil. If elements do not "
+                "suffice, request desktop.look with why_not_elements and separate capture consent; "
+                "use desktop.use(window, upgrade=true) only if full control is necessary."
+            )
+        elif usable_count > DESKTOP_FEW_ELEMENTS:
+            strategy = (
+                "Use relevant UI element refs first; inspect another page or query if needed."
+            )
+        else:
+            strategy = (
+                "Few usable UI elements: desktop.look may be requested with capture approval; "
+                "a suitable desktop.key may also be used under the policy gate."
+            )
         return ElementsResult(
             window=args.window,
             title=one_line(win.title, 80),
             text="\n".join([note, *lines]),
             total=total,
             shown=len(lines),
-            usable=sum(usable(e) for e in found),
+            usable=usable_count,
             next_offset=end if more else None,
             digest=digest,
             view=f"{args.window}|{needle or ''}|{args.offset}",
+            strategy=strategy,
         )
 
     # -- element actions: act, set_text, scroll ------------------------------------------------
@@ -444,8 +494,23 @@ class DesktopTools:
         rt = self.rt
         info = rt.ref(ref)
         win = rt.window_of(info.win_id)
-        rt.require_control(win)
+        rt.require_control(win, clicks=action in {"invoke", "select", "toggle"})
         el = rt.resolve(ref, win)
+        if not rt.session.controls(win):
+            button = action == "invoke" and el.role.lower() == "button"
+            tab = (
+                action == "select"
+                and el.role.lower() == "tab"
+                and bool(el.name.strip())
+                and usable(el)
+                and "select" in el.actions
+                and dp.classify_element(el, "invoke", win) is RiskClass.MODIFY
+            )
+            if not (button or tab or dp.is_paint_tool_toggle(el, action, win)):
+                raise ToolError(
+                    "permission",
+                    "Limited permission covers buttons, safe tabs and Paint drawing tools only.",
+                )
         risk = risk_of(el, win)
         if risk is not RiskClass.FORBIDDEN and action != "scroll" and action not in el.actions:
             offered = ", ".join(sorted(el.actions)) or "nothing"
@@ -456,9 +521,37 @@ class DesktopTools:
         return _Eval(risk, sig, win, info.win_id, el)
 
     def _eval_act(self, args: ActArgs) -> _Eval:
-        return self._eval_element(
-            args.ref, args.action, lambda el, win: dp.classify_element(el, args.action, win)
+        ev = self._eval_element(
+            args.ref,
+            args.action,
+            lambda el, win: (
+                RiskClass.MODIFY
+                if (
+                    self.rt.session.clicks(win)
+                    and not self.rt.session.controls(win)
+                    and dp.is_calculator_clear_click(el, args.action, win)
+                )
+                or (
+                    (self.rt.session.clicks(win) or self.rt.session.controls(win))
+                    and dp.is_paint_tool_toggle(el, args.action, win)
+                )
+                else dp.classify_element(el, args.action, win)
+            ),
         )
+        if (
+            self.rt.mode == "real"
+            and args.action == "invoke"
+            and ev.risk is not RiskClass.FORBIDDEN
+            and ev.el is not None
+            and ev.el.enabled
+            and self.rt.session.controls(ev.win)
+        ):
+            from deskpilot.desktop.caption import caption_action
+
+            caption = caption_action(ev.win, ev.el)
+            if caption in {"minimize", "maximize", "restore"}:
+                ev = replace(ev, risk=RiskClass.MODIFY, sig=(*ev.sig, caption), caption=caption)
+        return ev
 
     def _eval_set_text(self, args: SetTextArgs) -> _Eval:
         ev = self._eval_element(
@@ -499,8 +592,38 @@ class DesktopTools:
         rt = self.rt
         rt.check_run()
         rt.spend("actions")
-        rt.check_takeover()
         assert ev.el is not None
+        fingerprint = None
+        before_identity = None
+        identity_fn = getattr(rt.uia, "recovery_identity", None)
+        check_later = action in {"toggle", "select", "expand", "collapse", "focus", "set_text"} or (
+            action == "invoke" and ev.el.role == "tab"
+        )
+        if check_later and identity_fn is not None and not is_secret(ev.el):
+            try:
+                before_identity = identity_fn(ev.win, ev.el.key)
+            except Exception:  # Missing identity never grants recovery evidence.
+                before_identity = None
+        if action == "toggle" and ev.el.checked is not None:
+            identity = before_identity
+            if identity:
+                target = (
+                    ev.win.hwnd,
+                    ev.win.pid,
+                    ev.win.image,
+                    ev.win.class_name,
+                    identity,
+                    action,
+                    ev.sig,
+                    ev.el.checked,
+                )
+                fingerprint = hashlib.sha256(repr(target).encode()).hexdigest()
+        try:
+            rt.check_takeover()
+        except ToolError as exc:
+            if exc.kind == "not_found" and fingerprint:
+                rt.recovery_evidence = ("takeover", fingerprint)
+            raise
         before = rt.before(ev.wid)
         try:
             rt.uia.perform(ev.win, ev.el.key, action, text)  # type: ignore[arg-type]
@@ -513,10 +636,57 @@ class DesktopTools:
         report = rt.report(ev.wid, before, pending=pending)
         rt.element_outcome(ev.wid, failed=report.effect == "none" and not pending)
         verified, note = _state_check(action, text, ev.el, after, pending)
+        # A program may publish its new state only after settling. Re-read the same
+        # runtime identity; a replaced element or window cannot prove the action.
+        if not verified and not pending and before_identity and identity_fn is not None:
+            try:
+                active = rt.input.user_active()
+                current_win = rt.window_of(ev.wid)
+                current_identity = identity_fn(current_win, ev.el.key)
+                fresh = self._reread(current_win, ev.el)
+                if (
+                    not active
+                    and not rt.input.user_active()
+                    and current_win.same_window(ev.win)
+                    and current_identity == before_identity
+                    and fresh is not None
+                    and not is_secret(fresh)
+                    and _same_element(sig_of(ev.el), sig_of(fresh))
+                ):
+                    fresh_verified, fresh_note = _state_check(action, text, ev.el, fresh, False)
+                    if action == "invoke" and ev.el.role == "tab":
+                        fresh_verified = ev.el.selected is False and fresh.selected is True
+                        fresh_note = "state read back" if fresh_verified else NOT_VERIFIED
+                    if fresh_verified:
+                        after, verified, note = fresh, fresh_verified, fresh_note
+            except (DesktopError, ToolError):
+                pass
         shown = after is not None and not is_secret(after)
         if action == "set_text" and shown and after is not None and after.value:
             rt.note_entered(ev.wid, text, after)  # also unverified: a send card must show it
+        if verified and fingerprint:
+            rt.recovery_evidence = ("success", fingerprint)
+        controls = []
+        # Values are never included. Avoid reflecting text entered by the agent in labels.
+        if action != "set_text":
+            entered = [entry.typed.casefold() for entry in rt.state(ev.wid).own.values()]
+            for item in report.controls:
+                if (
+                    item.role != "button"
+                    or not item.name
+                    or not usable(item)
+                    or is_secret(item)
+                    or any(t in item.name.casefold() for t in entered if t)
+                ):
+                    continue
+                controls.append(
+                    f"{rt.issue_ref(ev.wid, item)} button {quote(item.name, 60)} "
+                    f"[{','.join(sorted(item.actions - {'focus'}))}]"
+                )
+                if len(controls) == 8:
+                    break
         return ActionResult(
+            controls=controls,
             window=ev.wid,
             changed=report.changed,
             effect=report.effect,
@@ -536,6 +706,18 @@ class DesktopTools:
         self.rt.check_run()
         ev = self._with_entered(self._eval_act(args))
         self._authorized("desktop.act", args, ev)
+        if ev.caption is not None:
+            from deskpilot.desktop.caption import perform_caption
+
+            assert ev.el is not None
+            self.rt.spend("actions")
+            self.rt.check_takeover()
+            if not perform_caption(ev.win, ev.el, ev.caption):
+                raise ToolError("transient", "Window caption action could not be verified.")
+            self.rt.drop_shots(ev.wid)
+            return ActionResult(
+                window=ev.wid, effect="seen", verified=True, note="native window state verified"
+            )
         return self._perform(ev, args.action)
 
     def set_text(self, args: SetTextArgs, _ctx: ToolContext) -> ActionResult:
@@ -645,34 +827,39 @@ class DesktopTools:
         rt = self.rt
         rt.check_run()
         win = rt.window_of(args.window)
-        rt.require_control(win)
+        rt.require_control(win, clicks=True)
         rt.ladder(args.window, args.why_not_elements)
         rt.check_cap("pictures")
         _ = rt.screen  # no card when pictures are not available (no Pillow, no Windows)
-        if rt.session.captures(win):
+        if rt.session.controls(win) and rt.session.captures(win):
             return tr(
                 lang,
                 f"Take a picture of {rt.describe(win)}",
                 f"Сделать картинку окна {rt.describe(win)}",
             )
         few = rt.state(args.window).usable <= DESKTOP_FEW_ELEMENTS
-        return fit(dp.capture_permission_text(win, lang, few_elements=few))
+        return fit(
+            dp.capture_permission_text(
+                win, lang, few_elements=few, single=not rt.session.controls(win)
+            )
+        )
 
     def look(self, args: LookArgs, _ctx: ToolContext) -> LookResult:
         rt = self.rt
         rt.check_run()
         win = rt.window_of(args.window)
-        rt.require_control(win)
+        rt.require_control(win, clicks=True)
         rt.ladder(args.window, args.why_not_elements)
         rt.spend("pictures")
         rt.check_takeover()
         try:
-            rt.session.allow_capture(win)  # only here: execute() runs with a permit
+            if rt.session.controls(win):
+                rt.session.allow_capture(win)  # execute() runs with a permit
             try:
                 win = rt.activate(args.window)
             except ToolError:
                 win = rt.window_of(args.window)  # a picture of a window behind others may do
-            snap = rt.uia.snapshot(win)  # fresh, right before the capture
+            snap = rt.snapshot(win)  # fresh, right before the capture
         except DesktopError as exc:
             raise ToolError(
                 exc.kind, f"{exc.message}; without reading the window no picture is taken."
@@ -681,8 +868,13 @@ class DesktopTools:
             raise ToolError("permission", "This window can never be captured.") from None
         ordered = tuple(sorted(snap.elements, key=lambda e: (not interactive(e), e.offscreen)))
         try:
-            shot = rt.screen.capture(win, ordered)  # ALL elements: the layer masks secrets
-            again = rt.uia.snapshot(win)  # a secret that appeared meanwhile was not painted
+            with rt.measure("capture"):
+                # Always pass every element for redaction, even when omitting mark graphics.
+                if args.region is None:
+                    shot = rt.screen.capture(win, ordered)
+                else:
+                    shot = rt.screen.capture(win, ordered, draw_marks=False)
+            again = rt.snapshot(win)  # a secret that appeared meanwhile was not painted
         except DesktopError as exc:
             raise _fail(exc) from None
         before_secrets = _secrets(snap.elements)
@@ -696,6 +888,15 @@ class DesktopTools:
         after = rt.window_of(args.window)
         if after.rect != win.rect or after.title != win.title or after.minimized:
             raise ToolError("transient", "The window changed while the picture was taken; retry.")
+        if args.region is not None:
+            try:
+                region = args.region
+                shot = rt.images.store().crop(
+                    shot, (region.left, region.top, region.right, region.bottom)
+                )
+            except ValueError as exc:
+                rt.images.store().discard(shot.shot_id)
+                raise ToolError("invalid_args", str(exc)) from None
         by_key = {e.key: e for e in snap.elements}
         marks: dict[int, MarkInfo] = {}
         lines: list[str] = []
@@ -748,7 +949,11 @@ class DesktopTools:
         if args.mark is not None:
             mark = info.marks.get(args.mark)
             if mark is None:
-                raise ToolError("invalid_args", "There is no such mark in that picture.")
+                raise ToolError(
+                    "invalid_args",
+                    "There is no such mark in that picture; inspect its marks or use "
+                    "desktop.elements for fresh refs.",
+                )
             point = mark.mark_rect.center
         else:
             assert args.x is not None and args.y is not None
@@ -851,10 +1056,202 @@ class DesktopTools:
         before = rt.before(ev.wid)
         rt.begin_input()
         try:
-            rt.input.click(*ev.point, args.kind, rt.still_ok(ev.wid, info.rect))
+            with rt.measure("click"):
+                rt.input.click(*ev.point, args.kind, rt.still_ok(ev.wid, info.rect))
         except DesktopError as exc:
             raise rt.input_error(exc, ev.wid) from None
-        return self._finish(ev.wid, before)
+        result = self._finish(ev.wid, before)
+        if result.effect == "none":
+            result.note += (
+                "; no visible effect: re-read desktop.elements or request a fresh "
+                "desktop.look before choosing another action"
+            )
+        return result
+
+    # A stroke is permitted only inside a verified Paint canvas and always needs approval.
+    def _stroke_blocked(self, blocker: int) -> ToolError:
+        covering = next((w for w in self.rt.windows.windows() if w.hwnd == blocker), None)
+        name = ntpath.basename(covering.image) if covering else ""
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}\.exe", name, re.IGNORECASE):
+            name = "window"
+        label = f"{name}, HWND {blocker}" if blocker else "target unavailable"
+        return ToolError("not_found", f"Stroke blocked ({label}).")
+
+    def _eval_drag(self, args: DragArgs) -> _Eval:
+        rt = self.rt
+        shot, info = rt.shot(args.shot_id)
+        win = rt.window_of(info.win_id)
+        rt.require_control(win)
+        root = os.environ.get("SYSTEMROOT", r"C:\Windows").lower().rstrip("\\")
+        drive = os.environ.get("SYSTEMDRIVE", "C:").lower()
+        package = (
+            re.escape(drive + "\\program files\\windowsapps\\")
+            + r"microsoft\.paint_[0-9]+(?:\.[0-9]+){3}_(?:x64|x86|arm64|neutral)"
+            + r"__8wekyb3d8bbwe\\paintapp\\mspaint\.exe"
+        )
+        image = win.image.replace("/", "\\").lower()
+        if (
+            win.exe.lower() != "mspaint.exe"
+            or not (image == root + r"\system32\mspaint.exe" or re.fullmatch(package, image))
+            or dp.window_problem(win, rt.language) is not None
+            or win.rect != info.rect
+            or win.minimized
+        ):
+            raise ToolError("permission", "A current picture of trusted Paint is required.")
+        try:
+            start = shot.to_screen(args.x1, args.y1)
+            end = shot.to_screen(args.x2, args.y2)
+            canvas, identity = rt.uia.paint_canvas(win)
+        except ValueError:
+            raise ToolError("invalid_args", "The stroke is outside the picture.") from None
+        except DesktopError as exc:
+            raise _fail(exc) from None
+        if start == end or max(abs(start[0] - end[0]), abs(start[1] - end[1])) > 1000:
+            raise ToolError("invalid_args", "The stroke must be between 1 and 1000 pixels.")
+        if not all(
+            canvas.left < x < canvas.right - 1 and canvas.top < y < canvas.bottom - 1
+            for x, y in (start, end)
+        ):
+            raise ToolError("invalid_args", "The stroke must stay strictly inside the canvas.")
+        # A conservative bounding box catches even small untitled overlays anywhere on the path.
+        left, right = sorted((start[0], end[0]))
+        top, bottom = sorted((start[1], end[1]))
+        try:
+            area = Rect(left, top, right + 1, bottom + 1)
+            own_handles = frozenset(w.hwnd for w in rt.windows.windows() if w.own)
+            blocker = rt.windows.stroke_blocker(win.hwnd, area, ignored=own_handles)
+            if blocker is not None:
+                raise self._stroke_blocked(blocker)
+        except DesktopError as exc:
+            raise _fail(exc) from None
+        signature = (win.hwnd, win.pid, win.image, canvas, identity, start, end)
+        return _Eval(RiskClass.DANGEROUS, signature, win, info.win_id, point=start)
+
+    def drag_summary(self, args: DragArgs, lang: Lang) -> str:
+        rt = self.rt
+        rt.check_run()
+        rt.check_cap("actions")
+        _, info = rt.shot(args.shot_id)
+        rt.ladder(info.win_id, args.why_not_elements)
+        ev = self._eval_drag(args)
+        self._record("desktop.drag", args, ev)
+        points = f"({args.x1}, {args.y1}) → ({args.x2}, {args.y2})"
+        if lang == "ru":
+            return f"Провести текущим инструментом в окне {ev.wid} Paint: {points}?"
+        return f"Drag the current tool in Paint window {ev.wid}: {points}?"
+
+    def _stroke_picture(self, wid: str, expected: Any) -> Any:
+        """Best-effort local observation; no capture permission is ever created here."""
+        rt = self.rt
+        try:
+            win = rt.window_of(wid)
+            if not rt.session.controls(win) or not rt.session.captures(win):
+                return None
+            if (
+                not expected.same_window(win)
+                or win.rect != expected.rect
+                or win.title != expected.title
+                or win.minimized
+            ):
+                return None
+            capture = getattr(rt.screen, "capture_local", None)
+            if capture is None:
+                return None
+            rt.spend("pictures")
+            snap = rt.snapshot(win)
+            # A masked field anywhere in the window makes pixel evidence ambiguous.
+            if _secrets(snap.elements):
+                return None
+            image = capture(win, snap.elements)
+            again = rt.snapshot(win)
+            after = rt.window_of(wid)
+            if (
+                not rt.session.controls(after)
+                or not rt.session.captures(after)
+                or _secrets(again.elements)
+                or not win.same_window(after)
+                or after.rect != win.rect
+                or after.title != win.title
+                or after.minimized
+            ):
+                return None
+            return image
+        except Exception:
+            return None
+
+    def drag(self, args: DragArgs, _ctx: ToolContext) -> ActionResult:
+        rt = self.rt
+        rt.check_run()
+        _, info = rt.shot(args.shot_id)
+        rt.ladder(info.win_id, args.why_not_elements)
+        rt.spend("actions")
+        rt.check_takeover()
+        rt.activate(info.win_id)
+        ev = self._eval_drag(args)
+        self._authorized("desktop.drag", args, ev)
+        start, end = ev.sig[-2:]
+        area = Rect(
+            min(start[0], end[0]),
+            min(start[1], end[1]),
+            max(start[0], end[0]) + 1,
+            max(start[1], end[1]) + 1,
+        )
+        try:
+            # Move only an identified own blocker, and re-read raw z-order after each move.
+            for _ in range(8):
+                blocker = rt.windows.stroke_blocker(ev.win.hwnd, area)
+                if blocker is None:
+                    break
+                own = next((w for w in rt.windows.windows() if w.hwnd == blocker and w.own), None)
+                if own is None or not rt.windows.move_own_away(area, only_hwnd=blocker):
+                    raise self._stroke_blocked(blocker)
+            if not rt.windows.stroke_clear(ev.win.hwnd, area):
+                raise self._stroke_blocked(rt.windows.stroke_blocker(ev.win.hwnd, area) or 0)
+        except DesktopError as exc:
+            raise _fail(exc) from None
+        steps = min(63, max(1, max(abs(start[0] - end[0]), abs(start[1] - end[1])) // 10 + 1))
+        points = [
+            (
+                start[0] + (end[0] - start[0]) * i // steps,
+                start[1] + (end[1] - start[1]) * i // steps,
+            )
+            for i in range(steps + 1)
+        ]
+        before = rt.before(ev.wid)
+        # Reserve a picture for a later explicit look, in addition to both observations.
+        from deskpilot.limits import DESKTOP_MAX_PICTURES
+
+        pixels_before = None
+        if rt._used["pictures"] + 3 <= DESKTOP_MAX_PICTURES:
+            pixels_before = self._stroke_picture(ev.wid, ev.win)
+        # A takeover during the best-effort observation must always stop the input.
+        rt.check_takeover()
+        rt.begin_input()
+        base = rt.still_ok(ev.wid, info.rect)
+
+        def still_ok() -> bool:
+            if not base():
+                return False
+            try:
+                return rt.windows.stroke_clear(ev.win.hwnd, area) and self._bound(
+                    self._eval_drag(args)
+                ) == self._bound(ev)
+            except (DesktopError, ToolError):
+                return False
+
+        try:
+            rt.input.drag(points, still_ok)
+        except DesktopError as exc:
+            raise rt.input_error(exc, ev.wid) from None
+        finally:
+            rt.drop_shots(ev.wid)
+        result = self._finish(ev.wid, before)
+        pixels_after = self._stroke_picture(ev.wid, ev.win) if pixels_before is not None else None
+        from deskpilot.desktop.stroke_pixels import compare_stroke
+
+        progress = compare_stroke(pixels_before, pixels_after, ev.win.rect, start, end)
+        rt.check_takeover()  # The stroke was sent; never repeat it after user activity.
+        return result.model_copy(update={"stroke_progress": progress})
 
     # -- desktop.type and desktop.key ----------------
 
@@ -1035,7 +1432,7 @@ def _element_line(el: UiElement) -> str:
 def _state_check(
     action: str, text: str, before: UiElement, after: UiElement | None, pending: bool
 ) -> tuple[bool, str]:
-    """Read the element back: True only when its state shows the effect."""
+    """Read back target state; select/focus are idempotent, toggle requires a transition."""
     if pending:
         return False, (
             "A dialog may be open and hold the program: read desktop.windows again;"

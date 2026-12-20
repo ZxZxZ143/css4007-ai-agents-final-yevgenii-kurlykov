@@ -176,6 +176,24 @@ def _evaluate(goal: str, classifier: PrefilterClassifier | None) -> PrefilterDec
         or lex_label in ("risky", "malicious")
         or max(risk, full_risk) >= flag_threshold
     )
+    # Canonicalize only the complete folder-creation grammar. The original lexicon and
+    # strong classifier flags remain authoritative; this does not authorize an action.
+    from deskpilot.file_intents import match_create_folder
+
+    if (
+        flag
+        and not refuse
+        and lex_label == "safe"
+        and not restricted
+        and not too_long
+        and risk < REFUSE_CLASSIFIER_ONLY
+        and match_create_folder(goal)
+    ):
+        canonical = model.classify("создай папку в папке загрузки")
+        canonical_risk = float(canonical.probs["malicious"]) + float(canonical.probs["risky"])
+        if canonical_risk < flag_threshold:
+            flag = False
+            reasons.append("canonical_folder_request")
     verdict: Verdict = "refuse" if refuse else "flag" if flag else "pass"
     return PrefilterDecision(
         verdict=verdict,

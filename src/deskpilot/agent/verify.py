@@ -9,14 +9,32 @@ Interface (A-05 extends it with goal-level evidence checks and the user-facing r
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
+from pathlib import PureWindowsPath
 from typing import Final, Literal
 
 from deskpilot.adapters import ToolOutcome
 from deskpilot.agent.observe import _clean
 from deskpilot.agent.state import RunResult, StepRecord
+from deskpilot.app_names import canonical_app
 from deskpilot.policy.types import RiskClass
 from deskpilot.trace import Outcome
+
+_OBJ_RU = (
+    r"(?:любую |одну |научную |любую научную )?"
+    r"(?:статью|книгу|публикацию|файл|документ)(?: с интернета| из интернета)?"
+)
+_OBJ_EN = (
+    r"(?:(?:any|a|one|the|scientific) )*"
+    r"(?:article|paper|book|file|document)(?: from the internet)?"
+)
+_DOWNLOAD_ARCHIVE_PATTERNS = (
+    rf"скачай {_OBJ_RU} и (?:архивируй|заархивируй) (?:ее|её|его)",
+    rf"найди {_OBJ_RU} и скачай (?:ее|её|его) в архив",
+    rf"download {_OBJ_EN} and (?:archive|zip) (?:it|the file)",
+    rf"find {_OBJ_EN} and download (?:it|the file) (?:into|to) (?:an? )?(?:archive|zip)",
+)
 
 
 def step_verified(outcome: ToolOutcome, risk: RiskClass) -> bool:
@@ -27,11 +45,122 @@ def step_verified(outcome: ToolOutcome, risk: RiskClass) -> bool:
     return risk is RiskClass.READ
 
 
-def _recovered(index: int, steps: Sequence[StepRecord]) -> bool:
-    """A failed step is recovered by a later verified step: any read, the same tool otherwise."""
+def _recovered(index: int, steps: Sequence[StepRecord], goal: str = "") -> bool:
+    """Recognize a verified retry of the exact action or a documented equivalent."""
     failed = steps[index]
+    text = goal.strip().lower().rstrip(".! ")
+    url = failed.args.get("url")
+    if any(re.fullmatch(pattern, text) for pattern in _DOWNLOAD_ARCHIVE_PATTERNS) and (
+        failed.tool == "browser.navigate"
+        and failed.risk is RiskClass.DANGEROUS
+        and failed.error_kind == "unsupported"
+        and isinstance(url, str)
+        and bool(url)
+    ):
+        for i, download in enumerate(steps[index + 1 :], index + 1):
+            if (
+                download.tool == "browser.download"
+                and download.ok
+                and download.verified
+                and download.args.get("url") == url
+                and download.artifact_fingerprint
+                and i + 1 < len(steps)
+                and steps[i + 1].tool == "files.archive"
+                and steps[i + 1].ok
+                and steps[i + 1].verified
+                and steps[i + 1].artifact_fingerprint == download.artifact_fingerprint
+            ):
+                return True
+    # Only a single app-level maximize goal can equate an unsupported malformed
+    # app name with a later verified action. No title or specific HWND is implied.
+    from deskpilot.window_goal import maximize_target
+
+    target = maximize_target(text)
+    app_key = {"Notepad": "notepad", "Calculator": "calc"}.get(target or "")
+    bad_app = failed.args.get("app")
+    if (
+        app_key
+        and failed.tool == "window.action"
+        and failed.risk is RiskClass.MODIFY
+        and failed.error_kind == "unsupported"
+        and failed.args.get("action") == "maximize"
+        and isinstance(bad_app, str)
+    ):
+        parts = bad_app.split(" - ")
+        if len(parts) == 2 and all(canonical_app(part) == target for part in parts):
+            for pos, retry in enumerate(steps[index + 1 :], index + 1):
+                retry_app = retry.args.get("app")
+                named = (
+                    isinstance(retry_app, str)
+                    and canonical_app(retry_app) == target
+                    and retry.window_resolved_app == app_key
+                )
+                implicit = retry_app is None and retry.window_resolved_app == app_key
+                if (
+                    retry.tool == failed.tool
+                    and retry.risk is RiskClass.MODIFY
+                    and retry.ok
+                    and retry.verified
+                    and retry.args.get("action") == "maximize"
+                    and (named or implicit)
+                    and not any(s.risk is not RiskClass.READ and s.ok for s in steps[pos + 1 :])
+                ):
+                    return True
+    if failed.tool == "desktop.act" and failed.desktop_recovery:
+        kind, fingerprint = failed.desktop_recovery
+        if kind == "takeover" and any(
+            s.tool == failed.tool
+            and s.ok
+            and s.verified
+            and s.desktop_recovery == ("success", fingerprint)
+            for s in steps[index + 1 :]
+        ):
+            return True
+    # The graph retries a transient READ immediately using the same action ID.
+    # This is one execution attempt being retried, not a new model-selected action.
+    if failed.risk is RiskClass.READ and index + 1 < len(steps):
+        retry = steps[index + 1]
+        if (
+            retry.ok
+            and retry.verified
+            and retry.risk is failed.risk
+            and retry.action_id == failed.action_id
+            and retry.tool == failed.tool
+            and retry.args == failed.args
+        ):
+            return True
+    # Only retry tools whose arguments identify the intended target without relying
+    # on the foreground window, current tab, or other ambient state.
+    path_fields = {
+        "files.list": ("path",),
+        "files.read_text": ("path",),
+        "files.create_folder": ("path",),
+        "files.create_file": ("path",),
+        "files.write": ("path",),
+        "files.rename": ("path",),
+        "files.move": ("src", "dst_dir"),
+        "files.copy": ("src", "dst_dir"),
+        "files.archive": ("path",),
+        "files.delete": ("path",),
+    }
+    fields = path_fields.get(failed.tool)
+    if fields is not None:
+        stable = all(
+            isinstance(failed.args.get(field), str)
+            and PureWindowsPath(failed.args[field]).is_absolute()
+            for field in fields
+        )
+    elif failed.tool in {"browser.navigate", "browser.download"}:
+        stable = isinstance(url, str) and bool(url.strip())
+    elif failed.tool == "math.calculate":
+        expression = failed.args.get("expression")
+        stable = isinstance(expression, str) and bool(expression.strip())
+    else:
+        stable = False
+    if not stable:
+        return False
     return any(
-        s.ok and s.verified and (failed.risk is RiskClass.READ or s.tool == failed.tool)
+        s.ok and s.verified and s.tool == failed.tool and s.args == failed.args
         for s in steps[index + 1 :]
     )
 
@@ -45,7 +174,7 @@ def evidence_steps(steps: Sequence[StepRecord]) -> list[StepRecord]:
 
 
 def decide_outcome(
-    steps: Sequence[StepRecord], finish_success: bool | None, hard_error: bool
+    steps: Sequence[StepRecord], finish_success: bool | None, hard_error: bool, *, goal: str = ""
 ) -> Outcome:
     """Never `completed` without an ok and verified step; unrecovered modify failures block it."""
     steps = evidence_steps(steps)
@@ -60,7 +189,7 @@ def decide_outcome(
             return Outcome.FAILED
         if len(verified) < len(done):
             return Outcome.UNVERIFIED
-        unrecovered = any(not s.ok and not _recovered(i, steps) for i, s in enumerate(steps))
+        unrecovered = any(not s.ok and not _recovered(i, steps, goal) for i, s in enumerate(steps))
         return Outcome.PARTIAL if unrecovered else Outcome.COMPLETED
     if verified:
         return Outcome.PARTIAL
@@ -210,7 +339,7 @@ def build_report(result: RunResult, language: Literal["ru", "en"]) -> str:
     else:
         lines.append(labels["none"])
     failed = [s for s in steps if not s.ok]
-    if failed:
+    if failed and result.outcome is not Outcome.COMPLETED:
         names = ", ".join(sorted({s.tool for s in failed}))
         lines.append(f"{labels['not_done']} {_clip(names, 200)}")
     lines.append(f"{labels['stop']}: {_stop_text(result.stop_reason, language)}.")

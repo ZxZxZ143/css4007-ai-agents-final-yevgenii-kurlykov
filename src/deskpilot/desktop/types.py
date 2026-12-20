@@ -134,14 +134,17 @@ class Shot:
     height: int = 0
     marks: tuple[Mark, ...] = ()
 
+    crop: tuple[int, int, int, int] | None = None
+
     def to_screen(self, x: int, y: int) -> tuple[int, int]:
         """A pixel of the picture as a screen point. Raises ValueError outside the picture."""
         if not (0 <= x < self.width and 0 <= y < self.height):
             raise ValueError("the point is outside the screenshot")
         area = self.window.rect
+        ox, oy, sw, sh = self.crop or (0, 0, self.width, self.height)
         return (
-            area.left + min(area.width - 1, int((x + 0.5) * area.width / self.width)),
-            area.top + min(area.height - 1, int((y + 0.5) * area.height / self.height)),
+            area.left + min(area.width - 1, int((x + ox + 0.5) * area.width / sw)),
+            area.top + min(area.height - 1, int((y + oy + 0.5) * area.height / sh)),
         )
 
 
@@ -159,6 +162,14 @@ class DesktopError(Exception):
 
 
 class WindowSource(Protocol):
+    def stroke_blocker(
+        self, hwnd: int, area: Rect, *, ignored: frozenset[int] = frozenset()
+    ) -> int | None: ...
+
+    def move_own_away(self, avoid: Rect, *, only_hwnd: int | None = None) -> bool: ...
+
+    def stroke_clear(self, hwnd: int, area: Rect) -> bool: ...
+
     def windows(self) -> list[AppWindow]:
         """Visible, uncloaked top-level windows, front to back."""
         ...
@@ -175,7 +186,11 @@ class WindowSource(Protocol):
 
 
 class UiaLayer(Protocol):
+    def paint_canvas(self, win: AppWindow) -> tuple[Rect, tuple[int, ...]]: ...
+
     def snapshot(self, win: AppWindow) -> UiSnapshot: ...
+
+    def recovery_identity(self, win: AppWindow, key: str) -> tuple[int, ...] | str | None: ...
 
     def perform(self, win: AppWindow, key: str, action: ElementAction, text: str = "") -> None:
         """Act through a UIA pattern after re-checking that the element is the one that was read."""
@@ -195,7 +210,9 @@ class UiaLayer(Protocol):
 
 
 class ScreenLayer(Protocol):
-    def capture(self, win: AppWindow, marks: tuple[UiElement, ...] = ()) -> Shot:
+    def capture(
+        self, win: AppWindow, marks: tuple[UiElement, ...] = (), *, draw_marks: bool = True
+    ) -> Shot:
         """Picture of this window only, with numbered boxes on `marks`. Refuses black pictures."""
         ...
 

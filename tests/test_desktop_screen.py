@@ -512,3 +512,27 @@ def test_live_capture_crops_the_invisible_frame_exactly() -> None:
         assert picture.getpixel((left - 3, top - 3)) not in {(255, 0, 0), (0, 255, 0)}
     finally:
         root.destroy()
+
+
+def test_crop_preserves_redaction_and_maps_to_full_window() -> None:
+    from deskpilot.desktop.screen import compose
+
+    win = make_window(Rect(-800, 100, 0, 700))
+    secret = element(Rect(-600, 250, -400, 400), role="edit", password=True)
+    button = element(Rect(-500, 350, -300, 500), key="button")
+    image = Image.new("RGB", (400, 300), "white")
+    png, width, height, marks = compose(image, win.rect, (secret, button), draw_marks=False)
+    marked, _, _, marked_refs = compose(image, win.rect, (secret, button))
+    assert marked_refs and marked != png
+    store = ImageStore()
+    original = store.add(win, png, width, height, marks)
+    cropped = store.crop(original, (250, 250, 750, 750))
+    assert (cropped.width, cropped.height) == (200, 150)
+    assert cropped.window == win and not cropped.marks
+    assert cropped.to_screen(0, 0) == original.to_screen(100, 75)
+    assert cropped.to_screen(199, 149) == original.to_screen(299, 224)
+    assert screen_to_picture(cropped, *cropped.to_screen(50, 40)) == (50, 40)
+    with Image.open(io.BytesIO(cropped.png)) as image:
+        assert image.getpixel((50, 30)) != (255, 255, 255)
+        # Button outline would be drawn here on an annotated screenshot.
+        assert image.getpixel((150, 100)) == (255, 255, 255)

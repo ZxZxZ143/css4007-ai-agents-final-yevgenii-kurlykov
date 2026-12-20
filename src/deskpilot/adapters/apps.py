@@ -461,6 +461,14 @@ class AppArgs(BaseModel):
     app: str = Field(min_length=1, max_length=64)
 
 
+CLOSE_AMBIGUOUS = "multiple windows found; clarify which window to close"
+CLOSE_PENDING = "a window that was asked to close is still open"
+
+
+class AppCloseArgs(AppArgs):
+    single_window: bool = False
+
+
 class AppOpenResult(BaseModel):
     app: str
     pid: int | None = None
@@ -568,12 +576,14 @@ class AppTools:
             raise ToolError("transient", "the window could not be brought to the front")
         return AppFocusResult(app=spec.key, pid=found[0].pid)
 
-    def close(self, args: AppArgs, ctx: ToolContext) -> AppCloseResult:
+    def close(self, args: AppCloseArgs, ctx: ToolContext) -> AppCloseResult:
         spec = _app_spec(args, ctx)
         layer = self._layer(ctx)
         found = _matching(layer, spec)
         if not found:
             raise ToolError("not_found", "no window of this application is open")
+        if args.single_window and len(found) != 1:
+            raise ToolError("invalid_args", CLOSE_AMBIGUOUS)
         done = [w.hwnd for w in found[:MAX_CLOSE_WINDOWS] if layer.close(w)]
         return AppCloseResult(app=spec.key, closed=len(done), matched=len(found), closed_hwnds=done)
 
@@ -618,6 +628,8 @@ class AppTools:
     def verify_close(
         self, _args: AppArgs, result: AppCloseResult, ctx: ToolContext
     ) -> VerifyResult:
+        if result.closed == 0:
+            return VerifyResult(ok=False, detail="no close request was posted")
         layer = self._layer(ctx)
         spec = APPS[result.app]
 
@@ -629,7 +641,7 @@ class AppTools:
         return self._verdict(
             ok and result.closed > 0,
             f"closed windows are gone; {left} still open",
-            "a window that was asked to close is still open",
+            CLOSE_PENDING + "; a save dialog may need your attention",
         )
 
 
@@ -647,7 +659,15 @@ def _safe(
     return wrapped
 
 
-def _close_summary(args: AppArgs, lang: Lang = "en") -> str:
+def _close_summary(args: AppCloseArgs, lang: Lang = "en") -> str:
+    if args.single_window:
+        return fit(
+            tr(
+                lang,
+                f"Close one window of {quote(args.app)}; unsaved work may be lost",
+                f"Закрыть одно окно {quote(args.app)}; несохранённая работа может быть потеряна",
+            )
+        )
     return fit(
         tr(
             lang,
@@ -721,7 +741,7 @@ def register_app_tools(
             ToolSpec(
                 name=name,
                 description=description,
-                args_model=AppArgs,
+                args_model=AppCloseArgs if name == TOOL_APP_CLOSE else AppArgs,
                 result_model=result_model,
                 risk=risk,
                 execute=run,

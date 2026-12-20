@@ -24,7 +24,7 @@ from deskpilot.adapters.base import (
 )
 from deskpilot.limits import APPROVAL_SUMMARY_MAX
 from deskpilot.policy.gate import Permit
-from deskpilot.policy.types import ActionRequest, ProvenanceFlag, RiskClass, Verdict
+from deskpilot.policy.types import ActionRequest, ProvenanceFlag, ReasonCode, RiskClass, Verdict
 
 _NAME_RE = re.compile(TOOL_NAME_PATTERN)
 _MODEL_SEP = "__"
@@ -213,7 +213,13 @@ class ToolRegistry:
                     raise ToolError("permission", f"path denied: {check.detail}"[:MAX_ERROR_CHARS])
             run = spec.mock if ctx.mode == "mock" else spec.execute
             assert run is not None
-            result = run(args, ctx)
+            dispatch_ctx = ctx.model_copy(
+                update={
+                    "trusted_launch": action.tool == "app.launch"
+                    and permit.decision.reason is ReasonCode.TRUSTED_APP_LAUNCH
+                }
+            )
+            result = run(args, dispatch_ctx)
             if not isinstance(result, spec.result_model):
                 raise ToolError("internal", "tool returned a wrong result type")
             data, truncated = bound_data(result.model_dump(mode="json"))

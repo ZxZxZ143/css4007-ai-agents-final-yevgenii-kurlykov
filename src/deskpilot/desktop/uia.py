@@ -174,6 +174,10 @@ class UiaBackend(Protocol):
         """Control-view elements of the window and its popups, document order; truncated flag."""
         ...
 
+    def paint_canvas(self, hwnd: int, pid: int) -> tuple[Rect, tuple[int, ...]]:
+        """Find one verified Paint canvas or raise."""
+        ...
+
     def passwords(self, hwnd: int) -> list[RawElement]:
         """EVERY password element of the window and its popups, whatever the size of the tree.
 
@@ -447,6 +451,25 @@ class ComtypesUia:
             raise DesktopError("permission", "the program runs with higher privileges")
         return now
 
+    def paint_canvas(self, win: AppWindow) -> tuple[Rect, tuple[int, ...]]:
+        """Read the unique canvas bounds and identity; callers must verify Paint executable."""
+        self._check_window(win)
+        rect, identity = self._run(
+            lambda backend: backend.paint_canvas(win.hwnd, win.pid), self._snapshot_timeout
+        )
+        now = self._check_window(win)
+        if (
+            now.rect != win.rect
+            or now.minimized
+            or not identity
+            or not rect.width
+            or not rect.height
+            or not now.rect.contains(rect.left, rect.top)
+            or not now.rect.contains(rect.right - 1, rect.bottom - 1)
+        ):
+            raise DesktopError("not_found", "Paint canvas or window changed")
+        return rect, identity
+
     def _entry(self, win: AppWindow, key: str) -> _Entry:
         with self._lock:
             entry = self._entries.get(key)
@@ -474,9 +497,17 @@ class ComtypesUia:
         if backend.root_of(entry.handle) != win.hwnd:
             raise DesktopError("not_found", "the element is not in this window")
 
-    def _register(self, win: AppWindow, raw: RawElement, parent_name: str) -> UiElement:
+    def _register(
+        self,
+        win: AppWindow,
+        raw: RawElement,
+        parent_name: str,
+        draft: UiElement | None = None,
+    ) -> UiElement:
         key = f"u{next(self._counter)}"
-        element = to_element(raw, key, parent_name)
+        element = (
+            replace(draft, key=key) if draft is not None else to_element(raw, key, parent_name)
+        )
         entry = _Entry(win, raw.handle, raw.runtime_id, element.role, element.name, parent_name)
         with self._lock:
             self._entries[key] = entry
@@ -507,8 +538,15 @@ class ComtypesUia:
         kept, over = choose(draft)
         # Older keys of the window stay usable (the oldest are dropped by `_register`): a picture's
         # marks outlive the re-reads around it, and every use re-checks the live element anyway.
-        elements = tuple(self._register(win, raws[i], names[i]) for i in kept)
+        elements = tuple(self._register(win, raws[i], names[i], draft[i]) for i in kept)
         return UiSnapshot(win, elements, truncated=cut or over)
+
+    def recovery_identity(self, win: AppWindow, key: str) -> tuple[int, ...] | None:
+        try:
+            entry = self._entry(win, key)
+            return entry.runtime_id or None
+        except DesktopError:
+            return None
 
     def perform(self, win: AppWindow, key: str, action: ElementAction, text: str = "") -> None:
         self.last_perform_pending = False
@@ -820,6 +858,50 @@ class _ComBackend:
         return raws, truncated
 
     @_translate
+    def paint_canvas(self, hwnd: int, pid: int) -> tuple[Rect, tuple[int, ...]]:
+        """Search the complete raw subtree; never infer uniqueness from a bounded snapshot."""
+        ui = self._ui
+        root = self._auto.ElementFromHandle(hwnd)
+        condition = self._auto.CreatePropertyCondition(ui.UIA_AutomationIdPropertyId, "image")
+        hits = root.FindAll(ui.TreeScope_Subtree, condition)
+        if not hits or hits.Length != 1:
+            raise DesktopError("not_found", "Paint canvas is missing or ambiguous")
+        el = hits.GetElement(0)
+        if (
+            el.CurrentControlType != ui.UIA_GroupControlTypeId
+            or el.CurrentClassName != "NamedContainerAutomationPeer"
+            or el.CurrentAutomationId != "image"
+            or el.CurrentProcessId != pid
+            or not el.CurrentIsEnabled
+            or el.CurrentIsOffscreen
+        ):
+            raise DesktopError("not_found", "Paint canvas identity is unknown")
+        walker = self._auto.RawViewWalker
+        current = el
+        found = False
+        for _ in range(MAX_PARENT_HOPS):
+            current = walker.GetParentElement(current)
+            if not current:
+                break
+            if current.CurrentProcessId != pid:
+                break
+            if (
+                current.CurrentClassName == "ScrollViewer"
+                and current.CurrentAutomationId == "scrollViewer"
+            ):
+                found = True
+                break
+        if not found or self.root_of(el) != hwnd:
+            raise DesktopError("not_found", "Paint canvas ancestry is unknown")
+        r = el.CurrentBoundingRectangle
+        rid = el.GetRuntimeId()
+        identity = tuple(rid) if rid else ()
+        rect = Rect(r.left, r.top, r.right, r.bottom)
+        if not identity or not rect.width or not rect.height:
+            raise DesktopError("not_found", "Paint canvas bounds are unknown")
+        return rect, identity
+
+    @_translate
     def passwords(self, hwnd: int) -> list[RawElement]:
         ui = self._ui
         condition = self._auto.CreatePropertyCondition(ui.UIA_IsPasswordPropertyId, True)
@@ -938,7 +1020,7 @@ class _ComBackend:
     def at_point(self, x: int, y: int) -> tuple[RawElement, int] | None:
         try:
             point = self._ui.tagPOINT(x, y)
-            el = self._auto.ElementFromPoint(point).BuildUpdatedCache(self._cache_one)
+            el = self._auto.ElementFromPointBuildCache(point, self._cache_one)
         except self._comtypes.COMError:
             return None
         return self._raw(el, -1), self.root_of(el)
@@ -1090,6 +1172,9 @@ class MockUia:
 
     # UiaLayer
 
+    def paint_canvas(self, win: AppWindow) -> tuple[Rect, tuple[int, ...]]:
+        raise DesktopError("not_found", "No verified Paint canvas in the mock")
+
     def snapshot(self, win: AppWindow) -> UiSnapshot:
         self.calls.append(("snapshot", win.hwnd))
         self._fail("snapshot")
@@ -1098,6 +1183,14 @@ class MockUia:
         for el in items:
             self._seen[el.key] = (el.role, el.name)
         return UiSnapshot(win, tuple(items[:MAX_ELEMENTS]), truncated=len(items) > MAX_ELEMENTS)
+
+    def recovery_identity(self, win: AppWindow, key: str) -> str | None:
+        try:
+            self._window_ok(win)
+            self._find(win, key)
+            return key
+        except DesktopError:
+            return None
 
     def perform(self, win: AppWindow, key: str, action: ElementAction, text: str = "") -> None:
         self.calls.append(("perform", win.hwnd, key, action, text))

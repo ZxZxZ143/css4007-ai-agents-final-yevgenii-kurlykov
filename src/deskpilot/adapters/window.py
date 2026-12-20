@@ -11,8 +11,12 @@ from __future__ import annotations
 
 import ctypes
 import dataclasses
+import ntpath
 import os
+import re
 import sys
+import threading
+import time
 from collections.abc import Callable
 from typing import Any, Final, Literal, Protocol
 
@@ -20,6 +24,7 @@ import psutil
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from deskpilot.adapters.apps import (
+    _ALIASES,
     _SHELL_CLASSES,
     APPS,
     AppArgs,
@@ -28,12 +33,15 @@ from deskpilot.adapters.apps import (
     Win32ProcessLayer,
     Window,
     _app_spec,
+    _matches,
     _matching,
     _mock_image,
+    _norm,
 )
 from deskpilot.adapters.base import Lang, ToolContext, ToolError, ToolSpec, VerifyResult, tr
 from deskpilot.adapters.registry import ToolRegistry
 from deskpilot.adapters.texts import fit, quote
+from deskpilot.app_names import canonical_app
 from deskpilot.policy.types import RiskClass
 
 MAX_NEW_DESKTOPS: Final = 3
@@ -109,6 +117,7 @@ class WindowResult(BaseModel):
     hwnd: int | None = None
     rect_before: list[int] = Field(default_factory=list, max_length=4)
     monitor_before: int | None = None
+    resolved_app: str | None = None
 
 
 class DesktopResult(BaseModel):
@@ -200,10 +209,24 @@ class Win32WindowLayer(Win32ProcessLayer):
 
     def is_own(self, win: Window) -> bool:
         own = {os.getpid()}
-        for parent in psutil.Process().parents():
-            if parent.name().casefold() == "explorer.exe":  # the shell is not DeskPilot
-                break
-            own.add(parent.pid)
+        try:
+            process = psutil.Process()
+            while True:
+                parent = process.parent()
+                if parent is None:
+                    break
+                own.add(parent.pid)
+                try:
+                    if parent.name().casefold() == "explorer.exe":
+                        own.discard(parent.pid)
+                        break
+                except psutil.NoSuchProcess:
+                    break
+                process = parent
+        except psutil.NoSuchProcess:
+            pass  # Preserve the ancestors already observed.
+        except (psutil.AccessDenied, psutil.ZombieProcess):
+            return True
         console = ctypes.WinDLL("kernel32").GetConsoleWindow()
         return win.pid in own or (bool(console) and win.hwnd == console)
 
@@ -225,6 +248,196 @@ class Win32WindowLayer(Win32ProcessLayer):
 
     def monitor_count(self) -> int:
         return int(self._user32.GetSystemMetrics(80))  # SM_CMONITORS
+
+
+# The listener runs on its own Win32 message loop. It records only an actual
+# external -> island foreground transition; it never enumerates possible targets.
+class ForegroundTracker:
+    def __init__(self, island: int, layer: Win32WindowLayer) -> None:
+        self.island, self.layer = island, layer
+        self._previous: Window | None = None
+        self._candidate: tuple[Window, float] | None = None
+        self._lock = threading.Lock()
+        self._ready = threading.Event()
+        self._thread_id = 0
+        self._thread: threading.Thread | None = None
+        self._registered = False
+        self._stopping = threading.Event()
+        self._barrier_lock = threading.Lock()
+        self._barrier = threading.Event()
+        self.reason = "no_transition"
+
+    def observe(self, hwnd: int, age_ms: int = 0) -> None:
+        # Event HWNDs are ordered by the hook, even if focus has since changed.
+        current = self.layer._window(hwnd) if hwnd else None
+        observed_at = time.monotonic() - age_ms / 1000
+        with self._lock:
+            if age_ms > 30000 or current is None:
+                self._previous = None
+                self._candidate = None
+            elif hwnd == self.island:
+                self._candidate = (self._previous, observed_at) if self._previous else None
+                self._previous = None
+            else:
+                self._candidate = None
+                self._previous = (
+                    current
+                    if not _is_shell(current)
+                    and not current.cloaked
+                    and not self.layer.is_own(current)
+                    else None
+                )
+
+    def start(self) -> bool:
+        self._thread = threading.Thread(target=self._loop, name="foreground-hook", daemon=True)
+        self._thread.start()
+        if not self._ready.wait(5):
+            self.stop()
+            return False
+        return self._registered
+
+    def _loop(self) -> None:
+        from ctypes import wintypes as wt
+
+        u = ctypes.WinDLL("user32", use_last_error=True)
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        callback_type = ctypes.WINFUNCTYPE(
+            None, wt.HANDLE, wt.DWORD, wt.HWND, wt.LONG, wt.LONG, wt.DWORD, wt.DWORD
+        )
+        u.SetWinEventHook.argtypes = [
+            wt.DWORD,
+            wt.DWORD,
+            wt.HANDLE,
+            callback_type,
+            wt.DWORD,
+            wt.DWORD,
+            wt.DWORD,
+        ]
+        u.SetWinEventHook.restype = wt.HANDLE
+        u.UnhookWinEvent.argtypes = [wt.HANDLE]
+        u.GetMessageW.argtypes = [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT]
+        u.GetMessageW.restype = ctypes.c_int
+        u.PostThreadMessageW.argtypes = [wt.DWORD, wt.UINT, wt.WPARAM, wt.LPARAM]
+        msg = wt.MSG()
+        u.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
+        self._thread_id = k.GetCurrentThreadId()
+
+        def event(
+            _hook: int, _event: int, hwnd: int, _object: int, _child: int, _thread: int, _ms: int
+        ) -> None:
+            try:
+                age_ms = (k.GetTickCount() - _ms) & 0xFFFFFFFF
+                self.observe(int(hwnd or 0), age_ms)
+            except Exception:
+                with self._lock:
+                    self._previous = None
+                    self._candidate = None
+
+        callback = callback_type(event)
+        hook = u.SetWinEventHook(3, 3, None, callback, 0, 0, 0)
+        self._registered = bool(hook)
+        if hook:
+            try:
+                top = self.layer.foreground()
+                if top is not None:
+                    self.observe(top.hwnd)
+            except Exception:
+                # Startup observation is optional; subsequent events can recover.
+                with self._lock:
+                    self._previous = None
+                    self._candidate = None
+        self._ready.set()
+        if self._stopping.is_set() and hook:
+            u.UnhookWinEvent(hook)
+            self._registered = False
+            return
+        if not hook:
+            return
+        try:
+            while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message == 0x8001:
+                    self._barrier.set()
+        finally:
+            u.UnhookWinEvent(hook)
+            with self._lock:
+                self._candidate = None
+            self._registered = False
+
+    def candidate(self) -> Window | None:
+        # Drain foreground notifications already queued on the hook thread.
+        with self._barrier_lock:
+            self._barrier.clear()
+            if not self._registered or not self._thread_id:
+                self.reason = "hook_unavailable"
+                return None
+            u = ctypes.WinDLL("user32", use_last_error=True)
+            u.PostThreadMessageW.argtypes = [
+                self.layer._wt.DWORD,
+                self.layer._wt.UINT,
+                self.layer._wt.WPARAM,
+                self.layer._wt.LPARAM,
+            ]
+            if not u.PostThreadMessageW(self._thread_id, 0x8001, 0, 0):
+                self.reason = "hook_post_failed"
+                return None
+            if not self._barrier.wait(1):
+                self.reason = "hook_timeout"
+                return None
+        with self._lock:
+            item = self._candidate
+        if not self._registered:
+            self.reason = "hook_unavailable"
+            return None
+        if item is None:
+            self.reason = "no_transition"
+            return None
+        if time.monotonic() - item[1] > 30:
+            self.reason = "transition_expired"
+            return None
+        win = item[0]
+        top = self.layer.foreground()
+        if (
+            top is None
+            or top.hwnd != self.island
+            or not self.layer.is_own(top)
+            or not self.layer._unchanged(win)
+            or not self.layer._user32.IsWindowVisible(win.hwnd)
+            or self.layer.is_own(win)
+            or _is_shell(win)
+            or win.cloaked
+        ):
+            self.reason = "candidate_validation_failed"
+            return None
+        self.reason = "candidate_valid"
+        return win
+
+    def stop(self) -> None:
+        self._stopping.set()
+        if self._thread_id:
+            u = ctypes.WinDLL("user32", use_last_error=True)
+            u.PostThreadMessageW(self._thread_id, 0x0012, 0, 0)
+        if self._thread:
+            self._thread.join(3)
+
+
+_foreground_tracker: ForegroundTracker | None = None
+
+
+def start_foreground_tracker(island: int) -> None:
+    global _foreground_tracker
+    if sys.platform != "win32":
+        return
+    if _foreground_tracker is not None:
+        _foreground_tracker.stop()
+    tracker = ForegroundTracker(island, Win32WindowLayer())
+    _foreground_tracker = tracker if tracker.start() else None
+
+
+def stop_foreground_tracker() -> None:
+    global _foreground_tracker
+    if _foreground_tracker is not None:
+        _foreground_tracker.stop()
+        _foreground_tracker = None
 
 
 # -- mock layer --------------------------------------------------------------------
@@ -347,10 +560,70 @@ class WindowTools:
         top = layer.foreground()
         return top is not None and top.hwnd == hwnd
 
+    @staticmethod
+    def _safe_named(layer: WindowLayer, win: Window) -> bool:
+        if isinstance(layer, MockWindowLayer):
+            return (
+                win in layer.windows()
+                and not win.cloaked
+                and not layer.is_own(win)
+                and not _is_shell(win)
+            )
+        from deskpilot.desktop.policy import _refusal
+        from deskpilot.desktop.windows import Win32WindowSource
+
+        try:
+            current = Win32WindowSource().window(win.hwnd)
+            return (
+                current is not None
+                and (current.hwnd, current.pid, current.image, current.class_name)
+                == (win.hwnd, win.pid, win.image, win.class_name)
+                and _refusal(current) is None
+                and not win.cloaked
+                and not layer.is_own(win)
+            )
+        except Exception:
+            return False
+
     def _target(self, args: WindowArgs, layer: WindowLayer, ctx: ToolContext) -> Window:
         """The one window to act on; DeskPilot's own windows are never returned."""
         if args.app is not None:
-            found = _matching(layer, _app_spec(AppArgs(app=args.app), ctx))
+            from deskpilot.window_goal import composite_app
+
+            canonical = canonical_app(args.app) or composite_app(args.app)
+            known = {"Notepad": "notepad", "Calculator": "calc"}.get(canonical or "")
+            name = known or args.app
+            if _norm(name) not in _ALIASES:
+                if args.action not in {"minimize", "maximize", "restore"}:
+                    raise ToolError("unsupported", "named window action is unsupported")
+                aliases = {
+                    "ChatGPT": "chatgpt.exe",
+                    "Steam": "steam.exe",
+                    "Discord": "discord.exe",
+                    "Google Chrome": "chrome.exe",
+                    "Microsoft Edge": "msedge.exe",
+                    "Mozilla Firefox": "firefox.exe",
+                }
+                executable = aliases.get(canonical or "", args.app)
+                if not re.fullmatch(r"[A-Za-z0-9_-]+\.exe", executable, re.IGNORECASE):
+                    raise ToolError("unsupported", "invalid executable name")
+                found = [
+                    w
+                    for w in layer.windows()
+                    if ntpath.basename(w.image).casefold() == executable.casefold()
+                ]
+                if len(found) != 1:
+                    raise ToolError("not_found", "expected exactly one matching window")
+                win = found[0]
+                if (
+                    win.cloaked
+                    or _is_shell(win)
+                    or layer.is_own(win)
+                    or not self._safe_named(layer, win)
+                ):
+                    raise ToolError("unsupported", "window is not eligible")
+            else:
+                found = _matching(layer, _app_spec(AppArgs(app=name), ctx))
             if not found:
                 raise ToolError("not_found", "no window of this application is open")
             win = found[0]
@@ -365,9 +638,18 @@ class WindowTools:
         if _is_shell(win) or win is None:
             raise ToolError("not_found", "no application window is in the foreground")
         if layer.is_own(win):
+            if (
+                args.action in {"minimize", "maximize"}
+                and isinstance(layer, Win32WindowLayer)
+                and _foreground_tracker is not None
+            ):
+                candidate = _foreground_tracker.candidate()
+                if candidate is not None:
+                    return candidate
+            reason = getattr(_foreground_tracker, "reason", "hook_unavailable")
             raise ToolError(
                 "unsupported",
-                "the foreground window is DeskPilot's own; name an allowlisted app to act on",
+                f"the foreground window is DeskPilot's own ({reason}); name an allowlisted app",
             )
         return win
 
@@ -383,8 +665,28 @@ class WindowTools:
             hwnd=win.hwnd,
             rect_before=layer.rect(win.hwnd),
             monitor_before=layer.monitor_of(win.hwnd),
+            resolved_app=args.action == "maximize"
+            and next((key for key in ("notepad", "calc") if _matches(win, APPS[key])), None)
+            or None,
         )
         if args.action in _SHOW_COMMANDS:
+            if args.app is not None:
+                canonical = canonical_app(args.app)
+                name = {"Notepad": "notepad", "Calculator": "calc"}.get(canonical or "", args.app)
+                if _norm(name) not in _ALIASES and not self._safe_named(layer, win):
+                    raise ToolError("transient", "window identity or safety changed")
+            if isinstance(layer, Win32WindowLayer):
+                if not layer._unchanged(win):
+                    raise ToolError("transient", "the target window changed")
+                if args.app is None:
+                    expected = win.hwnd
+                    if not self._foreground_is(layer, win.hwnd):
+                        tracker = _foreground_tracker
+                        if tracker is None or tracker.candidate() != win:
+                            raise ToolError("transient", "the target window lost the foreground")
+                        expected = tracker.island
+                    if not self._foreground_is(layer, expected):
+                        raise ToolError("transient", "the target window lost the foreground")
             if not layer.show(win.hwnd, args.action):
                 raise ToolError("transient", "the window did not accept the command")
             return result

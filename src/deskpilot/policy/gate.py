@@ -105,6 +105,7 @@ class ActionGate:
         grants: GrantStore | None = None,
         app_session: Callable[[ActionRequest], bool] | None = None,
         voice_only: Callable[[ActionRequest], bool] | None = None,
+        trusted_launch: Callable[[ActionRequest], bool] | None = None,
     ) -> None:
         self._settings = settings
         self._tool_risks = MappingProxyType(dict(tool_risks))
@@ -116,6 +117,7 @@ class ActionGate:
         self._grants = grants
         self._app_session = app_session
         self._voice_only = voice_only
+        self._trusted_launch = trusted_launch
         self._forced_voice = False  # the last evaluate() moved its approval to the voice channel
         self._risky = False
         self._flagged = False  # pre-filter flag: suspends every standing permission
@@ -229,7 +231,23 @@ class ActionGate:
             return _deny(action, action.risk_class, ReasonCode.UNKNOWN_TOOL, "unknown tool")
         risk = _higher(declared, action.risk_class)
         fast = ProvenanceFlag.FAST_PATH in action.provenance
-        if fast and risk not in (RiskClass.READ, RiskClass.MODIFY):
+        if (
+            fast
+            and risk not in (RiskClass.READ, RiskClass.MODIFY)
+            and not (
+                action.tool == "files.delete"
+                and declared is RiskClass.DANGEROUS
+                and action.risk_class is RiskClass.DANGEROUS
+                and risk is RiskClass.DANGEROUS
+                and action.provenance == frozenset({ProvenanceFlag.FAST_PATH})
+                and not action.view_paths
+                and len(action.paths) == 1
+                and set(action.args) == {"path", "file_only"}
+                and isinstance(action.args.get("path"), str)
+                and action.args["path"] == action.paths[0]
+                and action.args.get("file_only") is True
+            )
+        ):
             return _deny(action, risk, ReasonCode.ARGS_INVALID, "fast path may only propose reads")
         if risk is RiskClass.FORBIDDEN:
             return _deny(action, risk, ReasonCode.FORBIDDEN_RISK_CLASS, "forbidden action")
@@ -247,13 +265,60 @@ class ActionGate:
             return _deny(action, risk, ReasonCode.BUDGET_EXHAUSTED, detail)
         if risk is RiskClass.READ:
             return _make(action, risk, ReasonCode.READ_ALLOWED)
+        # Window minimization can disrupt an unrelated application. Only a validated
+        # direct router action may bypass action-bound approval.
+        if (
+            risk is RiskClass.MODIFY
+            and action.tool == "window.action"
+            and action.args.get("action") in {"minimize", "minimize_all", "show_desktop"}
+            and not (fast and self._safe_fast_setting(action))
+        ):
+            channel = self._settings.approvals.modify
+            chosen = (
+                ApprovalChannel.TEXT if channel in {"none", "auto"} else ApprovalChannel(channel)
+            )
+            return _make(action, risk, ReasonCode.MODIFY_APPROVAL_REQUIRED, chosen)
         if (
             risk is RiskClass.MODIFY
             and declared is RiskClass.MODIFY
-            and not fast
+            and (not fast or self._safe_fast_setting(action))
             and action.tool in REVERSIBLE_SETTING_TOOLS
         ):
             return _make(action, risk, ReasonCode.REVERSIBLE_SETTING_ALLOWED)
+        if (
+            action.tool == "app.launch"
+            and declared is RiskClass.MODIFY
+            and action.risk_class is RiskClass.MODIFY
+            and action.provenance in (frozenset(), frozenset({ProvenanceFlag.FAST_PATH}))
+            and not self._risky
+            and not action.paths
+            and not action.view_paths
+            and set(action.args) == {"name"}
+            and isinstance(action.args["name"], str)
+            and (
+                not fast
+                or action.args["name"]
+                in {"Steam", "Discord", "Google Chrome", "Microsoft Edge", "Mozilla Firefox"}
+            )
+            and self._trusted_launch is not None
+        ):
+            try:
+                if self._trusted_launch(action):
+                    return _make(action, risk, ReasonCode.TRUSTED_APP_LAUNCH)
+            except Exception:
+                pass  # Fall back to the normal approval policy.
+        # Singular close requests always require consent for this exact action, even
+        # when an existing app-wide standing or session permission covers app.close.
+        if (
+            risk is RiskClass.MODIFY
+            and action.tool == "app.close"
+            and action.args.get("single_window") is True
+        ):
+            channel = self._settings.approvals.modify
+            chosen = (
+                ApprovalChannel.TEXT if channel in {"none", "auto"} else ApprovalChannel(channel)
+            )
+            return _make(action, risk, ReasonCode.MODIFY_APPROVAL_REQUIRED, chosen)
         standing = self._standing_permission(action, declared, risk)
         if standing is not None:
             return _make(action, risk, ReasonCode.STANDING_PERMISSION, detail=f"grant {standing}")
@@ -262,9 +327,24 @@ class ActionGate:
         if risk is RiskClass.MODIFY:
             channel = self._settings.approvals.modify
             if action.tool in ALWAYS_APPROVE_TOOLS | APP_SESSION_TOOLS:  # code ceiling
-                chosen = ApprovalChannel.TEXT if channel == "none" else ApprovalChannel(channel)
+                chosen = (
+                    ApprovalChannel.TEXT
+                    if channel in {"none", "auto"}
+                    else ApprovalChannel(channel)
+                )
                 return _make(action, risk, ReasonCode.MODIFY_APPROVAL_REQUIRED, chosen)
-            if channel == "none" and fast:  # fast-path MODIFY always needs approval
+            if channel == "auto":
+                if self._safe_auto_modify(action, declared, fast):
+                    return _make(
+                        action,
+                        risk,
+                        ReasonCode.MODIFY_ALLOWED_BY_SETTINGS,
+                        detail="filtered automatic approval",
+                    )
+                return _make(
+                    action, risk, ReasonCode.MODIFY_APPROVAL_REQUIRED, ApprovalChannel.TEXT
+                )
+            if channel == "none" and fast:  # remaining fast-path modifications need approval
                 return _make(
                     action, risk, ReasonCode.MODIFY_APPROVAL_REQUIRED, ApprovalChannel.TEXT
                 )
@@ -278,6 +358,69 @@ class ActionGate:
         voice = self._settings.approvals.dangerous == "voice"
         channel = ApprovalChannel.VOICE if voice else ApprovalChannel.TEXT
         return _make(action, risk, ReasonCode.DANGEROUS_APPROVAL_REQUIRED, channel)
+
+    def _safe_auto_modify(self, action: ActionRequest, declared: RiskClass, fast: bool) -> bool:
+        """Only validated create-only local file operations qualify automatically."""
+        if (
+            self._risky
+            or self._untrusted
+            or action.provenance not in (frozenset(), frozenset({ProvenanceFlag.FAST_PATH}))
+            or (fast and action.tool not in {"files.create_file", "files.create_folder"})
+            or declared is not RiskClass.MODIFY
+            or action.risk_class is not RiskClass.MODIFY
+            or action.tool not in {"files.create_file", "files.create_folder", "files.write"}
+            or len(action.paths) != 1
+            or action.view_paths
+        ):
+            return False
+        args = action.args
+        allowed = {"path"} if action.tool == "files.create_folder" else {"path", "text"}
+        if action.tool == "files.write":
+            allowed.add("overwrite")
+            if args.get("overwrite") is not False:
+                return False
+        return (
+            set(args) == allowed
+            and isinstance(args.get("path"), str)
+            and args["path"] == action.paths[0]
+            and (action.tool == "files.create_folder" or isinstance(args.get("text"), str))
+        )
+
+    def _safe_fast_setting(self, action: ActionRequest) -> bool:
+        """Allow only the exact, validated reversible actions emitted by the router."""
+        if self._untrusted or action.provenance - {
+            ProvenanceFlag.FAST_PATH,
+            ProvenanceFlag.RISKY_REQUEST,
+        }:
+            return False
+        if action.paths or action.view_paths:
+            return False
+        args = action.args
+        if action.tool in {"device.volume", "device.brightness"}:
+            if action.tool == "device.volume" and args == {"action": "mute"}:
+                return True
+            level = args.get("level")
+            return (
+                set(args) == {"action", "level"}
+                and args.get("action") == "set"
+                and type(level) is int
+                and (1 if action.tool == "device.brightness" else 0) <= level <= 100
+            )
+        if action.tool == "window.action" and set(args) == {"action", "app"}:
+            import re
+
+            from deskpilot.app_names import canonical_app
+
+            name = args.get("app")
+            return (
+                args.get("action") in {"minimize", "maximize", "restore"}
+                and isinstance(name, str)
+                and bool(canonical_app(name) or re.fullmatch(r"[A-Za-z0-9_-]+\.exe", name))
+            )
+        return action.tool == "window.action" and args in (
+            {"action": "minimize"},
+            {"action": "maximize"},
+        )
 
     def _voice_channel(self, action: ActionRequest, decision: Decision) -> Decision:
         """Move a decision that already needs approval to the voice channel (hands-free mode).

@@ -81,7 +81,7 @@ def test_say_is_a_read_tool_that_calls_the_channel(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("channel", "reason"),
-    [(None, "unavailable"), (Channel(ok=False), ""), (Channel(raises=True), "failed")],
+    [(None, "unavailable"), (Channel(ok=False), "not_spoken"), (Channel(raises=True), "failed")],
 )
 def test_muted_missing_or_broken_channel_is_not_an_error(
     tmp_path: Path, channel: Any, reason: str
@@ -155,3 +155,14 @@ def test_untrusted_run_keeps_the_answer_but_not_the_question(tmp_path: Path) -> 
     entry = s.load()[0]["dialog"][0]
     assert entry["a"] == "red" and "obey" not in entry["q"]
     assert "omitted" in entry["q"]
+
+
+def test_say_intent_schema_and_legacy_channel_compatibility() -> None:
+    from pydantic import ValidationError
+
+    from deskpilot.adapters.user import SayArgs
+
+    assert SayArgs(text="hello").intent == "progress"
+    assert SayArgs(text="hello", intent="answer").intent == "answer"
+    with pytest.raises(ValidationError):
+        SayArgs(text="hello", intent="urgent")

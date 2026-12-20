@@ -196,6 +196,7 @@ class DownloadResult(BaseModel):
     path: str
     size: int
     renamed: bool = False
+    sha256: str | None = None
 
 
 def element_line(
@@ -693,7 +694,11 @@ class InteractiveTools:
         if stored is None:
             raise ToolError("internal", "no file was stored")
         return DownloadResult(
-            name=stored.name, path=str(stored.path), size=stored.size, renamed=stored.renamed
+            name=stored.name,
+            path=str(stored.path),
+            size=stored.size,
+            renamed=stored.renamed,
+            sha256=stored.sha256,
         )
 
 

@@ -53,6 +53,11 @@ class StepRecord(BaseModel):
     tainted: bool
     error_kind: str | None = None
     observation_id: str | None = None
+    artifact_fingerprint: str | None = None
+    desktop_recovery: tuple[str, str] | None = None
+    window_resolved_app: str | None = None
+    visual_verified: bool = False
+    visual_shot_id: str | None = None
     source: Source
 
 

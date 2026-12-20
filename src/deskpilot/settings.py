@@ -51,7 +51,7 @@ class _Model(BaseModel):
 
 
 class Approvals(_Model):
-    modify: Literal["voice", "text", "none"] = "text"
+    modify: Literal["voice", "text", "none", "auto"] = "text"
     dangerous: Literal["voice", "text"] = "text"
 
     @field_validator("dangerous", mode="before")
@@ -159,9 +159,18 @@ def _check_path(path: Path) -> None:
         raise ValueError(f"'..' components are not allowed: {text}")
 
 
+class ModelUsageRates(_Model):
+    """Explicit prices per million tokens, in the user-selected currency."""
+
+    uncached_input: float = Field(ge=0, allow_inf_nan=False)
+    cached_input: float = Field(ge=0, allow_inf_nan=False)
+    output: float = Field(ge=0, allow_inf_nan=False)
+
+
 class Settings(_Model):
     model_id: str = Field(DEFAULT_MODEL_ID, min_length=1)
     strong_model_id: str = Field(DEFAULT_STRONG_MODEL_ID, min_length=1)
+    usage_rates: dict[str, ModelUsageRates] = Field(default_factory=dict)
     language: Literal["ru", "en"] = "ru"
     allowed_roots: tuple[Path, ...] = Field(default_factory=_default_allowed_roots)
     sandbox_dir: Path | None = None

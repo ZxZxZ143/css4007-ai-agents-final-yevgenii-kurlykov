@@ -284,7 +284,7 @@ class ConsoleChannel:
 
     def say(self, text: str) -> bool:
         print(text, file=self._stdout)
-        return True
+        return False
 
 
 def _console_phrases(

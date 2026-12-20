@@ -47,8 +47,8 @@ class VoiceInfo(BaseModel):
 class SpeechOutput(Protocol):
     on_change: Callable[[bool], None] | None  # True: speech began, False: it ended or was stopped
 
-    def speak(self, text: str, language: str) -> None:
-        """Queue text; returns at once."""
+    def speak(self, text: str, language: str) -> bool | None:
+        """Queue text; False means it was not queued."""
         ...
 
     def stop(self) -> None:
@@ -69,8 +69,8 @@ class NullSpeech:
     on_change: Callable[[bool], None] | None = None
     speaking = False
 
-    def speak(self, text: str, language: str) -> None:
-        return None
+    def speak(self, text: str, language: str) -> bool:
+        return False
 
     def stop(self) -> None:
         return None
@@ -141,16 +141,16 @@ def _shorten(text: str) -> str:
 
 # -- voice choice ------------------------------------------------------------------------------
 
-_PREFERRED_MALE = {"ru": "pavel"}
+_PREFERRED_VOICE = {"ru": "irina"}
 
 
 def pick_voice(voices: list[VoiceInfo], language: str, preferred: str | None = None) -> VoiceInfo:
-    """The configured name, else the preferred male voice, else any voice of the language."""
+    """The configured name, else the preferred voice, else any voice of the language."""
     lang = language.lower().split("-")[0]
     matching = [v for v in voices if v.language.lower().split("-")[0] == lang]
     if not matching:
         raise SpeechError("no voice for this language")
-    for wanted in (preferred, _PREFERRED_MALE.get(lang)):
+    for wanted in (preferred, _PREFERRED_VOICE.get(lang)):
         if wanted:
             for voice in matching:
                 if wanted.lower() in voice.name.lower():
@@ -360,7 +360,7 @@ class WindowsSpeech:
         self,
         backend: SpeechBackend | None = None,
         voice: str | None = None,
-        rate: float = 1.0,
+        rate: float = 0.95,
         on_error: Callable[[str], None] | None = None,
     ) -> None:
         self.on_change: Callable[[bool], None] | None = None
@@ -382,15 +382,16 @@ class WindowsSpeech:
     def speaking(self) -> bool:
         return self._busy
 
-    def speak(self, text: str, language: str) -> None:
+    def speak(self, text: str, language: str) -> bool:
         clean = _shorten(clean_for_speech(text))
         if not clean:
-            return
+            return False
         with self._cond:
             if self._closed:
-                return
+                return False
             self._queue.append((clean, language))
             self._cond.notify()
+            return True
 
     def stop(self) -> None:
         with self._cond:

@@ -486,3 +486,10 @@ def test_stop_in_the_hand_over_card_ends_the_run(tmp_path: Path) -> None:
     result = run_goal("tidy up the notes window", deps)
     assert result.stop_reason == "stopped_by_user"
     assert len(model.received) == 2  # the plan and the action, nothing after the stop
+
+
+def test_picture_is_not_resent_after_model_has_seen_it(tmp_path: Path) -> None:
+    _, _, model, _ = go(tmp_path, [PLAN, look(), ai_tool_call("desktop__elements", {}), finish()])
+    assert len(images_in(model.received[-2])) == 1
+    assert not images_in(model.received[-1])
+    assert any("already shown" in str(m.content) for m in model.received[-1])

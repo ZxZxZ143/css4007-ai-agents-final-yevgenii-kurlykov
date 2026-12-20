@@ -529,3 +529,32 @@ def test_live_enumeration_is_read_only_and_well_formed() -> None:
     assert all(isinstance(w, Window) and w.pid > 0 and w.image for w in wins)
     top = layer.foreground()
     assert top is None or top.image
+
+
+def test_close_pending_window_reports_possible_save_dialog(env: Env, monkeypatch) -> None:
+    env.mock.add_window(_exe_path("notepad"))
+    calls = []
+    monkeypatch.setattr(env.mock, "close", lambda window: calls.append(window) or True)
+    result = env.run("app.close", app="notepad")
+    assert len(calls) == 1
+    assert result.verify is not None and not result.verify.ok
+    assert "save dialog may need your attention" in result.verify.detail
+    assert len(env.mock.windows()) == 1
+
+
+def test_single_window_close_refuses_ambiguous_matches(env: Env) -> None:
+    env.mock.add_window(_exe_path("notepad"))
+    env.mock.add_window(_exe_path("notepad"))
+    result = env.run("app.close", app="notepad", single_window=True)
+    assert not result.ok
+    assert "clarify" in result.error.message
+    assert "close" not in env.mock.calls
+    assert len(env.mock.windows()) == 2
+
+
+def test_close_post_failure_does_not_suggest_save_dialog(env: Env, monkeypatch) -> None:
+    env.mock.add_window(_exe_path("notepad"))
+    monkeypatch.setattr(env.mock, "close", lambda _: False)
+    result = env.run("app.close", app="notepad")
+    assert result.verify is not None and not result.verify.ok
+    assert result.verify.detail == "no close request was posted"

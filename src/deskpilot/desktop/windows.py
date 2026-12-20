@@ -226,6 +226,34 @@ class _Layer(Win32WindowLayer):
             self._user32.GetWindowRect(hwnd, ctypes.byref(box))
         return Rect(box.left, box.top, box.right, box.bottom)
 
+    def raw_occluders(self) -> list[tuple[int, Rect]]:
+        """All visible top-level windows in z-order, regardless of identity or title."""
+        found: list[tuple[int, Rect]] = []
+        failed = []
+
+        def visit(hwnd: int, _param: int) -> bool:
+            try:
+                if (
+                    self._user32.IsWindowVisible(hwnd)
+                    and not self._user32.IsIconic(hwnd)
+                    and not self._cloaked(hwnd)
+                ):
+                    box = self._wt.RECT()
+                    if not self._user32.GetWindowRect(hwnd, ctypes.byref(box)):
+                        failed.append(True)
+                        return False
+                    found.append((int(hwnd), Rect(box.left, box.top, box.right, box.bottom)))
+                return True
+            except Exception:
+                failed.append(True)
+                return False
+
+        callback_type = ctypes.WINFUNCTYPE(self._wt.BOOL, self._wt.HWND, self._wt.LPARAM)
+        callback = callback_type(visit)
+        if not self._user32.EnumWindows(callback, self._wt.LPARAM(0)) or failed:
+            raise DesktopError("transient", "Could not check window occlusion")
+        return found
+
     def work_area(self, near: Rect) -> Rect:
         """The work area (no taskbar) of the monitor nearest to `near`."""
         wt, u = self._wt, self._user32
@@ -333,6 +361,21 @@ class Win32WindowSource:
                     found.append(app)
             return found
 
+    def stroke_blocker(
+        self, hwnd: int, area: Rect, *, ignored: frozenset[int] = frozenset()
+    ) -> int | None:
+        """First overlapping HWND, 0 if target is absent, None if clear."""
+        with physical_pixels():
+            for other, rect in self._layer.raw_occluders():
+                if other == hwnd:
+                    return None
+                if other not in ignored and _overlap(rect, area):
+                    return other
+        return 0
+
+    def stroke_clear(self, hwnd: int, area: Rect) -> bool:
+        return self.stroke_blocker(hwnd, area) is None
+
     def window(self, hwnd: int) -> AppWindow | None:
         with physical_pixels():
             win = self._layer._window(hwnd) if self._layer.exists(hwnd) else None
@@ -371,7 +414,7 @@ class Win32WindowSource:
                     self._layer.force_front(win.hwnd)
                 self._sleep(_ACTIVATE_STEP_S)
 
-    def move_own_away(self, avoid: Rect) -> bool:
+    def move_own_away(self, avoid: Rect, *, only_hwnd: int | None = None) -> bool:
         """Move DeskPilot's OWN windows (this process, by pid) off `avoid`; never anyone else's.
 
         Each moved window is remembered so `restore_own` can put it back. True when no window of
@@ -379,7 +422,12 @@ class Win32WindowSource:
         """
         clear = True
         for win in self.windows():
-            if not win.own or win.pid != os.getpid() or not _overlap(win.rect, avoid):
+            if (
+                (only_hwnd is not None and win.hwnd != only_hwnd)
+                or not win.own
+                or win.pid != os.getpid()
+                or not _overlap(win.rect, avoid)
+            ):
                 continue
             with physical_pixels():
                 spot = plan_move(win.rect, avoid, self._layer.work_area(avoid))
@@ -430,11 +478,15 @@ class MockWindowSource:
         self.work_area = Rect(0, 0, 1920, 1080)
         self.moved: dict[int, tuple[Rect, Rect]] = {}  # own windows moved: (before, after)
 
-    def move_own_away(self, avoid: Rect) -> bool:
+    def move_own_away(self, avoid: Rect, *, only_hwnd: int | None = None) -> bool:
         """Like the real source: only own windows move; they can be put back by `restore_own`."""
         clear = True
         for win in list(self._order):
-            if not win.own or not _overlap(win.rect, avoid):
+            if (
+                (only_hwnd is not None and win.hwnd != only_hwnd)
+                or not win.own
+                or not _overlap(win.rect, avoid)
+            ):
                 continue
             spot = plan_move(win.rect, avoid, self.work_area)
             self.calls.append(("move_own", win.hwnd))
@@ -508,6 +560,19 @@ class MockWindowSource:
     def windows(self) -> list[AppWindow]:
         self.calls.append(("windows", 0))
         return list(self._order)
+
+    def stroke_blocker(
+        self, hwnd: int, area: Rect, *, ignored: frozenset[int] = frozenset()
+    ) -> int | None:
+        for win in self._order:
+            if win.hwnd == hwnd:
+                return None
+            if win.hwnd not in ignored and not win.minimized and _overlap(win.rect, area):
+                return win.hwnd
+        return 0
+
+    def stroke_clear(self, hwnd: int, area: Rect) -> bool:
+        return self.stroke_blocker(hwnd, area) is None
 
     def window(self, hwnd: int) -> AppWindow | None:
         self.calls.append(("window", hwnd))

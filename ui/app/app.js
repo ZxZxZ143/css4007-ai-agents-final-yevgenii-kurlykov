@@ -24,6 +24,7 @@ const T = {
   ru: { ask: "Вопрос агента", ph: "Ваш ответ…", send: "Отправить ответ", waiting: "Жду ответа…", sub: "ждёт ответа",
         think: "Думаю…", sent: "Ответ отправлен", late: "Вопрос закрыт: время вышло", closed: "Вопрос закрыт",
         stop: "Остановить озвучивание", field: "Ответ на вопрос агента",
+        captureBundle: "Разрешить полное управление и отправку снимков этой программы в OpenAI до конца запроса", clickOnly: "Разрешить кнопки и вкладки до конца запроса", clickHint: "Только кнопки и выбор обычных вкладок, а также инструменты Paint: ластик и карандаш в этом окне. Ссылки, ввод текста, клавиши, координаты не разрешены. Для каждого снимка экрана нужно отдельное согласие. Полный доступ можно запросить отдельно. Для важных действий спрошу отдельно.", clickSelected: "Выбрано. Подтвердите голосовым кодом.",
         always: "Разрешать всегда", rule: "Правило", gHead: "Постоянное разрешение", gSave: "Сохранить правило",
         gCancel: "Отмена", gNot: "Не сохранится", gRest: "Остальная часть запроса выполнится после вашего ответа.",
         gSaved: "Правило сохранено", gCancelled: "Правило не сохранено", gLate: "Предложение закрыто: время вышло",
@@ -32,6 +33,7 @@ const T = {
   en: { ask: "Agent question", ph: "Your answer…", send: "Send answer", waiting: "Waiting for your answer…", sub: "waiting for an answer",
         think: "Thinking…", sent: "Answer sent", late: "Question closed: time ran out", closed: "Question closed",
         stop: "Stop speaking", field: "Answer to the agent's question",
+        captureBundle: "Allow full control and sending screenshots of this program to OpenAI for this request", clickOnly: "Allow buttons and tabs for this request", clickHint: "Only buttons and selection of normal tabs in this window. The Paint eraser and pencil tools are also allowed. Links, text entry, keys and coordinates are not allowed. Each screenshot requires separate consent. Full control can be requested separately. Important actions require separate confirmation.", clickSelected: "Selected. Confirm with the voice code.",
         always: "Always allow", rule: "Rule", gHead: "Standing permission", gSave: "Save rule",
         gCancel: "Cancel", gNot: "Will not be saved", gRest: "The rest of your request runs after your answer.",
         gSaved: "Rule saved", gCancelled: "Rule not saved", gLate: "Offer closed: time ran out",
@@ -216,6 +218,15 @@ function showApproval(a) {
   if (codeEl) card.append(codeEl);
   if (listenEl) card.append(listenEl, el("div", "ap-note", tr("vHint")));
   card.append(timer, btns);
+  if (a.click_only_offer === true) {
+    const button = el("button", "ap-click-only", tr("clickOnly")); button.type = "button";
+    button.onclick = e => { if (e.isTrusted && approval && approval.id === a.approval_id && approval.card === card) send({ type: "select_click_only", approval_id: a.approval_id }); };
+    const wrap = el("div", "ap-grant"); wrap.append(button, el("div", "ap-rule", tr("clickHint")));
+    card.append(wrap);
+    const bundle = el("button", "ap-capture-bundle", tr("captureBundle")); bundle.type = "button";
+    bundle.onclick = e => { if (e.isTrusted && approval && approval.id === a.approval_id && approval.card === card) send({ type: "select_capture_bundle", approval_id: a.approval_id }); };
+    card.append(bundle);
+  }
   if (a.grant_offer && !isVoice) { // the rule is shown exactly as Python built it; the page never sends one
     const always = el("button", "ap-always", tr("always")); always.type = "button";
     always.setAttribute("aria-label", tr("always") + ": " + a.grant_offer);
@@ -375,6 +386,18 @@ const handlers = {
   },
   progress(e) { setThinking(progressLabel(e), e.tool); },
   approval_request: showApproval,
+  capture_bundle_selected(e) {
+    if (!approval || approval.id !== e.approval_id) return;
+    const button = approval.card.querySelector(".ap-capture-bundle");
+    if (button) { button.disabled = true; if (approval.voice) button.textContent += " — " + tr("clickSelected"); }
+    const other = approval.card.querySelector(".ap-click-only"); if (other) other.disabled = true;
+  },
+  click_only_selected(e) {
+    if (!approval || approval.id !== e.approval_id) return;
+    const button = approval.card.querySelector(".ap-click-only");
+    if (button) { button.disabled = true; if (approval.voice) button.textContent += " — " + tr("clickSelected"); }
+    const other = approval.card.querySelector(".ap-capture-bundle"); if (other) other.disabled = true;
+  },
   approval_resolved: resolveApproval,
   grant_confirm: showConfirm,
   grant_resolved: resolveConfirm,

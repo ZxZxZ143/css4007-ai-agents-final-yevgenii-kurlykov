@@ -75,9 +75,19 @@ class ModelResponseError(ModelError):
     """Empty, malformed or unparseable model response."""
 
 
+class UsageRates(BaseModel):
+    """Explicit price per million tokens in the caller's chosen currency."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    uncached_input: float = Field(ge=0, allow_inf_nan=False)
+    cached_input: float = Field(ge=0, allow_inf_nan=False)
+    output: float = Field(ge=0, allow_inf_nan=False)
+
+
 class ModelConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    usage_rates: UsageRates | None = None
     model_id: str = Field(default=DEFAULT_MODEL_ID, min_length=1)
     timeout_s: float = Field(default=60, gt=0, le=300)
     max_retries: int = Field(default=2, ge=0, le=5)
@@ -102,6 +112,10 @@ class TokenUsage(BaseModel):
     input_tokens: int = 0
     output_tokens: int = 0
     total_tokens: int = 0
+    cached_input_tokens: int | None = None
+    uncached_input_tokens: int | None = None
+    reasoning_tokens: int | None = None
+    estimated_price: float | None = None
 
 
 class ModelResponse(BaseModel):
@@ -210,10 +224,37 @@ class ModelClient:
         if not text.strip() and not calls:
             raise ModelResponseError("Model returned an empty response.")
         meta = result.usage_metadata or {}
+        cached = (meta.get("input_token_details") or {}).get("cache_read")
+        reasoning = (meta.get("output_token_details") or {}).get("reasoning")
+        input_tokens = meta.get("input_tokens")
+        uncached = (
+            input_tokens - cached
+            if input_tokens is not None and cached is not None and 0 <= cached <= input_tokens
+            else None
+        )
+        rates = self.config.usage_rates
+        output_tokens = meta.get("output_tokens")
+        price = (
+            (
+                uncached * rates.uncached_input
+                + cached * rates.cached_input
+                + output_tokens * rates.output
+            )
+            / 1_000_000
+            if rates is not None
+            and uncached is not None
+            and cached is not None
+            and output_tokens is not None
+            else None
+        )
         usage = TokenUsage(
             input_tokens=meta.get("input_tokens", 0),
             output_tokens=meta.get("output_tokens", 0),
             total_tokens=meta.get("total_tokens", 0),
+            cached_input_tokens=cached,
+            uncached_input_tokens=uncached,
+            reasoning_tokens=reasoning,
+            estimated_price=price,
         )
         return ModelResponse(
             text=text,

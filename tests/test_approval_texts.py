@@ -27,7 +27,18 @@ from deskpilot.settings import Settings
 
 DESKTOP_TOOLS = {
     f"desktop.{n}"
-    for n in ("use", "elements", "act", "set_text", "scroll", "look", "click", "type", "key")
+    for n in (
+        "use",
+        "elements",
+        "act",
+        "set_text",
+        "scroll",
+        "look",
+        "click",
+        "drag",
+        "type",
+        "key",
+    )
 }
 CYRILLIC = re.compile("[а-яА-ЯёЁ]")
 
@@ -52,6 +63,7 @@ SAMPLES: dict[str, tuple[dict[str, Any], list[str]]] = {
     ),
     "files.move": ({"src": "C:\\Work\\a.txt", "dst_dir": "C:\\Work\\Old"}, ["a.txt", "Old"]),
     "files.copy": ({"src": "C:\\Work\\a.txt", "dst_dir": "C:\\Work\\Old"}, ["a.txt", "Old"]),
+    "files.archive": ({"path": "C:\\Work\\a.txt"}, ["C:\\Work\\a.txt", "C:\\Work\\a.txt.zip"]),
     "files.delete": ({"path": "C:\\Work\\a.txt"}, ["C:\\Work\\a.txt"]),
     "app.close": ({"app": "notepad"}, ["notepad", "5"]),
     "app.launch": ({"name": "notepad"}, ["Notepad"]),
@@ -129,6 +141,28 @@ def test_the_language_does_not_touch_fingerprint_risk_or_paths(tmp_path: Path) -
         assert en.summary != ru.summary
         assert en.fingerprint() == ru.fingerprint()
         assert (en.risk_class, en.paths, en.args) == (ru.risk_class, ru.paths, ru.args)
+
+
+def test_paint_drag_approval_text_in_both_languages(tmp_path: Path, monkeypatch: Any) -> None:
+    from test_desktop_tools import Rig as DesktopRig
+    from test_paint_drag import setup
+
+    texts = {}
+    for lang in ("en", "ru"):
+        root = tmp_path / lang
+        root.mkdir()
+        rig = DesktopRig(root, language=lang)
+        _, args = setup(rig, monkeypatch)
+        result = rig.call("desktop.drag", **args)
+        assert result.asked and result.risk is RiskClass.DANGEROUS
+        assert result.outcome is not None and result.outcome.ok
+        texts[lang] = result.action.summary
+        assert rig.approved[-1] == result.action.summary
+
+    assert not CYRILLIC.search(texts["en"]) and CYRILLIC.search(texts["ru"])
+    for value in ("Paint", "w1", "(100, 120)", "(200, 200)"):
+        assert value in texts["en"] and value in texts["ru"]
+    assert "current tool" in texts["en"] and "текущим инструментом" in texts["ru"]
 
 
 def test_the_summary_is_not_part_of_the_fingerprint() -> None:

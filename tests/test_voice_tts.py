@@ -85,10 +85,10 @@ def test_clean_keeps_normal_punctuation_and_short_paths() -> None:
     )
 
 
-def test_pick_voice_prefers_configured_then_pavel_then_any() -> None:
+def test_pick_voice_prefers_configured_then_irina_then_any() -> None:
     voices = [IRINA, PAVEL, ZIRA]
-    assert pick_voice(voices, "ru") == PAVEL
-    assert pick_voice(voices, "ru-RU", "irina") == IRINA
+    assert pick_voice(voices, "ru") == IRINA
+    assert pick_voice(voices, "ru-RU", "pavel") == PAVEL
     assert pick_voice(voices, "en") == ZIRA
     assert pick_voice([IRINA], "ru") == IRINA
     with pytest.raises(SpeechError, match="no voice for this language"):
@@ -104,7 +104,7 @@ def test_speaks_in_order_and_reports_change_once_per_burst() -> None:
     speech.speak("two", "en")
     wait_for(lambda: len(backend.played) == 2 and events == [True, False])
     assert backend.played == [
-        ("один", "Microsoft Pavel", 1.2),
+        ("один", "Microsoft Irina", 1.2),
         ("two", "Microsoft Zira Desktop", 1.2),
     ]
     assert not speech.speaking

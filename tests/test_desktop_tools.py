@@ -194,10 +194,11 @@ def test_all_tools_registered_with_expected_risks(rig: Rig) -> None:
         "desktop.scroll",
         "desktop.look",
         "desktop.click",
+        "desktop.drag",
         "desktop.type",
         "desktop.key",
     }
-    assert names - {"desktop.windows", "desktop.use"} <= APP_SESSION_TOOLS
+    assert names - {"desktop.windows", "desktop.use", "desktop.drag"} <= APP_SESSION_TOOLS
     risks = reg.tool_risks()
     assert risks["desktop.windows"] is RiskClass.READ
     assert risks["desktop.use"] is RiskClass.MODIFY
@@ -1232,3 +1233,20 @@ def test_russian_texts_for_dangerous_clicks_and_pictures(tmp_path: Path) -> None
     assert "Разрешить отправлять в OpenAI" in look.action.summary
     unclear = rig.call("desktop.look", window=wid, why_not_elements="нет других элементов")
     assert unclear.outcome is not None and unclear.outcome.ok
+
+
+def test_look_region_returns_fresh_cropped_picture(rig: Rig) -> None:
+    wid, win = rig.open_app("Canvas app")
+    rig.uia.add(win, "button", "Zoom in", actions={"invoke"}, rect=box(0))
+    rig.allow(wid)
+    rig.refs(wid)
+    first = rig.call("desktop.look", window=wid).data
+    second = rig.call(
+        "desktop.look",
+        window=wid,
+        region={"left": 250, "top": 250, "right": 750, "bottom": 750},
+    ).data
+    assert second["shot_id"] != first["shot_id"]
+    assert second["width"] == first["width"] // 2
+    assert second["height"] == first["height"] // 2
+    assert second["marks"] == []

@@ -82,6 +82,7 @@ class ToolContext(BaseModel):
     path_policy: PathPolicy
     mode: Literal["mock", "real"] = "mock"
     sandbox_dir: Path | None = None
+    trusted_launch: bool = False
 
 
 def _no_paths(_args: Any) -> tuple[str, ...]:

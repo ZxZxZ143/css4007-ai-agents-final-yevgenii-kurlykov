@@ -1,11 +1,10 @@
-"""`app.launch`: start any ordinary program of the Start menu by name, after approval.
+"""`app.launch` starts eligible Start menu programs by name.
 
 The model passes a name only. Code matches it against the Windows AppsFolder catalog, judges
 the resolved entry (policy/launch.py: deny by default), shows the real target in the approval
-card and re-resolves right before starting; a changed entry is refused. Start-up never goes
-through a shell string: packaged apps use ActivateApplication, other entries ShellExecuteEx on
-the AppsFolder item itself (never "runas"; a UAC prompt is left to the person). All catalog and
-start-up access goes through `CatalogLayer`: `ShellCatalogLayer` (real) or `MockCatalogLayer`.
+card and resolves it again before starting. A changed entry is refused. Direct trusted
+requests use the verified executable without arguments. Approved packaged apps use
+ActivateApplication. Other approved entries use ShellExecuteEx on the AppsFolder item.
 """
 
 from __future__ import annotations
@@ -20,6 +19,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable
+from contextlib import contextmanager
 from typing import Final, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -47,6 +47,7 @@ from deskpilot.policy.launch import (
     decision_fingerprint,
     make_entry,
     ranked_matches,
+    verify_publisher_signature,
 )
 from deskpilot.policy.types import RiskClass
 
@@ -107,7 +108,7 @@ class _ShellExecuteInfo(ctypes.Structure):
     ]
 
 
-def _read_apps_folder() -> list[CatalogEntry]:
+def _read_apps_folder(query: str | None = None) -> list[CatalogEntry]:
     """Read-only enumeration of shell:AppsFolder (what Get-StartApps lists). Own COM thread."""
     import comtypes
     import comtypes.client
@@ -123,16 +124,43 @@ def _read_apps_folder() -> list[CatalogEntry]:
         items = shell.NameSpace(_APPS_FOLDER).Items()
         found: list[CatalogEntry] = []
         if items.Count > limits.LAUNCH_MAX_ENTRIES:
+            if query is not None:
+                raise ToolError("internal", "the program catalog is too large to resolve safely")
             _log.warning(
                 "app catalog cut: %d of %d entries", limits.LAUNCH_MAX_ENTRIES, items.Count
             )
+        started_at = time.monotonic()
+        candidates = []
         for i in range(min(items.Count, limits.LAUNCH_MAX_ENTRIES)):
             try:
                 item = comtypes.client.dynamic.Dispatch(items.Item(i))
+                raw_name = item.Name
+                candidates.append((item, raw_name, make_entry(raw_name, "", "", "", "")))
+            except Exception:
+                if query is not None:
+                    raise  # An unreadable name could hide an ambiguous match.
+        _log.debug("app.launch catalog names: %.3fs", time.monotonic() - started_at)
+        if query is not None:
+            base = _INDEX.match(query.strip())
+            search = base.group(1) if base else query
+            placeholders = [entry for _, _, entry in candidates]
+            matched = ranked_matches(search, placeholders)
+            wanted = {id(entry) for _, entry in matched}
+            if not wanted:
+                near = set(closest_names(query, placeholders))
+                wanted = {id(entry) for entry in placeholders if entry.name in near}
+            candidates = [
+                (item, raw, entry) for item, raw, entry in candidates if id(entry) in wanted
+            ]
+        started_at = time.monotonic()
+        for item, raw_name, _entry in candidates:
+            try:
                 app_id, target, args = (item.ExtendedProperty(p) for p in _PROPS)
-                found.append(make_entry(item.Name, app_id or item.Path, item.Path, target, args))
-            except Exception:  # one unreadable item must not hide the others
-                continue
+                found.append(make_entry(raw_name, app_id or item.Path, item.Path, target, args))
+            except Exception:
+                if query is not None:
+                    raise  # An unreadable candidate must not disappear from resolution.
+        _log.debug("app.launch catalog properties: %.3fs", time.monotonic() - started_at)
         return found
     finally:
         if initialised:
@@ -166,17 +194,21 @@ class ShellCatalogLayer:
             self._cache = (now, found)
             return found
 
+    def matching_entries(self, name: str) -> list[CatalogEntry]:
+        """Fresh names and matching properties, never stored in the full-catalog cache."""
+        return self._read(name)
+
     def invalidate(self) -> None:
         with self._lock:
             self._cache = None
 
     @staticmethod
-    def _read() -> list[CatalogEntry]:
+    def _read(query: str | None = None) -> list[CatalogEntry]:
         box: list[list[CatalogEntry] | ToolError] = []
 
         def work() -> None:
             try:
-                box.append(_read_apps_folder())
+                box.append(_read_apps_folder(query) if query is not None else _read_apps_folder())
             except ImportError:
                 box.append(ToolError("unsupported", "the 'comtypes' package is missing"))
             except Exception:
@@ -329,6 +361,39 @@ def _belongs(win: Window, entry: CatalogEntry, decision: Decision) -> bool:
     return below or ntpath.basename(image) == ntpath.basename(target)
 
 
+def _focus_identity(win: Window, entry: CatalogEntry, decision: Decision) -> bool:
+    if decision.kind != "exe" or win.package is not None or win.cloaked:
+        return False
+    if entry.args and not (
+        ntpath.basename(decision.real).casefold() in {"chrome.exe", "msedge.exe"}
+        and entry.args == "--source-shortcut-location=start-menu"
+    ):
+        return False
+    image = ntpath.normcase(ntpath.normpath(win.image))
+    target = ntpath.normcase(ntpath.normpath(decision.real))
+    if not ntpath.isabs(image) or not ntpath.isabs(target):
+        return False
+    if image == target:
+        return True
+    folder = ntpath.dirname(target)
+    try:
+        relative = ntpath.relpath(image, folder)
+    except ValueError:
+        return False
+    steam = ntpath.basename(target) == "steam.exe" and relative in {
+        r"bin\steamwebhelper.exe",
+        r"bin\cef\cef.win64\steamwebhelper.exe",
+    }
+    discord = (
+        ntpath.basename(target) == "discord.exe"
+        and re.fullmatch(r"app-\d+(?:\.\d+)+\\discord\.exe", relative) is not None
+    )
+    if not (steam or discord):
+        return False
+    # Both images must independently authenticate as the expected publisher.
+    return verify_publisher_signature(target) and verify_publisher_signature(image)
+
+
 class LaunchTools:
     def __init__(
         self,
@@ -343,6 +408,16 @@ class LaunchTools:
         self.mode = "mock"  # the run's mode, for the approval text (see bind_mode)
         self._cards: dict[str, str] = {}
         self._counts: dict[str, int] = {}
+        self._trusted: dict[str, tuple[str, str]] = {}
+        self.timings: dict[str, float] = {}
+
+    @contextmanager
+    def _timed(self, phase: str):
+        started = time.perf_counter()
+        try:
+            yield
+        finally:
+            self.timings[phase] = round((time.perf_counter() - started) * 1000, 3)
 
     def _layers(self, mode: str) -> tuple[CatalogLayer, ProcessLayer]:
         if mode == "mock":
@@ -374,10 +449,15 @@ class LaunchTools:
         return out
 
     def resolve(
-        self, name: str, catalog: CatalogLayer, fresh: bool = False
+        self, name: str, catalog: CatalogLayer, fresh: bool = False, strict_unique: bool = False
     ) -> tuple[CatalogEntry, Decision]:
         """The one allowed entry the name stands for, or a ToolError that helps the model."""
-        entries = catalog.entries(fresh)
+        if fresh and isinstance(catalog, ShellCatalogLayer):
+            entries = catalog.matching_entries(name)
+        else:
+            entries = catalog.entries(fresh)
+        if strict_unique and sum(t == 0 for t, _ in ranked_matches(name, entries)) != 1:
+            raise ToolError("permission", "trusted program is no longer unique")
         shown = quote(clean(name, 64), 70)
         if (indexed := _INDEX.match(name.strip())) is not None:
             judged = self._judge(ranked_matches(indexed.group(1), entries), catalog)
@@ -419,64 +499,136 @@ class LaunchTools:
         return any(e.name == name and classify(e, catalog.real_path).kind for e in entries)
 
     def card(self, args: LaunchArgs, lang: Lang = "en") -> str:
-        # The hook gets no run id, so cards are keyed by the name; launch() consumes the card.
-        catalog, _ = self._layers(self.mode)
-        entry, decision = self.resolve(args.name, catalog)
-        if len(self._cards) >= _CARD_MEMORY:
-            self._cards.pop(next(iter(self._cards)))
-        self._cards[args.name] = decision_fingerprint(entry, decision)
-        extra_en = f", arguments {quote(entry.args)}" if entry.args else ""
-        extra_ru = f", параметры {quote(entry.args)}" if entry.args else ""
-        where = quote(_where(entry, decision, lang))
-        return fit(
-            tr(
-                lang,
-                f"Start the program {quote(entry.name)}: {where}{extra_en}",
-                f"Запустить программу {quote(entry.name)}: {where}{extra_ru}",
+        self.timings.clear()
+        with self._timed("card_ms"):
+            # The hook gets no run id, so cards are keyed by the name; launch() consumes the card.
+            catalog, _ = self._layers(self.mode)
+            entry, decision = self.resolve(args.name, catalog)
+            if len(self._cards) >= _CARD_MEMORY:
+                self._cards.pop(next(iter(self._cards)))
+            self._cards[args.name] = decision_fingerprint(entry, decision)
+            extra_en = f", arguments {quote(entry.args)}" if entry.args else ""
+            extra_ru = f", параметры {quote(entry.args)}" if entry.args else ""
+            where = quote(_where(entry, decision, lang))
+            return fit(
+                tr(
+                    lang,
+                    f"Start the program {quote(entry.name)}: {where}{extra_en}",
+                    f"Запустить программу {quote(entry.name)}: {where}{extra_ru}",
+                )
             )
-        )
 
     def launch(self, args: LaunchArgs, ctx: ToolContext) -> LaunchResult:
         self.mode = ctx.mode
+        if args.name not in self._cards:
+            self.timings.clear()
         catalog, process = self._layers(ctx.mode)
         # A fresh read, not the cache the card used: the entry must still be what was shown.
-        entry, decision = self.resolve(args.name, catalog, fresh=True)
+        started_at = time.monotonic()
+        try:
+            entry, decision = self.resolve(
+                args.name, catalog, fresh=True, strict_unique=ctx.trusted_launch
+            )
+        finally:
+            self.timings["catalog_refresh_ms"] = round((time.monotonic() - started_at) * 1000, 3)
+            _log.debug("app.launch catalog refresh: %.3fs", time.monotonic() - started_at)
+        trusted = self._trusted.pop(args.name, None)
         shown = self._cards.pop(args.name, None)  # one approval serves one launch
+        if ctx.trusted_launch and trusted is None:
+            raise ToolError("permission", "trusted program binding missing")
+        if not ctx.trusted_launch:
+            trusted = None
         # Mock runs start nothing, so a call that never had a card (a conformance probe) is fine.
         if shown != decision_fingerprint(entry, decision) and (
             shown is not None or ctx.mode != "mock"
         ):
             raise ToolError("permission", "the program changed since it was shown; ask again")
+        if trusted is not None and (
+            ctx.mode != "real"
+            or trusted[1] != shown
+            or trusted[1] != decision_fingerprint(entry, decision)
+        ):
+            raise ToolError("permission", "trusted program changed; ask again")
         if self._counts.get(ctx.run_id, 0) >= limits.LAUNCH_MAX_PER_RUN:
             raise ToolError("permission", "too many programs started in this run")
 
         def mine() -> list[Window]:
             return [w for w in process.windows() if _belongs(w, entry, decision)]
 
-        before = {w.hwnd for w in mine()}
-        if decision.kind == "packaged":
-            family = entry.app_id.partition("!")[0]
-            process.launch(AppSpec("launch", entry.name, (), pfn=family, aumid=entry.app_id))
-        else:
-            catalog.start(entry, decision)
+        with self._timed("running_lookup_ms"):
+            initial = mine()
+            before = {w.hwnd for w in initial}
+            # Only an exact, unique image already in front can satisfy a no-argument EXE launch.
+            identities: dict[str, bool] = {}
+            exact = []
+            for win in initial:
+                key = ntpath.normcase(ntpath.normpath(win.image))
+                if key not in identities:
+                    identities[key] = _focus_identity(win, entry, decision)
+                if identities[key] and not win.cloaked and win.package is None:
+                    exact.append(win)
+        if len(exact) == 1:
+            if trusted is not None:
+                from deskpilot.adapters.trusted_exe import trusted_exe
+
+                with self._timed("recheck_ms"):
+                    trusted_ok = trusted_exe(trusted[0], entry, decision)
+                if not trusted_ok:
+                    raise ToolError("permission", "trusted program verification failed")
+            with self._timed("focus_ms"):
+                front = process.foreground()
+                if front != exact[0]:
+                    if not process.focus(exact[0]):
+                        raise ToolError("internal", "could not focus the running program")
+                    front = process.foreground()
+                if front != exact[0]:
+                    raise ToolError(
+                        "internal", "the running program did not come to the foreground"
+                    )
+            return LaunchResult(
+                name=entry.name,
+                target=_where(entry, decision),
+                window="existing",
+                process=ntpath.basename(front.image),
+                hwnd=front.hwnd,
+                verified=True,
+                detail=_detail("existing", decision),
+            )
+        started_at = time.monotonic()
+        with self._timed("start_ms"):
+            if trusted is not None:
+                from deskpilot.adapters.trusted_exe import trusted_exe
+
+                if not trusted_exe(trusted[0], entry, decision, start=True):
+                    raise ToolError("permission", "trusted program verification failed")
+            elif decision.kind == "packaged":
+                family = entry.app_id.partition("!")[0]
+                process.launch(AppSpec("launch", entry.name, (), pfn=family, aumid=entry.app_id))
+            else:
+                catalog.start(entry, decision)
+        _log.debug("app.launch start: %.3fs", time.monotonic() - started_at)
         catalog.invalidate()
         if len(self._counts) >= _COUNTS_MEMORY:
             self._counts.pop(next(iter(self._counts)))
         self._counts[ctx.run_id] = self._counts.get(ctx.run_id, 0) + 1  # only a real start counts
         found: Window | None = None
         window: Literal["new", "existing", "none"] = "none"
-        if decision.kind != "steam":  # a game window has no identity to match
-            for polls in range(int(limits.LAUNCH_VERIFY_S / _POLL_S) + 1):
-                new = [w for w in mine() if w.hwnd not in before]
-                front = process.foreground()
-                old = [w for w in mine() if front is not None and w.hwnd == front.hwnd]
-                if new:
-                    found, window = new[0], "new"
-                    break
-                if old and polls >= _EXISTING_MIN_POLLS:
-                    found, window = old[0], "existing"
-                    break
-                process.sleep(_POLL_S)
+        started_at = time.monotonic()
+        with self._timed("verification_ms"):
+            if decision.kind != "steam":  # a game window has no identity to match
+                for polls in range(int(limits.LAUNCH_VERIFY_S / _POLL_S) + 1):
+                    current = mine()
+                    new = [w for w in current if w.hwnd not in before]
+                    front = process.foreground()
+                    old = [w for w in current if front is not None and w.hwnd == front.hwnd]
+                    if new:
+                        found, window = new[0], "new"
+                        break
+                    if old and polls >= _EXISTING_MIN_POLLS:
+                        found, window = old[0], "existing"
+                        break
+                    process.sleep(_POLL_S)
+        _log.debug("app.launch verification: %.3fs", time.monotonic() - started_at)
         return LaunchResult(
             name=entry.name,
             target=_where(entry, decision),
@@ -513,6 +665,53 @@ def bind_mode(registry: ToolRegistry, mode: str) -> None:
         owner.mode = mode
 
 
+def take_launch_timings(registry: ToolRegistry) -> dict[str, float]:
+    spec = registry.get(TOOL_APP_LAUNCH)
+    owner = getattr(spec.summary, "__self__", None) if spec else None
+    if not isinstance(owner, LaunchTools):
+        return {}
+    timings = owner.timings.copy()
+    owner.timings.clear()
+    return timings
+
+
+def is_trusted_launch(registry: ToolRegistry, goal: str, mode: str, name: str) -> bool:
+    """Bind a verified, unique catalog entry to the immediately following launch."""
+    spec = registry.get(TOOL_APP_LAUNCH)
+    owner = getattr(spec.summary, "__self__", None) if spec else None
+    if not isinstance(owner, LaunchTools):
+        return False
+    if mode != "real":
+        owner._trusted.pop(name, None)
+        return False
+    from deskpilot.policy.launch import direct_launch_goal
+
+    if direct_launch_goal(goal) not in {"steam", "discord", "chrome", "edge", "firefox"}:
+        owner._trusted.pop(name, None)
+        return False
+    cached = owner._trusted.get(name)
+    if cached == (goal, owner._cards.get(name)):
+        return True
+    owner._trusted.pop(name, None)
+    try:
+        from deskpilot.adapters.trusted_exe import trusted_exe
+
+        catalog, _ = owner._layers(mode)
+        matches = ranked_matches(name, catalog.entries(False))
+        if not matches or matches[0][0] != 0 or sum(t == 0 for t, _ in matches) != 1:
+            return False
+        entry, decision = owner.resolve(name, catalog, fresh=False)
+        fingerprint = decision_fingerprint(entry, decision)
+        with owner._timed("signature_ms"):
+            trusted = trusted_exe(goal, entry, decision)
+        if owner._cards.get(name) != fingerprint or not trusted:
+            return False
+        owner._trusted[name] = (goal, fingerprint)
+        return True
+    except Exception:
+        return False
+
+
 def register_launch_tools(
     registry: ToolRegistry,
     *,
@@ -532,7 +731,7 @@ def register_launch_tools(
             name=TOOL_APP_LAUNCH,
             description=(
                 "Start an installed program (Start menu) by its name, for example Discord, "
-                "Telegram or Steam. Pass the name only. Always asks the user. If several "
+                "Telegram or Steam. Pass the name only. Approval may be required. If several "
                 "programs match, ask which one."
             ),
             args_model=LaunchArgs,

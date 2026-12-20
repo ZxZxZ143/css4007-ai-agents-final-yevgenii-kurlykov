@@ -318,3 +318,11 @@ details.steps[open] summary .chev { transform: rotate(90deg); }
 .wake-btn[data-wake="loading"] i, .wake-dot[data-wake="loading"] { background: var(--warn); }
 .wake-btn[data-wake="error"] i, .wake-dot[data-wake="error"], .wake-btn[data-wake="unavailable"] i, .wake-dot[data-wake="unavailable"] { background: var(--err); }
 .wake-btn[data-wake="error"], .wake-btn[data-wake="unavailable"] { color: var(--err); }
+
+.ap-click-only { max-width: 100%; height: auto; min-height: 34px; padding: 7px 12px; border-radius: 8px; border: 1px solid var(--accent3); background: var(--s2); color: var(--text); font: 600 13px var(--font); text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.ap-click-only:focus-visible { outline: 2px solid var(--accent3); outline-offset: 2px; }
+.ap-click-only:disabled { opacity: .7; cursor: default; }
+
+.ap-capture-bundle { max-width: 100%; height: auto; min-height: 34px; margin-top: 10px; padding: 7px 12px; border-radius: 8px; border: 1px solid var(--accent3); background: var(--s2); color: var(--text); font: 600 13px var(--font); text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.ap-capture-bundle:focus-visible { outline: 2px solid var(--accent3); outline-offset: 2px; }
+.ap-capture-bundle:disabled { opacity: .7; cursor: default; }

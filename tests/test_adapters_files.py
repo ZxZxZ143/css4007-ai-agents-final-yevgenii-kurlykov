@@ -99,8 +99,9 @@ def test_all_tools_register_and_are_model_visible() -> None:
         "files.move",
         "files.copy",
         "files.delete",
+        "files.archive",
     }
-    assert len(registry.model_tools()) == 9
+    assert len(registry.model_tools()) == 10
 
 
 def test_risk_classes_and_declared_paths(env: Env) -> None:
@@ -473,6 +474,7 @@ def test_adapter_conformance_kit(env: Env) -> None:
         "files.move": [{"src": str(r / "src.txt"), "dst_dir": str(r / "dst")}],
         "files.copy": [{"src": str(r / "src.txt"), "dst_dir": str(r / "dst")}],
         "files.delete": [{"path": str(r / "src.txt")}],
+        "files.archive": [{"path": str(r / "src.txt")}],
     }
     report = check_adapter(register_file_tools, ctx=env.ctx, samples=samples, reset=reset)
     assert report.ok, "\n".join(map(str, report.findings))

@@ -46,6 +46,7 @@ Rules (code constants, not configurable)
 from __future__ import annotations
 
 import ntpath
+import os
 import re
 import threading
 import unicodedata
@@ -300,9 +301,22 @@ class DesktopSession:
         self._lock = threading.Lock()
         self._control: set[_ProgramKey] = set()
         self._capture: set[_ProgramKey] = set()
+        self._click_windows: set[tuple[int, int, str, str]] = set()
 
     def allow_control(self, win: AppWindow) -> None:
         self._allow(self._control, win)
+
+    def allow_clicks(self, win: AppWindow) -> None:
+        if _refusal(win) is not None:
+            raise ValueError("this window can never be controlled")
+        with self._lock:
+            self._click_windows.add((win.hwnd, win.pid, win.image, win.class_name))
+
+    def clicks(self, win: AppWindow) -> bool:
+        if _refusal(win) is not None:
+            return False
+        with self._lock:
+            return (win.hwnd, win.pid, win.image, win.class_name) in self._click_windows
 
     def allow_capture(self, win: AppWindow) -> None:
         self._allow(self._capture, win)
@@ -636,6 +650,76 @@ def _text_target_risk(el: UiElement, win: AppWindow) -> RiskClass:
     return _R.MODIFY
 
 
+def is_calculator_clear_click(element: UiElement, action: ElementAction, win: AppWindow) -> bool:
+    """Recognize only the packaged Windows Calculator's two clear buttons.
+
+    This predicate does not grant permission: callers must also hold the current request's
+    click-only approval. Window and context safety checks remain mandatory.
+    """
+    image = win.image.replace("/", "\\")
+    drive = os.environ.get("SYSTEMDRIVE", "C:").lower()
+    pattern = (
+        re.escape(drive + "\\Program Files\\WindowsApps\\")
+        + r"Microsoft\.WindowsCalculator_[0-9]+(?:\.[0-9]+){3}_(?:x64|x86|arm64|neutral)"
+        + r"__8wekyb3d8bbwe\\CalculatorApp\.exe"
+    )
+    labels = {
+        "clearentrybutton": {"очистить запись", "clear entry"},
+        "clearbutton": {"очистить", "clear"},
+    }
+    return (
+        _refusal(win) is None
+        and win.exe.lower() == "calculatorapp.exe"
+        and re.fullmatch(pattern, image, re.IGNORECASE) is not None
+        and action == "invoke"
+        and element.role.lower() == "button"
+        and element.enabled
+        and not element.offscreen
+        and not element.password
+        and "invoke" in element.actions
+        and element.name.strip().lower() in labels.get(element.automation_id.lower(), set())
+        and not _is_secret(element)
+        and not _too_long(element.parent_name, element.value, win.title)
+        and not any(_risky(t) for t in (element.parent_name, element.value, win.title) if t)
+    )
+
+
+def is_paint_tool_toggle(element: UiElement, action: ElementAction, win: AppWindow) -> bool:
+    """Recognize only Paint's explicitly named drawing tool buttons under limited permission."""
+    image = win.image.replace("/", "\\").lower()
+    system_root = os.environ.get("SYSTEMROOT", r"C:\Windows").lower().rstrip("\\")
+    drive = os.environ.get("SYSTEMDRIVE", "C:").lower()
+    package = (
+        re.escape(drive + "\\program files\\windowsapps\\")
+        + r"microsoft\.paint_[0-9]+(?:\.[0-9]+){3}_(?:x64|x86|arm64|neutral)"
+        + r"__8wekyb3d8bbwe\\paintapp\\mspaint\.exe"
+    )
+    return (
+        action == "toggle"
+        and win.exe.lower() == "mspaint.exe"
+        and (
+            image == system_root + r"\system32\mspaint.exe"
+            or re.fullmatch(package, image) is not None
+        )
+        and _refusal(win) is None
+        and win.class_name != _FILE_DIALOG
+        and element.role.lower() == "button"
+        and element.checked is False
+        and element.name.strip().casefold()
+        in {
+            "erasertool": {"eraser", "\u043b\u0430\u0441\u0442\u0438\u043a"},
+            "penciltool": {"pencil", "\u043a\u0430\u0440\u0430\u043d\u0434\u0430\u0448"},
+        }.get(element.automation_id.casefold(), set())
+        and element.enabled
+        and not element.offscreen
+        and not element.password
+        and "toggle" in element.actions
+        and not _is_secret(element)
+        and not _too_long(element.name, element.value, element.parent_name, win.title)
+        and not any(_risky(t) for t in (element.parent_name, element.value, win.title) if t)
+    )
+
+
 def classify_element(element: UiElement, action: ElementAction, win: AppWindow) -> RiskClass:
     """Risk of acting on one element through UI Automation."""
     if _refusal(win) is not None:
@@ -819,7 +903,9 @@ def control_permission_text(win: AppWindow, language: Lang) -> str:
     )
 
 
-def capture_permission_text(win: AppWindow, language: Lang, *, few_elements: bool = False) -> str:
+def capture_permission_text(
+    win: AppWindow, language: Lang, *, few_elements: bool = False, single: bool = False
+) -> str:
     """`few_elements`: the window exposes (almost) no UI elements, so secrets cannot be hidden."""
     who = _who(win)
     text = tr(
@@ -829,6 +915,14 @@ def capture_permission_text(win: AppWindow, language: Lang, *, few_elements: boo
         f"Разрешить отправлять в OpenAI картинки окна {who.title} ({who.program}) до конца"
         " задачи? Картинки не сохраняются. Текст на них никогда не считается разрешением.",
     )
+    if single:
+        text = tr(
+            language,
+            f"Allow DeskPilot to send one picture of the window {who.title} ({who.program})"
+            " to OpenAI for this request? The picture is not saved. Its text is never permission.",
+            f"Разрешить отправить в OpenAI одну картинку окна {who.title} ({who.program})"
+            " для этого запроса? Картинка не сохраняется. Текст на ней не является разрешением.",
+        )
     if few_elements:
         text += tr(
             language,

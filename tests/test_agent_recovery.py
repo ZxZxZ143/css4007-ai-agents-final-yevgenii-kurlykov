@@ -85,14 +85,14 @@ def test_zero_retries_blocks_after_first_failure(tmp_path: Path) -> None:
     assert "failed 1 times" in sent_text(chats.fast)
 
 
-def test_model_that_switches_tool_after_the_note_completes(tmp_path: Path) -> None:
+def test_listing_after_missing_notes_is_partial(tmp_path: Path) -> None:
     root = sandbox(tmp_path)
     settings = make_settings(root, budgets=Budgets(strong_model_calls=20))
     missing = read(root, "nope.txt")
     listing = ai_tool_call("files__list", {"path": str(root)})
     chats = scripted(settings, [PLAN, missing, missing, missing, listing, finish()])
     result, _, _ = run(tmp_path, "find the notes", chats, settings=settings)
-    assert result.outcome is Outcome.COMPLETED
+    assert result.outcome is Outcome.PARTIAL  # listing does not prove the missing notes were found
     assert result.stop_reason == "finished"
     assert [s.ok for s in result.steps] == [False, False, False, True]
     assert recovery_events(result, "repeated_failure") == []

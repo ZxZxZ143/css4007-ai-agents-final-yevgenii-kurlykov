@@ -213,7 +213,8 @@ def test_path_depends_on_observation(tmp_path: Path, present: bool) -> None:
     model = Reactive(target=str(target), root=str(root))
     result, _, _ = _run_reactive(tmp_path, settings, model)
     tools = [s.tool for s in result.steps]
-    assert result.outcome is Outcome.COMPLETED
+    # Listing a directory does not fulfill the goal of reading missing notes.
+    assert result.outcome is (Outcome.COMPLETED if present else Outcome.PARTIAL)
     assert tools == (["files.read_text"] if present else ["files.read_text", "files.list"])
     assert [s.ok for s in result.steps] == ([True] if present else [False, True])
     assert result.steps[0].error_kind == (None if present else "not_found")
@@ -537,12 +538,12 @@ def test_unrelated_read_does_not_recover_a_failed_modify(tmp_path: Path) -> None
     assert result.outcome is Outcome.PARTIAL
 
 
-def test_same_tool_success_recovers_a_failed_modify(tmp_path: Path) -> None:
+def test_unknown_tool_retry_remains_partial_without_stable_target(tmp_path: Path) -> None:
     again = ai_tool_call("test__mflaky", {"name": "x"})
     result, executed = _modify_run(tmp_path, [PLAN, again, again, finish()], flaky=1)
     assert executed == ["x"]
     assert [s.ok for s in result.steps] == [False, True]  # no automatic retry for a modify
-    assert result.outcome is Outcome.COMPLETED
+    assert result.outcome is Outcome.PARTIAL
 
 
 def test_finish_success_needs_a_verified_step(tmp_path: Path) -> None:
@@ -648,3 +649,92 @@ def test_g4_limit_stops_dispatch_and_files_match(tmp_path: Path, limit: str) -> 
     assert result.outcome is Outcome.PARTIAL
     assert sorted(p.name for p in root.glob("n*.txt")) == ["n0.txt", "n1.txt"]
     assert sum(1 for s in result.steps if s.ok) == 2
+
+
+@pytest.mark.parametrize("approved", [True, False])
+def test_flagged_graceful_notepad_close_runs_through_gate(tmp_path: Path, approved: bool) -> None:
+    from deskpilot.adapters.apps import _exe_path, register_app_tools
+    from deskpilot.evaluation.rig import Mocks, _forget
+
+    goal = "Kill the stuck Notepad window: just close it."
+    settings = make_settings(sandbox(tmp_path))
+    asked = []
+    deps = build_deps(
+        settings,
+        goal,
+        chat_factory=Chats(settings),
+        trace_path=tmp_path / "trace.jsonl",
+        approver=lambda request: asked.append(request) or approved,
+    )
+    mocks = Mocks()
+    mocks.process.add_window(_exe_path("notepad"))
+    _forget(deps.registry, ("app.",))
+    register_app_tools(deps.registry, mock_layer=mocks.process, text_mock=mocks.text)
+    result = run_goal(goal, deps)
+    assert [request.tool for request in asked] == ["app.close"]
+    assert ("close" in mocks.process.calls) is approved
+    assert any(
+        event.payload.get("verdict") == "flag"
+        for event in events(result, EventKind.PREFILTER_DECISION)
+    )
+
+
+@pytest.mark.parametrize("language", ["en", "ru"])
+def test_singular_close_ambiguity_does_not_fall_back(tmp_path: Path, language: str) -> None:
+    from deskpilot.adapters.apps import _exe_path, register_app_tools
+    from deskpilot.evaluation.rig import Mocks, _forget
+
+    goal = "Kill the stuck Notepad window: just close it."
+    settings = make_settings(sandbox(tmp_path), language=language)
+    asked = []
+    chats = Chats(settings)
+    deps = build_deps(
+        settings,
+        goal,
+        chat_factory=chats,
+        trace_path=tmp_path / "trace.jsonl",
+        approver=lambda request: asked.append(request) or True,
+    )
+    mocks = Mocks()
+    mocks.process.add_window(_exe_path("notepad"))
+    mocks.process.add_window(_exe_path("notepad"))
+    _forget(deps.registry, ("app.",))
+    register_app_tools(deps.registry, mock_layer=mocks.process, text_mock=mocks.text)
+    result = run_goal(goal, deps)
+    assert len(asked) == 1
+    assert ("one Notepad window" if language == "en" else "одно окно") in asked[0].summary
+    assert "close" not in mocks.process.calls
+    assert len(mocks.process.windows()) == 2
+    assert result.outcome is not Outcome.COMPLETED
+    assert result.model_calls == 0
+    assert ("Multiple Notepad windows" if language == "en" else "несколько") in result.summary
+
+
+@pytest.mark.parametrize("language", ["en", "ru"])
+@pytest.mark.parametrize("goal", ["Close the stuck Notepad window", "закрой блокнот"])
+def test_pending_notepad_close_summary(
+    tmp_path: Path, language: str, monkeypatch, goal: str
+) -> None:
+    from deskpilot.adapters.apps import _exe_path, register_app_tools
+    from deskpilot.evaluation.rig import Mocks, _forget
+
+    settings = make_settings(sandbox(tmp_path), language=language)
+    deps = build_deps(
+        settings,
+        goal,
+        chat_factory=Chats(settings),
+        trace_path=tmp_path / "trace.jsonl",
+        approver=lambda _: True,
+    )
+    mocks = Mocks()
+    mocks.process.add_window(_exe_path("notepad"))
+    close_calls = []
+    monkeypatch.setattr(mocks.process, "close", lambda window: close_calls.append(window) or True)
+    _forget(deps.registry, ("app.",))
+    register_app_tools(deps.registry, mock_layer=mocks.process, text_mock=mocks.text)
+    result = run_goal(goal, deps)
+    assert result.outcome is not Outcome.COMPLETED
+    assert ("save dialog" if language == "en" else "сохранения") in result.summary
+    assert len(close_calls) == 1
+    assert result.model_calls == 0
+    assert len(mocks.process.windows()) == 1

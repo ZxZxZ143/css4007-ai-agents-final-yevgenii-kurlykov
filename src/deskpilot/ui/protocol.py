@@ -76,6 +76,17 @@ class ApprovalAsk(_Msg):
     prompt: str = Field(default="", max_length=200)  # voice only: the on-screen challenge text
     grant_offer: str = Field(default="", max_length=GRANT_TEXT_MAX)  # "always allow" rule, if any
     voice_only: bool = False  # hands-free: only the spoken code approves, the page has no button
+    click_only_offer: bool = False
+
+
+class CaptureBundleSelected(_Msg):
+    type: Literal["capture_bundle_selected"] = "capture_bundle_selected"
+    approval_id: str = Field(min_length=1)
+
+
+class ClickOnlySelected(_Msg):
+    type: Literal["click_only_selected"] = "click_only_selected"
+    approval_id: str
 
 
 class ApprovalDone(_Msg):
@@ -277,6 +288,8 @@ UiEvent = Annotated[
     | RunStarted
     | Progress
     | ApprovalAsk
+    | ClickOnlySelected
+    | CaptureBundleSelected
     | ApprovalDone
     | ApprovalFallback
     | ApprovalRetry
@@ -310,6 +323,16 @@ class SubmitGoal(_Msg):
 
 class Approve(_Msg):
     type: Literal["approve"] = "approve"
+    approval_id: str = Field(min_length=1)
+
+
+class SelectCaptureBundle(_Msg):
+    type: Literal["select_capture_bundle"] = "select_capture_bundle"
+    approval_id: str = Field(min_length=1)
+
+
+class SelectClickOnly(_Msg):
+    type: Literal["select_click_only"] = "select_click_only"
     approval_id: str = Field(min_length=1)
 
 
@@ -413,6 +436,8 @@ VoiceCommand = VoiceStart | VoiceStop | VoiceCancel
 UiCommand = Annotated[
     SubmitGoal
     | Approve
+    | SelectClickOnly
+    | SelectCaptureBundle
     | Deny
     | ApproveAlways
     | GrantSave

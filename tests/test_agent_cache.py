@@ -17,24 +17,10 @@ from test_agent_graph import (
     sent_text,
 )
 
-from deskpilot.adapters import (
-    ToolRegistry,
-    register_browser_tools,
-    register_command_tools,
-    register_desktop_tools,
-    register_device_tools,
-    register_file_tools,
-    register_search_tools,
-    register_sysinfo_tools,
-    register_system_tools,
-    register_user_tools,
-    register_window_tools,
-)
-from deskpilot.adapters.desktop_runtime import DesktopRuntime
+from deskpilot.adapters import ToolRegistry
 from deskpilot.cache import CandidateStep, RecipeCache, context_fingerprint
-from deskpilot.command.parser import PowerShellParser
 from deskpilot.fake_model import ai_tool_call
-from deskpilot.policy import PathPolicy, RiskClass
+from deskpilot.policy import RiskClass
 from deskpilot.settings import CacheSettings, Settings
 from deskpilot.trace import EventKind, Outcome
 
@@ -43,14 +29,16 @@ pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows path se
 GOAL = "show me what is inside the sandbox"
 
 
-def register_command(registry: ToolRegistry, settings: Settings) -> None:
-    register_command_tools(
-        registry,
-        path_policy=PathPolicy.from_settings(settings),
-        parser=PowerShellParser(),
-        sandbox_dir=settings.sandbox_dir,
-        allowed_roots=settings.allowed_roots,
-    )
+def catalog(settings: Settings, tmp_path: Path, extra_tools=None) -> ToolRegistry:  # noqa: ANN001
+    from deskpilot.agent import build_deps
+
+    return build_deps(
+        settings,
+        GOAL,
+        chat_factory=lambda _id: None,  # type: ignore[arg-type,return-value]
+        trace_path=tmp_path / "catalog.jsonl",
+        extra_tools=extra_tools,
+    ).registry
 
 
 def new_cache(tmp_path: Path) -> RecipeCache:
@@ -124,17 +112,7 @@ def test_replay_failure_invalidates_and_falls_back_to_the_model(tmp_path: Path) 
 
 def test_tampered_recipe_cannot_bypass_the_gate(tmp_path: Path) -> None:
     settings = make_settings(sandbox(tmp_path))
-    registry = ToolRegistry()
-    register_system_tools(registry)
-    register_file_tools(registry)
-    register_sysinfo_tools(registry)
-    register_device_tools(registry)
-    register_user_tools(registry)
-    register_window_tools(registry)
-    register_desktop_tools(registry, DesktopRuntime(mode="mock"))
-    register_browser_tools(registry)
-    register_search_tools(registry)
-    register_command(registry, settings)
+    registry = catalog(settings, tmp_path)
     cache = new_cache(tmp_path)
     evil = CandidateStep(
         tool="files.read_text",
@@ -198,18 +176,7 @@ def test_user_denial_during_replay_stops_without_invalidating(tmp_path: Path) ->
     from test_agent_graph import touch_tools
 
     settings = make_settings(sandbox(tmp_path))
-    registry = ToolRegistry()
-    register_system_tools(registry)
-    register_file_tools(registry)
-    register_sysinfo_tools(registry)
-    register_device_tools(registry)
-    register_user_tools(registry)
-    register_window_tools(registry)
-    register_desktop_tools(registry, DesktopRuntime(mode="mock"))
-    register_browser_tools(registry)
-    register_search_tools(registry)
-    register_command(registry, settings)
-    touch_tools([])(registry)
+    registry = catalog(settings, tmp_path, touch_tools([]))
     cache = new_cache(tmp_path)
     step = CandidateStep(
         tool="test.touch",

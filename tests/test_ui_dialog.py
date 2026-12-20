@@ -122,12 +122,12 @@ def test_long_texts_are_bounded(tmp_path: Path) -> None:
     session.close()
 
 
-def test_say_and_question_are_spoken_and_speaking_follows(tmp_path: Path) -> None:
+def test_say_is_text_only_and_question_is_spoken(tmp_path: Path) -> None:
     speech = FakeSpeech()
     session, sink, _ = make(tmp_path, speech=speech)
-    assert session.say("**Hello** there")
+    assert not session.say("**Hello** there")
     assert sink.wait(Say).text == "**Hello** there"
-    assert speech.spoken[-1][0] == "Hello there"
+    assert speech.spoken == []
     speech.set_speaking(True)
     assert sink.wait(Speaking).active is True
     session.handle(StopSpeech())
@@ -150,7 +150,7 @@ def test_speech_failure_never_breaks_the_session(tmp_path: Path) -> None:
             raise RuntimeError("engine")
 
     session, sink, _ = make(tmp_path, speech=Broken())
-    assert session.say("hi")
+    assert not session.say("hi")
     session.handle(StopSpeech())
     session.close()
 
@@ -190,7 +190,7 @@ def test_outcome_speech_is_spoken_after_the_outcome(tmp_path: Path) -> None:
     assert [t for t, _ in speech.spoken] == ["Short answer"]
 
 
-def test_a_sentence_already_said_is_not_spoken_twice(tmp_path: Path) -> None:
+def test_text_progress_does_not_suppress_final_speech(tmp_path: Path) -> None:
     from test_agent_graph import PLAN, Chats, make_settings, sandbox
 
     from deskpilot.fake_model import ai_tool_call
@@ -205,7 +205,7 @@ def test_a_sentence_already_said_is_not_spoken_twice(tmp_path: Path) -> None:
             settings,
             fast=[
                 PLAN,
-                ai_tool_call("user__say", {"text": "Short answer."}),
+                ai_tool_call("user__say", {"text": "Short answer.", "intent": "answer"}),
                 ai_tool_call(
                     "finish", {"summary": "Done", "success": True, "speech": "Short answer"}
                 ),
@@ -246,4 +246,157 @@ def test_holder_answers_only_the_current_question(tmp_path: Path) -> None:
     assert holder.awaiting_answer and holder.answer_question("yes")
     thread.join(5)
     assert out[0].text == "yes"
+    session.close()
+
+
+def test_explicit_speech_respects_muted_gate(tmp_path: Path) -> None:
+    from deskpilot.ui.app import SpeechGate
+
+    engine = FakeSpeech()
+    gate = SpeechGate(lambda: engine, False, lambda _: None)
+    session, _, _ = make(tmp_path, speech=gate)
+    session._speech_requested = True
+    assert not session.say_with_intent("Hello", "answer")
+    assert not session._last_said
+    assert engine.spoken == []
+    session.close()
+
+
+def test_empty_acknowledgement_only_spoken_when_requested(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    session, _, _ = make(tmp_path)
+    result = SimpleNamespace(
+        speech="Готово!",
+        run_id="r",
+        outcome=SimpleNamespace(value="completed"),
+        stop_reason="finished",
+        steps=(),
+        report="Done",
+    )
+    assert session._outcome(result, ()).speech == ""
+    session._speech_requested = True
+    assert session._outcome(result, ()).speech == "Готово!"
+    session.close()
+
+
+def test_speech_gate_propagates_rejected_queue(tmp_path: Path) -> None:
+    from deskpilot.ui.app import SpeechGate
+    from deskpilot.voice.tts import NullSpeech
+
+    gate = SpeechGate(NullSpeech, True, lambda _: None)
+    session, _, _ = make(tmp_path, speech=gate)
+    session._speech_requested = True
+    assert not session.say_with_intent("Hello", "answer")
+    assert session._last_said == ""
+    session.close()
+
+
+def test_forbidden_optional_speech_is_suppressed(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    session, _, _ = make(tmp_path)
+    session._speech_forbidden = True
+    result = SimpleNamespace(
+        speech="Useful answer",
+        run_id="r",
+        outcome=SimpleNamespace(value="completed"),
+        stop_reason="finished",
+        steps=(),
+        report="Done",
+    )
+    assert session._outcome(result, ()).speech == ""
+    session.close()
+
+
+@pytest.mark.parametrize(
+    ("goal", "expected"),
+    [
+        ("не говори вслух, найди ответ", []),
+        ("не озвучь ответ", []),
+        ("не отвечай голосом", []),
+        ("только текстом", []),
+        ("don't speak, find the answer", []),
+        ("ответь голосом", ["Useful answer"]),
+        ("найди ответ", ["Useful answer"]),
+    ],
+)
+def test_goal_controls_optional_speech(tmp_path: Path, goal: str, expected: list[str]) -> None:
+    from test_agent_graph import PLAN, Chats, make_settings, sandbox
+
+    from deskpilot.fake_model import ai_tool_call
+    from deskpilot.ui.protocol import RunOutcome, SubmitGoal
+
+    root = sandbox(tmp_path)
+    settings = make_settings(root, sandbox_dir=root)
+    speech, sink = FakeSpeech(), Sink()
+    session = AgentSession(
+        settings,
+        sink=sink,
+        mode="mock",
+        base_dir=tmp_path / "home",
+        use_cache=False,
+        speech=speech,
+        chat_factory=Chats(
+            settings,
+            fast=[
+                PLAN,
+                ai_tool_call("user__say", {"text": "Progress", "intent": "progress"}),
+                ai_tool_call(
+                    "finish", {"summary": "Answer", "success": False, "speech": "Useful answer"}
+                ),
+            ],
+        ),
+    )
+    session.handle(SubmitGoal(text=goal))
+    sink.wait(RunOutcome)
+    session.close()
+    spoken = [text for text, _ in speech.spoken]
+    assert spoken == expected
+
+
+@pytest.mark.parametrize("intent", ["answer", "blocker"])
+def test_meaningful_message_spoken_once_and_silence_wins(tmp_path: Path, intent: str) -> None:
+    speech = FakeSpeech()
+    session, _, _ = make(tmp_path, speech=speech)
+    session._speech_requested = True
+    assert not session.say_with_intent("Working", "progress")
+    assert session.say_with_intent("Useful information", intent)
+    assert not session.say_with_intent("Another message", intent)
+    assert [text for text, _ in speech.spoken] == ["Useful information"]
+    session._speech_forbidden = True
+    session._last_said = ""
+    assert not session.say_with_intent("Silent", intent)
+    session.close()
+
+
+def test_new_run_invalidates_old_outcome_speech(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from deskpilot.ui.protocol import RunOutcome
+
+    speech = FakeSpeech()
+    session, _, _ = make(tmp_path, speech=speech)
+    old_cancel = threading.Event()
+    session._cancel = old_cancel
+    outcome = RunOutcome(
+        run_id="old",
+        outcome="completed",
+        stop_reason="finished",
+        report="Done",
+        speech="Old result",
+        steps=0,
+        kept_urls=(),
+    )
+    monkeypatch.setattr(session, "_grant_phrases", lambda goal, cancel: goal)
+    monkeypatch.setattr(session, "_run", lambda goal, cancel: outcome)
+
+    def rotate_on_outcome(event: object) -> None:
+        if isinstance(event, RunOutcome):
+            with session._lock:
+                session._cancel = threading.Event()
+
+    session._sink = rotate_on_outcome
+    session._work("old", old_cancel)
+    assert speech.spoken == []
     session.close()

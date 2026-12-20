@@ -218,46 +218,29 @@ class Clock:
         self.now += seconds
 
 
-def test_the_approval_click_is_not_a_takeover(tmp_path: Path) -> None:
+def test_after_user_preserves_external_activity(tmp_path: Path) -> None:
     rig = Rig(tmp_path)
-    wid, _win = ready(rig)
-    rig.input.simulate_takeover()  # the person clicked "Allow" on the card
+    ready(rig)
+    rig.input.simulate_takeover()
     rig.deps.after_user()  # type: ignore[misc]
-    assert not rig.input.user_active()
-    out = rig.call("desktop.type", text="hello")
-    assert out.outcome is not None and out.outcome.ok and rig.input.typed == "hello"
+    assert rig.input.user_active()
 
 
-def test_after_user_waits_for_quiet_but_at_most_five_seconds(tmp_path: Path) -> None:
+def test_after_user_does_not_clear_or_wait(tmp_path: Path) -> None:
     clock = Clock()
-    always_busy = MockInput()
     calls: list[str] = []
 
     class Busy(MockInput):
-        def user_active(self) -> bool:
-            return True
-
         def mark_idle(self) -> None:
             calls.append("idle")
 
     runtime = DesktopRuntime(
-        mode="mock",
-        hooks=DesktopHooks(input=Busy(), sleep=clock.sleep, clock=clock),
+        mode="mock", hooks=DesktopHooks(input=Busy(), sleep=clock.sleep, clock=clock)
     )
-    runtime.input  # noqa: B018  (created on first use)
+    runtime.input  # noqa: B018
     calls.clear()
     runtime.after_user()
-    assert 5.0 <= clock.now <= 5.8  # waits in 0.7 s steps, gives up after 5 s
-    assert calls[-1] == "idle" and always_busy is not None
-
-    quiet_clock = Clock()
-    quiet = DesktopRuntime(
-        mode="mock",
-        hooks=DesktopHooks(input=MockInput(), sleep=quiet_clock.sleep, clock=quiet_clock),
-    )
-    quiet.input  # noqa: B018
-    quiet.after_user()
-    assert quiet_clock.now == pytest.approx(0.7)  # quiet at once: one quiet period
+    assert calls == [] and clock.now == 0
 
 
 def test_after_user_before_any_desktop_use_does_nothing(rig: Rig) -> None:
@@ -347,3 +330,26 @@ def test_ladder_state_resets_with_a_new_listing(rig: Rig) -> None:
     rig.refs(wid)  # a new listing starts over
     with pytest.raises(ToolError, match="why_not_elements"):
         rt.ladder(wid, None)
+
+
+def test_watcher_timeout_has_normal_timing_and_close_clears_prompt() -> None:
+    from deskpilot.desktop.pointer import WatcherTimeout
+
+    class PromptInput(MockInput):
+        prompt = False
+
+        def set_ui_prompt(self, enabled: bool) -> None:
+            self.prompt = enabled
+
+    layer = PromptInput()
+    runtime = DesktopRuntime(mode="mock", hooks=DesktopHooks(input=layer))
+    runtime.input  # noqa: B018
+    runtime.before_user()
+    assert layer.prompt
+    runtime.begin_input()
+    runtime.input_error(WatcherTimeout("transient", "watcher"))
+    record = runtime.timings[-1]
+    assert record["operation"] == "input" and record["reason"] == "watcher_timeout"
+    assert record["ok"] is False and record["duration_ms"] >= 0
+    runtime.close()
+    assert not layer.prompt

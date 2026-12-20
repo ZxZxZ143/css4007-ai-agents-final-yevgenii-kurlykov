@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import tempfile
 import threading
 import time
@@ -59,6 +60,7 @@ from deskpilot.voice.audio import (
     ZeroWatch,
     save_wav,
 )
+from deskpilot.voice.correction import correct_goal
 from deskpilot.voice.stt import StreamingRecognizer, Transcriber, VoiceError
 from deskpilot.voice.wake import (
     DEFAULT_PHRASE,
@@ -147,6 +149,27 @@ def _after(matcher: PhraseMatcher, text: str) -> str:
     """The words after the wake phrase in a partial transcript (nothing until it is there)."""
     hit = matcher.find(text)
     return hit.rest if hit else ""
+
+
+def _aligned_final_rest(matcher: PhraseMatcher, streaming_rest: str, final_text: str) -> str | None:
+    """Recover one final letter after an independently detected, near-matching wake phrase."""
+    from deskpilot.voice.wake import _distance, sound_key
+
+    words = list(re.finditer(r"[^\W_]+", final_text, re.UNICODE))
+    if len(words) <= matcher.words or len(streaming_rest.split()) < 2:
+        return None
+    wake_key = "".join(sound_key(m.group()) for m in words[: matcher.words])
+    if _distance(wake_key, matcher._key, matcher._allowed + 1) > matcher._allowed + 1:
+        return None
+    candidate = final_text[words[matcher.words].start() :].strip()
+    original = streaming_rest.strip()
+    if candidate.casefold() == original.casefold():
+        return original
+    if not candidate or not candidate[-1].isalpha() or not original or not original[-1].isalpha():
+        return None
+    if candidate[:-1].casefold() != original.casefold():
+        return None
+    return candidate
 
 
 def _voice_models_present() -> bool:
@@ -440,10 +463,10 @@ class VoiceController:
             if streaming is not None:
                 streaming.accept(chunk)
                 now = time.monotonic()
-                if now - last_sent >= PARTIAL_INTERVAL_S:
-                    last_sent = now
+                if not last_text or now - last_sent >= PARTIAL_INTERVAL_S:
                     text = show(streaming.partial())[:PARTIAL_MAX]
-                    if text != last_text:
+                    if text and text != last_text:
+                        last_sent = now
                         last_text = text
                         self._emit(protocol.VoicePartial(text=text))
             if endpointer.feed(chunk):
@@ -824,7 +847,12 @@ class VoiceController:
         self._state("transcribing", "goal")
         final_text = self._load_final().transcribe(numpy.concatenate(chunks)).text
         again = matcher.find(final_text)
-        rest = again.rest if again else rest
+        if again:
+            rest = again.rest
+        elif rest:
+            rest = _aligned_final_rest(matcher, rest, final_text)
+            if rest is None:
+                return
         if cancel.is_set():
             return
         if not rest.strip():
@@ -872,8 +900,10 @@ class VoiceController:
         elif self._host.busy or self._listen is not None:  # a request waits for its own answer
             self._state("idle", "goal", self._text["run_busy"].format(phrase=phrase)[:200])
         else:
-            self._host.handle(protocol.SubmitGoal(text=text))
-            self._emit(protocol.VoiceFinal(purpose="goal", text=text, submitted=True))
+            text, needs_review = correct_goal(text)
+            if not needs_review:
+                self._host.handle(protocol.SubmitGoal(text=text))
+            self._emit(protocol.VoiceFinal(purpose="goal", text=text, submitted=not needs_review))
 
     def _question_pending(self) -> bool:
         """Optional host hook `awaiting_answer` + `answer_question(text)`, looked up defensively."""
@@ -888,7 +918,12 @@ class VoiceController:
 
     def _deliver_goal(self, text: str) -> None:
         asked = self._question_pending()
-        submitted = self._options.auto_submit and (asked or not self._host.busy)
+        needs_review = False
+        if not asked:
+            text, needs_review = correct_goal(text)
+        submitted = (
+            self._options.auto_submit and not needs_review and (asked or not self._host.busy)
+        )
         if submitted and asked:
             self._host.answer_question(text)  # type: ignore[attr-defined]  # never an approval
         elif submitted:

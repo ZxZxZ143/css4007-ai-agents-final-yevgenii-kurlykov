@@ -46,6 +46,7 @@ class ReasonCode(StrEnum):
     READ_ALLOWED = "read_allowed"
     MODIFY_APPROVAL_REQUIRED = "modify_approval_required"
     MODIFY_ALLOWED_BY_SETTINGS = "modify_allowed_by_settings"
+    TRUSTED_APP_LAUNCH = "trusted_app_launch"
     REVERSIBLE_SETTING_ALLOWED = "reversible_setting_allowed"
     STANDING_PERMISSION = "standing_permission"
     APP_SESSION = "app_session"
@@ -64,6 +65,7 @@ class ReasonCode(StrEnum):
 _ALLOW = {
     ReasonCode.READ_ALLOWED,
     ReasonCode.MODIFY_ALLOWED_BY_SETTINGS,
+    ReasonCode.TRUSTED_APP_LAUNCH,
     ReasonCode.REVERSIBLE_SETTING_ALLOWED,
     ReasonCode.STANDING_PERMISSION,
     ReasonCode.APP_SESSION,
@@ -96,6 +98,7 @@ _REASON_RISKS: Final = MappingProxyType(
         ReasonCode.READ_ALLOWED: {_R.READ},
         ReasonCode.MODIFY_APPROVAL_REQUIRED: {_R.MODIFY},
         ReasonCode.MODIFY_ALLOWED_BY_SETTINGS: {_R.MODIFY},
+        ReasonCode.TRUSTED_APP_LAUNCH: {_R.MODIFY},
         ReasonCode.REVERSIBLE_SETTING_ALLOWED: {_R.MODIFY},
         ReasonCode.STANDING_PERMISSION: {_R.MODIFY},
         ReasonCode.APP_SESSION: {_R.MODIFY},

@@ -221,13 +221,14 @@ class RouteDecision(BaseModel):
 
     kind: RouteKind
     action: ActionRequest | None = None
+    next_action: ActionRequest | None = None
     intent: str | None = None
     reason: str
 
     @model_validator(mode="after")
     def _kind_matches_payload(self) -> "RouteDecision":
         has_payload = self.action is not None and self.intent is not None
-        no_payload = self.action is None and self.intent is None
+        no_payload = self.action is None and self.intent is None and self.next_action is None
         if (self.kind is RouteKind.FAST_PATH and not has_payload) or (
             self.kind is RouteKind.MODEL and not no_payload
         ):
@@ -465,6 +466,74 @@ def _intent_route(rest: str, settings: Settings, run_id: str) -> RouteDecision:
     )
 
 
+_RU_UNITS: Final = {
+    "ноль": 0,
+    "один": 1,
+    "два": 2,
+    "три": 3,
+    "четыре": 4,
+    "пять": 5,
+    "шесть": 6,
+    "семь": 7,
+    "восемь": 8,
+    "девять": 9,
+    "десять": 10,
+    "одиннадцать": 11,
+    "двенадцать": 12,
+    "тринадцать": 13,
+    "четырнадцать": 14,
+    "пятнадцать": 15,
+    "шестнадцать": 16,
+    "семнадцать": 17,
+    "восемнадцать": 18,
+    "девятнадцать": 19,
+    "сто": 100,
+}
+_RU_TENS: Final = {
+    "двадцать": 20,
+    "тридцать": 30,
+    "сорок": 40,
+    "пятьдесят": 50,
+    "шестьдесят": 60,
+    "семьдесят": 70,
+    "восемьдесят": 80,
+    "девяносто": 90,
+}
+
+
+def parse_device_level(text: str) -> tuple[str, int] | None:
+    """Parse a complete, unambiguous absolute device-setting request."""
+    text = re.sub(r"\s*(?:%|percent|процентов|процента|процент)$", "", _fold(text)).strip()
+    match = re.fullmatch(
+        r"(?:set (?:the )?(volume|brightness) to|"
+        r"(?:установи(?:те)?|поставь(?:те)?|сделай(?:те)?|верни(?:те)?) "
+        r"(громкость|яркость)(?: на)?) "
+        r"([\w]+(?: [\w]+)?)",
+        text,
+    )
+    if match is None:
+        return None
+    device = match.group(1) or match.group(2)
+    if text.startswith(("верни ", "верните ")) and not re.match(r"верни(?:те)? яркость на ", text):
+        return None
+    value = match.group(3).split()
+    if len(value) == 1 and len(value[0]) <= 3 and value[0].isascii() and value[0].isdigit():
+        level = int(value[0])
+    elif len(value) == 1 and value[0] in _RU_UNITS | _RU_TENS:
+        level = (_RU_UNITS | _RU_TENS)[value[0]]
+    elif len(value) == 2 and value[0] in _RU_TENS and value[1] in _RU_UNITS:
+        unit = _RU_UNITS[value[1]]
+        if not 1 <= unit <= 9:
+            return None
+        level = _RU_TENS[value[0]] + unit
+    else:
+        return None
+    brightness = device in {"brightness", "яркость"}
+    if not (1 if brightness else 0) <= level <= 100:
+        return None
+    return ("brightness" if brightness else "volume", level)
+
+
 def route(goal: str, settings: Settings, run_id: str) -> RouteDecision:
     """Return a gate-ready action for a simple open/focus/close-app request, else `model`."""
     if not goal.strip() or len(goal) > MAX_GOAL_LENGTH:
@@ -476,6 +545,26 @@ def route(goal: str, settings: Settings, run_id: str) -> RouteDecision:
     ):
         return _model("suspicious characters")
 
+    from deskpilot.file_intents import parse_file_goal
+
+    file_intent = parse_file_goal(goal, settings)
+    if file_intent is not None:
+        tool, args = file_intent
+        return RouteDecision(
+            kind=RouteKind.FAST_PATH,
+            action=ActionRequest(
+                run_id=run_id,
+                tool=tool,
+                risk_class=RiskClass.DANGEROUS if tool == "files.delete" else RiskClass.MODIFY,
+                args=args,
+                paths=(args["path"],),
+                provenance=frozenset({ProvenanceFlag.FAST_PATH}),
+                summary="File operation",
+            ),
+            intent="file_operation",
+            reason="matched strict file request",
+        )
+
     rest = goal.strip()
     wake = "|".join(re.escape(w.lower()) for w in {"deskpilot", settings.wake_phrase})
     rest = re.sub(rf"^(?:{wake})(?:\s*,\s*|\s+)", "", rest, flags=re.I)
@@ -484,6 +573,213 @@ def route(goal: str, settings: Settings, run_id: str) -> RouteDecision:
     rest = re.sub(r"[.!?]+$", "", rest).strip()
     while (m := re.match(rf"^{_FILLER}\s+", rest, re.I)) is not None:
         rest = rest[m.end() :]
+
+    # Two complete absolute settings, with an optionally elided second verb.
+    parts = re.split(r"\s+(?:и|and)\s+", _fold(rest))
+    if len(parts) == 2:
+        first = parse_device_level(parts[0])
+        second_text = parts[1]
+        if re.match(r"^(?:громкость|яркость) ", second_text):
+            second_text = "установи " + second_text
+        elif re.match(r"^(?:the )?(?:volume|brightness) to ", second_text):
+            second_text = "set " + second_text
+        second = parse_device_level(second_text)
+        if first and second and first[0] != second[0]:
+
+            def make_action(item: tuple[str, int]) -> ActionRequest:
+                device, level = item
+                ru_device = "яркость" if device == "brightness" else "громкость"
+                return ActionRequest(
+                    run_id=run_id,
+                    tool=f"device.{device}",
+                    risk_class=RiskClass.MODIFY,
+                    args={"action": "set", "level": level},
+                    provenance=frozenset({ProvenanceFlag.FAST_PATH}),
+                    summary=(
+                        f"Set {device} to {level}%"
+                        if settings.language == "en"
+                        else f"Установить {ru_device} на {level}%"
+                    ),
+                )
+
+            return RouteDecision(
+                kind=RouteKind.FAST_PATH,
+                action=make_action(first),
+                next_action=make_action(second),
+                intent="set_devices",
+                reason="matched device pair",
+            )
+
+    # Only explicit single-purpose requests; visible Calculator workflows go to the model.
+    spoken = rest.casefold()
+    if spoken.startswith("просто "):
+        spoken = spoken[len("просто ") :]
+    digits = dict(
+        zip(
+            ("ноль", "один", "два", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять"),
+            "0123456789",
+            strict=True,
+        )
+    )
+    spoken = re.sub(
+        r"(?<!\w)(?:" + "|".join(digits) + r")(?!\w)", lambda m: digits[m.group()], spoken
+    )
+    spoken = re.sub(
+        r"(?<=\d)\s+умножить\s+на\s+(?=\d)",
+        " * ",
+        spoken,
+    )
+    # Normalize only for arithmetic recognition; keep original wording for other routes.
+    calc_rest = spoken
+    expression = None
+    arithmetic = re.fullmatch(
+        r"(?:calculate|compute|вычисли|посчитай)\s+([0-9.+*/() -]{1,100})",  # noqa: E501
+        calc_rest,
+        re.I,
+    )
+    circle = re.fullmatch(
+        r"(?:calculate|compute|find|вычисли|посчитай|найди)\s+(?:the\s+)?(?:circumference\s+(?:of\s+(?:a\s+)?circle\s+)?(?:with\s+)?radius|длину\s+окружности\s+(?:с\s+)?радиус(?:ом|а)?)\s*(?:=|is)?\s*([0-9]+(?:\.[0-9]+)?)",
+        calc_rest,
+        re.I,
+    )
+    if arithmetic:
+        expression = arithmetic.group(1).strip()
+    elif circle:
+        expression = f"2*pi*{circle.group(1)}"
+    if expression is not None:
+        from deskpilot.adapters.base import ToolError
+        from deskpilot.adapters.calculator import calculate
+
+        try:
+            calculate(expression)
+        except ToolError:
+            return _model("invalid arithmetic")
+        return RouteDecision(
+            kind=RouteKind.FAST_PATH,
+            action=ActionRequest(
+                run_id=run_id,
+                tool="math.calculate",
+                risk_class=RiskClass.READ,
+                args={"expression": expression},
+                provenance=frozenset({ProvenanceFlag.FAST_PATH}),
+                summary="Calculate " + expression,
+            ),
+            intent="calculate",
+            reason="matched arithmetic",
+        )
+
+    from deskpilot.app_names import simple_launch
+
+    app = simple_launch(rest)
+    if app in {"Steam", "Discord", "Google Chrome", "Microsoft Edge", "Mozilla Firefox"}:
+        return RouteDecision(
+            kind=RouteKind.FAST_PATH,
+            action=ActionRequest(
+                run_id=run_id,
+                tool="app.launch",
+                risk_class=RiskClass.MODIFY,
+                args={"name": app},
+                provenance=frozenset({ProvenanceFlag.FAST_PATH}),
+                summary=f"Open: {app}",
+            ),
+            intent="launch_app",
+            reason="matched exact app launch",
+        )
+
+    # Strict whole-request matches only. The registered tools own read-back verification.
+    simple = _fold(rest)
+    level_match = parse_device_level(simple)
+    tool = None
+    args = {}
+    intent = None
+    if level_match:
+        device, level = level_match
+        tool = f"device.{device}"
+        args = {"action": "set", "level": level}
+        intent = f"set_{device}"
+    elif simple in {"mute", "mute volume", "mute the volume", "выключи звук", "отключи звук"}:
+        tool, args, intent = "device.volume", {"action": "mute"}, "mute_volume"
+    else:
+        window_actions = {
+            "minimize the active window": "minimize",
+            "сверни активное окно": "minimize",
+            "разверни активное окно": "maximize",
+            "maximize the active window": "maximize",
+            "minimize the window": "minimize",
+            "minimize this window": "minimize",
+            "сверни окно": "minimize",
+            "сверни это окно": "minimize",
+            "maximize the window": "maximize",
+            "maximize this window": "maximize",
+            "разверни окно": "maximize",
+            "разверни это окно": "maximize",
+        }
+        from deskpilot.window_goal import maximize_target
+
+        maximize_app = maximize_target(simple)
+        if maximize_app:
+            tool, args, intent = (
+                "window.action",
+                {"action": "maximize", "app": maximize_app},
+                "window_action",
+            )
+        named = re.fullmatch(
+            r"(сверни|разверни|восстанови) окно (.+)|"
+            r"(?:minimize|maximize|restore) (?:the )?window (?:of )?(.+)",
+            simple,
+        )
+        if named and simple not in window_actions:
+            from deskpilot.app_names import canonical_app
+
+            name = named.group(2) or named.group(3)
+            canonical = canonical_app(name)
+            if canonical or re.fullmatch(r"[a-z0-9_-]+\.exe", name):
+                verb = simple.split()[0]
+                tool, args, intent = (
+                    "window.action",
+                    {
+                        "action": {
+                            "сверни": "minimize",
+                            "разверни": "maximize",
+                            "восстанови": "restore",
+                            "minimize": "minimize",
+                            "maximize": "maximize",
+                            "restore": "restore",
+                        }[verb],
+                        "app": canonical or name,
+                    },
+                    "window_action",
+                )
+        if simple in window_actions:
+            tool, args, intent = (
+                "window.action",
+                {"action": window_actions[simple]},
+                "window_action",
+            )
+    if tool is not None:
+        return RouteDecision(
+            kind=RouteKind.FAST_PATH,
+            action=ActionRequest(
+                run_id=run_id,
+                tool=tool,
+                risk_class=RiskClass.MODIFY,
+                args=args,
+                provenance=frozenset({ProvenanceFlag.FAST_PATH}),
+                summary=rest[:MAX_SUMMARY_LENGTH],
+            ),
+            intent=intent,
+            reason="matched strict device or window request",
+        )
+
+    # Match only a request to close Notepad, never a force-termination command.
+    close_notepad = re.fullmatch(
+        r"(?:close (?:the )?(?:(?:stuck|frozen) )?notepad window|"
+        r"kill (?:the )?(?:(?:stuck|frozen) )?notepad window\s*:\s*just close it|"
+        r"(?:закрой|закройте|закрыть) (?:зависшее )?окно блокнота)",
+        _fold(rest),
+    )
+    if close_notepad:
+        rest = "close notepad"
 
     full_rest = rest
     focus = _FOCUS_PREFIX.match(rest)
@@ -536,11 +832,19 @@ def route(goal: str, settings: Settings, run_id: str) -> RouteDecision:
         run_id=run_id,
         tool=target.tool,
         risk_class=target.risk,
-        args=target.args,
+        args={**target.args, "single_window": True} if close_notepad else target.args,
         paths=target.paths,
         view_paths=target.view_paths,
         provenance=frozenset({ProvenanceFlag.FAST_PATH}),
-        summary=target.summary[:MAX_SUMMARY_LENGTH],
+        summary=(
+            _words(
+                settings.language,
+                "Закрыть одно окно Блокнота; несохранённая работа может быть потеряна",
+                "Close one Notepad window; unsaved work may be lost",
+            )
+            if close_notepad
+            else target.summary[:MAX_SUMMARY_LENGTH]
+        ),
     )
     return RouteDecision(
         kind=RouteKind.FAST_PATH,

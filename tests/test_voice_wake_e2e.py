@@ -407,14 +407,14 @@ class Named(ArraySource):
     device_name = "Fake array"
 
 
-def run_check(samples: np.ndarray, **kw: Any) -> tuple[int, str]:
+def run_check(samples: np.ndarray, settings_path: Path, **kw: Any) -> tuple[int, str]:
     out = io.StringIO()
-    code = mic_check.run(3.0, None, out, make_source=lambda: Named(samples), **kw)
+    code = mic_check.run(3.0, settings_path, out, make_source=lambda: Named(samples), **kw)
     return code, out.getvalue()
 
 
-def test_mic_check_reports_levels_speech_and_the_phrase_without_the_text() -> None:
-    code, text = run_check(quiet_phrase(), make_streaming=FakeStream)
+def test_mic_check_reports_levels_speech_and_the_phrase_without_the_text(tmp_path: Path) -> None:
+    code, text = run_check(quiet_phrase(), tmp_path / "settings.toml", make_streaming=FakeStream)
     assert code == 0 and "Fake array" in text
     assert "Шум комнаты" in text and "Уровень речи" in text
     assert "Речь обнаружена: да" in text and "распознана: да" in text
@@ -422,21 +422,23 @@ def test_mic_check_reports_levels_speech_and_the_phrase_without_the_text() -> No
     assert len([line for line in text.splitlines() if "открой" in line]) == 1  # the prompt only
 
 
-def test_mic_check_names_each_problem_on_its_own_line() -> None:
-    code, text = run_check(np.zeros(8 * SAMPLE_RATE, "float32"), make_streaming=FakeStream)
+def test_mic_check_names_each_problem_on_its_own_line(tmp_path: Path) -> None:
+    code, text = run_check(
+        np.zeros(8 * SAMPLE_RATE, "float32"), tmp_path / "settings.toml", make_streaming=FakeStream
+    )
     assert code == 1 and "только нули" in text and text.count("Проблема:") == 1
     quiet = np.concatenate([np.zeros(2 * SAMPLE_RATE, "float32"), say("сервис", tail_s=0.5) * 0.02])
-    code, text = run_check(quiet, make_streaming=FakeStream)
+    code, text = run_check(quiet, tmp_path / "settings.toml", make_streaming=FakeStream)
     assert code == 1 and "Фраза «Джарвис» распознана: нет" in text and "фраза не распознана" in text
 
 
-def test_mic_check_works_without_models_and_reports_a_dead_device() -> None:
+def test_mic_check_works_without_models_and_reports_a_dead_device(tmp_path: Path) -> None:
     def broken() -> FakeStream:
         from deskpilot.voice.stt import VoiceError
 
         raise VoiceError("no model")
 
-    code, text = run_check(quiet_phrase(), make_streaming=broken)
+    code, text = run_check(quiet_phrase(), tmp_path / "settings.toml", make_streaming=broken)
     assert "не проверено" in text and "Речь обнаружена: да" in text
 
     class Dead(ArraySource):
@@ -444,7 +446,12 @@ def test_mic_check_works_without_models_and_reports_a_dead_device() -> None:
             raise audio.AudioError("microphone unavailable")
 
     out = io.StringIO()
-    assert mic_check.run(3.0, None, out, make_source=lambda: Dead(quiet_phrase())) == 1
+    assert (
+        mic_check.run(
+            3.0, tmp_path / "settings.toml", out, make_source=lambda: Dead(quiet_phrase())
+        )
+        == 1
+    )
     assert "Ошибка микрофона" in out.getvalue()
 
 

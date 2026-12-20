@@ -32,6 +32,10 @@ class WindowArgs(_Args):
     window: str = Field(pattern=WINDOW_ID, max_length=6)
 
 
+class UseArgs(WindowArgs):
+    upgrade: bool = False
+
+
 class ElementsArgs(WindowArgs):
     query: str | None = Field(default=None, min_length=1, max_length=80)
     offset: int = Field(default=0, ge=0, le=2000)
@@ -60,8 +64,24 @@ class ScrollArgs(_Args):
         return self
 
 
+class PictureRegion(_Args):
+    """Crop bounds in thousandths of the full picture, from its top-left corner."""
+
+    left: int = Field(ge=0, le=999)
+    top: int = Field(ge=0, le=999)
+    right: int = Field(ge=1, le=1000)
+    bottom: int = Field(ge=1, le=1000)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> Self:
+        if self.left >= self.right or self.top >= self.bottom:
+            raise ValueError("region bounds must be ordered")
+        return self
+
+
 class LookArgs(WindowArgs):
     why_not_elements: str | None = _WHY
+    region: PictureRegion | None = None
 
 
 class ClickArgs(_Args):
@@ -79,6 +99,15 @@ class ClickArgs(_Args):
         if (self.mark is None) == (not by_point) or (self.x is None) != (self.y is None):
             raise ValueError("give either mark, or both x and y")
         return self
+
+
+class DragArgs(_Args):
+    shot_id: str = Field(pattern=SHOT_ID, max_length=40)
+    x1: int = Field(ge=0, le=10000)
+    y1: int = Field(ge=0, le=10000)
+    x2: int = Field(ge=0, le=10000)
+    y2: int = Field(ge=0, le=10000)
+    why_not_elements: str | None = _WHY
 
 
 class TypeArgs(_Args):
@@ -108,6 +137,7 @@ class WindowsResult(BaseModel):
 
 
 class UseResult(BaseModel):
+    permission: str = "full_program"
     window: str
     program: str
     title: str
@@ -117,6 +147,7 @@ class UseResult(BaseModel):
 class ElementsResult(BaseModel):
     window: str
     title: str
+    strategy: str = ""
     text: str
     total: int
     shown: int
@@ -135,7 +166,9 @@ class ActionResult(BaseModel):
     verified: bool = False
     note: str = ""
     value: str = ""
+    stroke_progress: Literal["changed", "unchanged", "unknown"] | None = None
     dialog_pending: bool = False
+    controls: list[str] = Field(default_factory=list)
 
 
 class LookResult(BaseModel):

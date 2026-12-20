@@ -32,7 +32,12 @@ from typing import Any, Final, Literal
 
 from deskpilot.adapters.base import Lang, ToolError
 from deskpilot.adapters.texts import one_line, quote
-from deskpilot.desktop.policy import DesktopSession, window_problem
+from deskpilot.desktop.policy import (
+    DesktopSession,
+    classify_element,
+    is_paint_tool_toggle,
+    window_problem,
+)
 from deskpilot.desktop.secret_fields import is_secret
 from deskpilot.desktop.types import (
     MAX_VALUE_CHARS,
@@ -45,6 +50,7 @@ from deskpilot.desktop.types import (
     StillOk,
     UiaLayer,
     UiElement,
+    UiSnapshot,
     WindowSource,
 )
 from deskpilot.limits import (
@@ -52,11 +58,9 @@ from deskpilot.limits import (
     DESKTOP_MAX_ACTIONS,
     DESKTOP_MAX_LISTINGS,
     DESKTOP_MAX_PICTURES,
-    DESKTOP_QUIET_MAX_S,
-    DESKTOP_QUIET_S,
     DESKTOP_SETTLE_S,
 )
-from deskpilot.policy.types import ActionRequest
+from deskpilot.policy.types import ActionRequest, RiskClass
 
 Sig = tuple[str, str, str, str]
 Counter = Literal["actions", "pictures", "listings"]
@@ -246,6 +250,7 @@ class Report:
     changed: list[str]
     effect: Literal["seen", "none"]
     dialog_pending: bool
+    controls: tuple[UiElement, ...] = ()
 
 
 class DesktopRuntime:
@@ -262,6 +267,8 @@ class DesktopRuntime:
         self.mode = mode
         self.language: Lang = language
         self.session = DesktopSession()
+        self.click_only_dispatch = False
+        self.capture_bundle_dispatch = False
         self.stop = stop or UserStop()
         self._hooks = hooks or DesktopHooks()
         self._pause = pause
@@ -273,6 +280,7 @@ class DesktopRuntime:
         self._input: InputLayer | None = self._hooks.input
         self._lock = threading.RLock()
         self._wins: dict[str, _Win] = {}
+        self._listing_cache: tuple[float, AppWindow, UiSnapshot] | None = None
         self._refs: dict[str, Ref] = {}
         self._ref_by_key: dict[tuple[str, str], str] = {}
         self._shots: dict[str, ShotInfo] = {}
@@ -285,7 +293,74 @@ class DesktopRuntime:
         self._closed = False
         self._abort: str | None = None
         self.current: str | None = None
+        self.recovery_evidence: tuple[str, str] | None = None
+        self.timings: list[dict[str, Any]] = []
         self.images = LazyImages(getattr(self._hooks.screen, "store", None))
+
+    @contextmanager
+    def measure(self, operation: str) -> Iterator[None]:
+        """Record duration and success; nested durations are inclusive and not additive."""
+        start = time.perf_counter()
+        ok = False
+        try:
+            yield
+            ok = True
+        finally:
+            self.timings.append(
+                {
+                    "operation": operation,
+                    "duration_ms": round((time.perf_counter() - start) * 1000, 3),
+                    "ok": ok,
+                }
+            )
+
+    def snapshot(self, win: AppWindow):
+        self._listing_cache = None
+        with self.measure("uia"):
+            return self.uia.snapshot(win)
+
+    def listing_snapshot(self, win: AppWindow, *, filtered: bool) -> tuple[UiSnapshot, bool]:
+        """Reuse only a very recent observation of the same foreground window."""
+        cached = self._listing_cache
+        try:
+            if self._input is None:
+                return self.snapshot(win), False
+            active = self._input.user_active()
+            front = self.windows.foreground()
+            if (
+                filtered
+                and cached is not None
+                and not active
+                and 0 <= self._clock() - cached[0] <= 5.0
+                and cached[1].same_window(win)
+                and cached[1].title == win.title
+                and cached[1].rect == win.rect
+                and not win.minimized
+                and front is not None
+                and front.same_window(win)
+                and front.title == win.title
+                and front.rect == win.rect
+            ):
+                return cached[2], True
+            snap = self.snapshot(win)
+            after = self.window_of(self.win_id(win))
+            front = self.windows.foreground()
+            if (
+                not self._input.user_active()
+                and front is not None
+                and front.same_window(win)
+                and after.same_window(win)
+                and after.title == win.title
+                and after.rect == win.rect
+                and front.title == win.title
+                and front.rect == win.rect
+                and not after.minimized
+            ):
+                self._listing_cache = (self._clock(), win, snap)
+            return snap, False
+        except Exception:
+            self._listing_cache = None
+            raise
 
     # -- layers (created on first use) ------------------------------------------
 
@@ -447,10 +522,11 @@ class DesktopRuntime:
         """The element as it is now: same identity as listed, else a clear "list again" error."""
         info = self.ref(ref_id)
         try:
-            el = self.uia.read(win, info.key)
+            with self.measure("uia"):
+                el = self.uia.read(win, info.key)
             if el is not None and sig_of(el) == info.sig:
                 return el
-            same = [e for e in self.uia.snapshot(win).elements if sig_of(e) == info.sig]
+            same = [e for e in self.snapshot(win).elements if sig_of(e) == info.sig]
         except DesktopError as exc:
             raise ToolError(exc.kind, exc.message) from None
         exact = [e for e in same if e.rect == info.rect] or same
@@ -508,7 +584,28 @@ class DesktopRuntime:
                 return False
             win = self.window_of(str(wid), allow_problem=True)
             if action.tool == "desktop.look":
-                return self.session.captures(win)
+                return self.session.controls(win) and self.session.captures(win)
+            if action.tool == "desktop.act" and args.get("action") == "toggle":
+                if self.session.controls(win):
+                    return True
+                el = self.resolve(str(args.get("ref", "")), win)
+                return self.session.clicks(win) and is_paint_tool_toggle(el, "toggle", win)
+            if action.tool == "desktop.act" and args.get("action") == "select":
+                if self.session.controls(win):
+                    return True
+                el = self.resolve(str(args.get("ref", "")), win)
+                return (
+                    self.session.clicks(win)
+                    and el.role.lower() == "tab"
+                    and bool(el.name.strip())
+                    and usable(el)
+                    and "select" in el.actions
+                    and classify_element(el, "invoke", win) is RiskClass.MODIFY
+                )
+            if action.tool == "desktop.elements" or (
+                action.tool == "desktop.act" and args.get("action") == "invoke"
+            ):
+                return self.session.controls(win) or self.session.clicks(win)
             return self.session.controls(win)
         except Exception:  # fail closed
             return False
@@ -517,10 +614,18 @@ class DesktopRuntime:
     def has_permission(self) -> bool:
         """The person gave this run a per-program permission (for the approval channel)."""
         with self.session._lock:
-            return bool(self.session._control or self.session._capture)
+            return bool(
+                self.session._control or self.session._capture or self.session._click_windows
+            )
 
-    def require_control(self, win: AppWindow) -> None:
-        if not self.session.controls(win):
+    def require_control(self, win: AppWindow, *, clicks: bool = False) -> None:
+        if not self.session.controls(win) and not (clicks and self.session.clicks(win)):
+            if self.session.clicks(win):
+                raise ToolError(
+                    "permission",
+                    "Limited window access. Request desktop.use with upgrade=true for fresh "
+                    "approval of full program control.",
+                )
             raise ToolError(
                 "permission",
                 "DeskPilot may not control this program yet; ask with desktop.use first.",
@@ -574,7 +679,7 @@ class DesktopRuntime:
         if not state.recent:
             return (), False
         try:
-            elements = self.uia.snapshot(win).elements
+            elements = self.snapshot(win).elements
         except DesktopError:
             return tuple(state.own[s].typed for s in state.recent if s in state.own), True
         kept: list[str] = []
@@ -610,6 +715,8 @@ class DesktopRuntime:
 
     def spend(self, kind: Counter) -> None:
         self.check_cap(kind)
+        if kind in ("actions", "pictures"):
+            self._listing_cache = None
         self._used[kind] += 1
 
     def listed(self, wid: str, usable_count: int, digest: str, focus: UiElement | None) -> None:
@@ -663,14 +770,34 @@ class DesktopRuntime:
 
     def takeover_error(self) -> ToolError:
         """Ask the person (blocking). Continue: read again. Anything else: halt all input."""
+        reason_getter = getattr(self.input, "takeover_reason", None)
+        reason = reason_getter() if callable(reason_getter) else None
+        if reason not in {
+            "movement",
+            "mouse",
+            "keyboard",
+            "watcher_restart",
+            "press",
+            "injected_movement",
+            "injected_press",
+        }:
+            reason = "unknown"
+        acknowledge = getattr(self.input, "acknowledge_takeover", None)
+        if callable(acknowledge):
+            acknowledge()
+        self.before_user()
         try:
-            go = self._pause is not None and self._pause() is True
+            with self.measure("takeover"):
+                go = self._pause is not None and self._pause() is True
         except Exception:  # the pause callback is user-interface code; fail closed
             go = False
+        finally:
+            self.after_user()
+            if self.timings and self.timings[-1].get("operation") == "takeover":
+                self.timings[-1]["reason"] = reason
         if not go:
             self.halt()
             return self._halt_error()
-        self.after_user()
         return ToolError(
             "not_found",
             "The person used the computer, so this action was not repeated; read the window"
@@ -685,12 +812,28 @@ class DesktopRuntime:
 
     def begin_input(self) -> None:
         self._allowed, self._abort = 0, None
+        self._input_started = time.perf_counter()
+        self._input_timing_start = len(self.timings)
 
     def input_error(self, exc: DesktopError, wid: str | None = None) -> ToolError:
         """Translate a stopped input action by the reason `still_ok` recorded.
 
         Pictures of the window stop being usable once anything may have been sent.
         """
+        from deskpilot.desktop.pointer import WatcherTimeout
+
+        if isinstance(exc, WatcherTimeout):
+            candidates = self.timings[getattr(self, "_input_timing_start", len(self.timings)) :]
+            record = next((r for r in reversed(candidates) if r.get("operation") == "click"), None)
+            if record is None:
+                started = getattr(self, "_input_started", time.perf_counter())
+                record = {
+                    "operation": "input",
+                    "duration_ms": round((time.perf_counter() - started) * 1000, 3),
+                    "ok": False,
+                }
+                self.timings.append(record)
+            record["reason"] = "watcher_timeout"
         reason, self._abort = self._abort, None
         sent = self._allowed > 0
         if sent and wid is not None:
@@ -791,21 +934,22 @@ class DesktopRuntime:
 
         return check
 
+    def before_user(self) -> None:
+        layer = self._input
+        setter = getattr(layer, "set_ui_prompt", None)
+        if callable(setter):
+            setter(True)
+
     def after_user(self) -> None:
-        """The person answered a card: wait for quiet mouse and keyboard, then watch from now."""
+        """Invalidate the listing after an answer without discarding external activity."""
+        self._listing_cache = None
         layer = self._input
         if layer is None:
             return
-        try:
-            deadline = self._clock() + DESKTOP_QUIET_MAX_S
-            while True:
-                layer.mark_idle()
-                self._sleep(DESKTOP_QUIET_S)
-                if not layer.user_active() or self._clock() >= deadline:
-                    break
-            layer.mark_idle()
-        except DesktopError:
-            return  # the hook is gone: nothing to wait for
+        setter = getattr(layer, "set_ui_prompt", None)
+        if callable(setter):
+            setter(False)
+        # Never clear unrelated user input here.
 
     # -- what an action did -----------------------------------------------------------------
 
@@ -823,29 +967,30 @@ class DesktopRuntime:
             sig_of(focus) if focus else None,
         )
 
-    def settle(self, hwnd: int) -> None:
+    def settle(self, hwnd: int) -> tuple[AppWindow | None, list[AppWindow]]:
         """Wait (shortly) until the window's title, place and the window count stop changing."""
-        with self.guard():
-            self._settle(hwnd)
+        with self.measure("settle"), self.guard():
+            return self._settle(hwnd)
 
-    def _settle(self, hwnd: int) -> None:
+    def _settle(self, hwnd: int) -> tuple[AppWindow | None, list[AppWindow]]:
         deadline, last = self._clock() + DESKTOP_SETTLE_S, None
+        interval = _POLL_S
         while True:
             cur = self.windows.window(hwnd)
-            now = (cur and (cur.title, cur.rect, cur.foreground), len(self.windows.windows()))
+            everyone = self.windows.windows()
+            now = (cur and (cur.title, cur.rect, cur.foreground), len(everyone))
             if now == last or self._clock() >= deadline:
-                return
+                return cur, everyone
+            if last is not None:
+                interval = min(interval * 2, _POLL_S * 2)
             last = now
-            self._sleep(_POLL_S)
+            self._sleep(min(interval, max(0.0, deadline - self._clock())))
 
     def report(self, wid: str, before: Before, *, pending: bool = False) -> Report:
         """Settle, then say what changed so the model needs no extra call to see the result."""
         state = self.state(wid)
         base = state.win
-        self.settle(base.hwnd)
-        with self.guard():
-            cur = self.windows.window(base.hwnd)
-            everyone = self.windows.windows()
+        cur, everyone = self.settle(base.hwnd)
         changed: list[str] = []
         if cur is None or not cur.same_window(base):
             changed.append("the window is gone")
@@ -861,22 +1006,28 @@ class DesktopRuntime:
         front = next((w for w in everyone if w.foreground), None)
         if front is not None and front.hwnd != before.front and not front.own:
             changed.append(f"front window: {quote(front.title, 50)}")
+        controls: tuple[UiElement, ...] = ()
         if cur is not None and cur.same_window(base) and not pending:
-            changed.extend(self._read_back(wid, cur, before))
+            with self.measure("verification"):
+                updates, controls = self._read_back(wid, cur, before)
+                changed.extend(updates)
         if pending:
             state.digest = None
         return Report(
             changed[:_MAX_CHANGES],
             "seen" if changed else "none",
             pending,
+            controls,
         )
 
-    def _read_back(self, wid: str, cur: AppWindow, before: Before) -> list[str]:
+    def _read_back(
+        self, wid: str, cur: AppWindow, before: Before
+    ) -> tuple[list[str], tuple[UiElement, ...]]:
         state = self.state(wid)
         try:
-            snap = self.uia.snapshot(cur)
+            snap = self.snapshot(cur)
         except DesktopError:
-            return []
+            return [], ()
         out: list[str] = []
         digest = digest_of(snap.elements)
         if state.digest is not None and digest != state.digest:
@@ -886,7 +1037,7 @@ class DesktopRuntime:
         state.last_focus = focus
         if focus is not None and sig_of(focus) != before.focus:
             out.append(f"focus: {focus.role} {quote(focus.name, 50)}")
-        return out
+        return out, snap.elements
 
     # -- end of run -----------------------------------------------------------------------------
 
@@ -897,6 +1048,7 @@ class DesktopRuntime:
             self._input = self._uia = None
             self._closed = self._halted = True
             self.session = DesktopSession()
+            self._listing_cache = None
             self._refs.clear()
             self._shots.clear()
         self.images.clear()
@@ -905,6 +1057,10 @@ class DesktopRuntime:
             with contextlib.suppress(Exception):  # must not hide the run's real outcome
                 restore()
         for layer in layers:
+            setter = getattr(layer, "set_ui_prompt", None)
+            if callable(setter):
+                with contextlib.suppress(Exception):
+                    setter(False)
             closer = getattr(layer, "close", None)
             if closer is not None:
                 try:

@@ -431,6 +431,49 @@ def test_flow_f_takeover_then_continue(tmp_path: Path) -> None:
     assert checked == [True]  # done once, after the person gave the computer back
 
 
+def test_takeover_replacement_with_same_label_is_not_recovery(tmp_path: Path) -> None:
+    stage, original = _takeover_stage(tmp_path)
+    user = ScriptedUser("Continue")
+    toggle = stage.do("desktop.act", ref=lambda: stage.ref("Word wrap"), action="toggle")
+    elements = stage.call("desktop.elements", window="w1")
+
+    def replace_then_list(messages: list[BaseMessage]) -> AIMessage:
+        win = stage.src.windows()[0]
+        stage.uia.remove(original.key)
+        stage.uia.add(win, "checkbox", "Word wrap", actions={"toggle"}, rect=box(0), checked=False)
+        return elements
+
+    flow = stage.run(
+        [*start(stage), _take_over(stage, toggle), replace_then_list, toggle, FINISH], user=user
+    )
+    assert flow.result.outcome is Outcome.PARTIAL
+    actions = [s for s in flow.result.steps if s.tool == "desktop.act"]
+    assert len(actions) == 2 and not actions[0].ok and actions[1].ok and actions[1].verified
+    assert len(user.questions) == 1 and len(flow.cards) == 1
+    assert stage.uia.snapshot(stage.src.windows()[0]).elements[-1].checked is True
+
+
+def test_takeover_without_runtime_identity_stays_partial(tmp_path: Path) -> None:
+    stage, _ = _takeover_stage(tmp_path)
+    stage.uia.recovery_identity = lambda _win, _key: None
+    user = ScriptedUser("Continue")
+    toggle = stage.do("desktop.act", ref=lambda: stage.ref("Word wrap"), action="toggle")
+    flow = stage.run(
+        [
+            *start(stage),
+            _take_over(stage, toggle),
+            stage.call("desktop.elements", window="w1"),
+            toggle,
+            FINISH,
+        ],
+        user=user,
+    )
+    assert flow.result.outcome is Outcome.PARTIAL
+    actions = [s for s in flow.result.steps if s.tool == "desktop.act"]
+    assert len(actions) == 2 and not actions[0].ok and actions[1].ok and actions[1].verified
+    assert len(user.questions) == 1 and len(flow.cards) == 1
+
+
 def test_flow_f_takeover_then_stop(tmp_path: Path) -> None:
     stage, _toggle = _takeover_stage(tmp_path)
     user = ScriptedUser("Stop")

@@ -70,6 +70,8 @@ from deskpilot.ui.protocol import (
     ApprovalRetry,
     Approve,
     ApproveAlways,
+    CaptureBundleSelected,
+    ClickOnlySelected,
     Deny,
     GrantCancel,
     GrantConfirm,
@@ -84,6 +86,8 @@ from deskpilot.ui.protocol import (
     RunOutcome,
     RunStarted,
     Say,
+    SelectCaptureBundle,
+    SelectClickOnly,
     Speaking,
     Stop,
     StopSpeech,
@@ -180,6 +184,7 @@ class _Pending:
     approval_id: str
     event: threading.Event = field(default_factory=threading.Event)
     approved: bool = False
+    click_selected: bool = False
     reason: Reason = "user"
 
 
@@ -282,12 +287,15 @@ class AgentSession:
         self._approval_timeout_s = approval_timeout_s
         self._question_timeout_s = question_timeout_s
         self._speech: SpeechOutput | None = None
-        self._last_said = ""  # the last `user.say` of this run: the outcome does not repeat it
+        self._speech_requested = False
+        self._speech_forbidden = False
+        self._last_said = ""
         self._text = _PHRASES[settings.language]
         self._history = SessionStore(
             self._base / "sessions" / ("mock.json" if mode == "mock" else "current.json")
         )
         self._lock = threading.Lock()
+        self._speech_lock = threading.RLock()  # serialize queue/stop across successive runs
         self._busy = False
         self._closed = False
         self._thread: threading.Thread | None = None
@@ -367,6 +375,10 @@ class AgentSession:
                 self._submit(command.text)
             elif isinstance(command, Approve):
                 self._answer(command.approval_id, True)
+            elif isinstance(command, SelectCaptureBundle):
+                self._select_capture_bundle(command.approval_id)
+            elif isinstance(command, SelectClickOnly):
+                self._select_click_only(command.approval_id)
             elif isinstance(command, ApproveAlways):
                 self._approve_always(command.approval_id)
             elif isinstance(command, GrantSave | GrantCancel):
@@ -464,16 +476,31 @@ class AgentSession:
         if busy:
             self._error("busy")
             return
-        self._stop_speech()
-        assert self._thread is not None
-        self._thread.start()
+        with self._speech_lock:
+            self._stop_speech()
+            assert self._thread is not None
+            self._thread.start()
 
     def _answer(self, approval_id: str, approved: bool) -> None:
-        if approved and self._voice_only(approval_id):
-            self._error("voice_only")
-            return
-        if not self._resolve(approval_id, approved, "user"):
-            self._error("stale")
+        error = None
+        with self._lock:
+            pending, store = self._pending, self._approvals
+            if pending is None or pending.event.is_set() or pending.approval_id != approval_id:
+                error = "stale"
+            elif approved and (
+                self._voice_only(approval_id)
+                or (
+                    pending.click_selected
+                    and store is not None
+                    and store.get(approval_id).channel is ApprovalChannel.VOICE
+                )
+            ):
+                error = "voice_only"
+            else:
+                pending.approved, pending.reason = approved, "user"
+                pending.event.set()
+        if error:
+            self._error(error)
 
     def _stop(self) -> None:
         with self._lock:
@@ -510,6 +537,50 @@ class AgentSession:
             pending.reason = reason
             pending.event.set()
             return True
+
+    def _select_capture_bundle(self, approval_id: str) -> None:
+        with self._lock:
+            pending, store = self._pending, self._approvals
+            if (
+                pending is None
+                or pending.approval_id != approval_id
+                or pending.event.is_set()
+                or store is None
+                or not store.select_capture_bundle(approval_id)
+            ):
+                selected = False
+            else:
+                selected = True
+                pending.click_selected = True
+                if store.get(approval_id).channel is ApprovalChannel.TEXT:
+                    pending.approved, pending.reason = True, "user"
+                    pending.event.set()
+        if not selected:
+            self._error("stale")
+            return
+        self._emit(CaptureBundleSelected(approval_id=approval_id))
+
+    def _select_click_only(self, approval_id: str) -> None:
+        with self._lock:
+            pending, store = self._pending, self._approvals
+            if (
+                pending is None
+                or pending.approval_id != approval_id
+                or pending.event.is_set()
+                or store is None
+                or not store.select_click_only(approval_id)
+            ):
+                selected = False
+            else:
+                selected = True
+                pending.click_selected = True
+                if store.get(approval_id).channel is ApprovalChannel.TEXT:
+                    pending.approved, pending.reason = True, "user"
+                    pending.event.set()
+        if not selected:
+            self._error("stale")
+            return
+        self._emit(ClickOnlySelected(approval_id=approval_id))
 
     def _approve_always(self, approval_id: str) -> None:
         """Approve this exact action, then save the rule computed when it was requested."""
@@ -568,8 +639,11 @@ class AgentSession:
                 self._busy = False
         if outcome is not None:
             self._emit(outcome)
-            if outcome.speech and not cancel.is_set() and not self._closed:
-                self._speak(outcome.speech)
+            with self._speech_lock:
+                with self._lock:
+                    current = self._cancel is cancel and not self._closed
+                if outcome.speech and current and not cancel.is_set():
+                    self._speak(outcome.speech)
 
     def _run(self, goal: str, cancel: threading.Event) -> RunOutcome | None:
         base, settings = self._base, self._settings
@@ -612,6 +686,20 @@ class AgentSession:
         deps.approvals.on_request = self._offers.on_request
         self._run_id = deps.run_id
         self._last_said = ""
+        self._speech_forbidden = bool(
+            re.search(
+                r"(?i)(?:\bне\s+(?:говори|озвучивай|озвучь|произноси|читай|прочитай)\b|"
+                r"\bне\s+отвечай\s+(?:вслух|голосом)\b|\bтолько\s+текстом\b|"
+                r"\bбез\s+озвучки\b|\b(?:don't|do not)\s+(?:speak|say|read)\b)",
+                goal,
+            )
+        )
+        self._speech_requested = not self._speech_forbidden and bool(
+            re.search(
+                r"(?i)\b(?:say|speak|aloud|скажи|озвучь|озвучить|произнеси|расскажи|вслух|голосом)\b",
+                goal,
+            )
+        )
         self._emit(RunStarted(run_id=deps.run_id, goal=goal))
         result = run_goal(goal, deps)
         if self._web is None and not missing_key and result.stop_reason != PREFILTER_REFUSED:
@@ -625,12 +713,21 @@ class AgentSession:
         if not (isinstance(report, str) and report):
             report = report_for(result, self._settings.language)
         speech = str(getattr(result, "speech", "") or "")[:TEXT_MAX]
+        if self._speech_forbidden:
+            speech = ""
+        if not self._speech_requested and " ".join(_words(speech)) in {
+            "done",
+            "готово",
+            "сделано",
+            "completed",
+        }:
+            speech = ""
         return RunOutcome(
             run_id=result.run_id,
             outcome=result.outcome.value,
             stop_reason=result.stop_reason,
             report=report[:TEXT_MAX],
-            speech="" if _words(speech) == _words(self._last_said) else speech,
+            speech="" if self._last_said and _words(speech) == _words(self._last_said) else speech,
             steps=len(result.steps),
             kept_urls=kept,
         )
@@ -705,6 +802,7 @@ class AgentSession:
                 prompt=request.display_text[:200] if voice else "",
                 grant_offer=offer_text,
                 voice_only=request.voice_only,
+                click_only_offer=request.click_only_offer,
             )
         )
         if request.voice_only and not self._listen("approval", request.approval_id, pending.event):
@@ -936,7 +1034,8 @@ class AgentSession:
                 expires_at=expires.isoformat(),
             )
         )
-        self._speak(question.question)
+        if not self._speech_forbidden:
+            self._speak(question.question)
         if by_voice:
             self._listen("answer", asked.question_id, asked.event)  # failure: the buttons stay
         asked.event.wait(max(0.0, self._question_timeout_s))
@@ -952,20 +1051,30 @@ class AgentSession:
         return UserAnswer(reason=asked.reason, text=asked.text)
 
     def say(self, text: str) -> bool:
-        self._last_said = text
+        return self.say_with_intent(text, "progress")
+
+    def say_with_intent(self, text: str, intent: str) -> bool:
         self._emit(Say(run_id=self._run_id, text=text[:TEXT_MAX]))
-        self._speak(text)
-        return True
+        if (
+            not self._speech_forbidden
+            and intent in {"answer", "blocker"}
+            and not self._last_said
+            and self._speak(text)
+        ):
+            self._last_said = text
+            return True
+        return False
 
     # -- speech -----------------------------------------------------------------
 
-    def _speak(self, text: str) -> None:
+    def _speak(self, text: str) -> bool:
         if self._speech is None:
-            return
+            return False
         try:
-            self._speech.speak(text, self._settings.language)
+            return self._speech.speak(text, self._settings.language) is not False
         except Exception:
             log.warning("speech failed")
+            return False
 
     def _stop_speech(self) -> None:
         if self._speech is None:

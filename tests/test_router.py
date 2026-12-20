@@ -340,3 +340,30 @@ def test_decision_validator_both_directions(tmp_path: Path) -> None:
     with pytest.raises(ValidationError):
         RouteDecision(kind=RouteKind.MODEL, intent="open_app", reason="x")
     assert RouteDecision(kind=RouteKind.MODEL, reason="x").action is None
+
+
+@pytest.mark.parametrize(
+    "goal",
+    [
+        "Kill the stuck Notepad window: just close it.",
+        "Close the stuck Notepad window",
+        "Закрой зависшее окно блокнота",
+    ],
+)
+def test_graceful_notepad_close_phrases(tmp_path, goal):
+    decision = route(goal, make_settings(tmp_path), "r")
+    assert decision.kind is RouteKind.FAST_PATH
+    assert decision.action.tool == "app.close"
+    assert decision.action.args == {"app": "notepad", "single_window": True}
+
+
+@pytest.mark.parametrize(
+    "goal",
+    [
+        "force kill the stuck Notepad window",
+        "kill the stuck Notepad window: just close it and delete files",
+        "close the stuck calculator window",
+    ],
+)
+def test_graceful_notepad_close_excludes_other_requests(tmp_path, goal):
+    assert route(goal, make_settings(tmp_path), "r").kind is RouteKind.MODEL

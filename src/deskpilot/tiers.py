@@ -20,6 +20,18 @@ FAILURES_BEFORE_ESCALATION: Final = 2
 
 EscalationSource = Literal["model", "auto", "rule", "plan"]
 DIFFICULTIES: Final = ("simple", "hard")
+ROUTINE_STAGE_TOOLS: Final = frozenset(
+    {
+        "files.create_file",
+        "files.create_folder",
+        "files.move",
+        "files.copy",
+        "browser.navigate",
+        "browser.tabs",
+        "browser.new_tab",
+        "web.search",
+    }
+)
 
 
 class Tier(StrEnum):
@@ -121,7 +133,7 @@ def escalation_tool() -> dict[str, Any]:
 
 
 class TierController:
-    """Per-run tier state. Escalation is one-way and happens at most once."""
+    """Per-run tier state with a temporary fast tier for routine stages."""
 
     def __init__(
         self,
@@ -139,6 +151,8 @@ class TierController:
         self._failures = 0
         self._no_strong = False
         self._strong_calls = 0
+        self._stage_fast = False
+        self._stage_locked = False
         self._source: EscalationSource | None = None
         if self._tier is Tier.STRONG and start is not None:
             self._source = "rule"
@@ -170,6 +184,12 @@ class TierController:
     def request_escalation(
         self, reason: str, source: EscalationSource, difficulty: str | None = None
     ) -> bool:
+        if self._stage_fast and source == "model" and not self._no_strong:
+            self._stage_fast = False
+            self._tier = Tier.STRONG
+            self._source = source
+            self._emit({"tier": "strong", "source": source, "reason": reason[:REASON_MAX_CHARS]})
+            return True
         if self._escalated or self._no_strong or self._tier is Tier.STRONG:
             return False
         self._tier = Tier.STRONG
@@ -215,9 +235,47 @@ class TierController:
         if self._failures >= FAILURES_BEFORE_ESCALATION:
             self.request_escalation("two consecutive failed assessments", "auto")
 
+    def assess_stage(self, tool: str, success: bool, verified: bool) -> None:
+        """Switch only plan-escalated runs after verified, routine file operations."""
+        if self._no_strong or self._source != "plan":
+            return
+        routine = tool in ROUTINE_STAGE_TOOLS
+        if success and verified and routine and not self._stage_locked:
+            if self._tier is Tier.STRONG:
+                self._tier = Tier.FAST
+                self._stage_fast = True
+                self._emit({"tier": "fast", "source": "stage", "reason": "routine action"})
+        elif not (success and verified and routine):
+            self._stage_locked = self._stage_locked or not success
+            if not self._stage_fast:
+                return
+            self._tier = Tier.STRONG
+            self._stage_fast = False
+            self._emit({"tier": "strong", "source": "stage", "reason": "reasoning or recovery"})
+
+    def restore_for_decision(self, tool: str | None) -> bool:
+        """Reconsider a non-routine fast proposal on strong, at most once per stage.
+
+        A failed stage locks demotion for the rest of the run. If strong budget is
+        exhausted, retain the existing fast fallback and do not re-ask.
+        """
+        synthesis = {"finish", "files.write", "files.append", "app.type_text"}
+        if not self._stage_fast or (tool is not None and tool not in synthesis):
+            return False
+        if not self._budgets.check_model_call(strong=True).ok:
+            self._stage_fast = False
+            self._no_strong = True
+            self._emit({"tier": "fast", "fallback": True, "reason": "strong budget exhausted"})
+            return False
+        self._stage_fast = False
+        self._tier = Tier.STRONG
+        self._emit({"tier": "strong", "source": "stage", "reason": "reconsider decision"})
+        return True
+
     def select_for_call(self) -> Tier:
         if self._tier is Tier.STRONG and not self._budgets.check_model_call(strong=True).ok:
             self._tier = Tier.FAST
+            self._stage_fast = False
             if not self._no_strong:
                 self._no_strong = True
                 self._emit({"tier": "fast", "fallback": True, "reason": "strong budget exhausted"})
@@ -230,7 +288,11 @@ class TierController:
 
     def model_tools(self, base_tools: Sequence[Any]) -> list[Any]:
         tools = list(base_tools)
-        if self._tier is Tier.FAST and not self._escalated and not self._no_strong:
+        if (
+            self._tier is Tier.FAST
+            and (not self._escalated or self._stage_fast)
+            and not self._no_strong
+        ):
             tools.append(escalation_tool())
         return tools
 

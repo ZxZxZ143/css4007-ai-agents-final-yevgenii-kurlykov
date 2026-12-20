@@ -193,6 +193,7 @@ class ApprovalRequest(BaseModel):
     challenge_code: str | None = None
     spoken_prompt: str = Field(min_length=1)  # safe for TTS: never contains the code
     display_text: str = Field(min_length=1)  # screen only: contains the code for voice
+    click_only_offer: bool = False
     voice_only: bool = False  # no button approves it, only the spoken code (until a fallback)
 
     @model_validator(mode="after")
@@ -218,6 +219,11 @@ class _Entry:
     request: ApprovalRequest
     status: ApprovalStatus = ApprovalStatus.PENDING
     unclear: int = 0  # unclear spoken answers of a voice-only request
+    click_only: bool = False
+    capture_bundle: bool = False
+    scope_selected: bool = False
+    capture_mode_taken: bool = False
+    click_mode_taken: bool = False
 
 
 def _text_prompt(summary: str, language: str = "ru") -> str:
@@ -300,6 +306,9 @@ class ApprovalStore:
                 spoken_prompt=spoken,
                 display_text=display,
                 voice_only=voice_only,
+                click_only_offer=(
+                    action.tool == "desktop.use" and not action.args.get("upgrade", False)
+                ),
             )
             self._entries[req.approval_id] = _Entry(req)
         if self.on_request is not None:
@@ -375,6 +384,68 @@ class ApprovalStore:
                 return False
             self._to_text(entry, now)
             return True
+
+    def select_click_only(self, approval_id: str) -> bool:
+        """Select a restricted scope, without resolving the approval."""
+        with self._lock:
+            entry = self._entries.get(approval_id)
+            if (
+                entry is None
+                or not entry.request.click_only_offer
+                or entry.scope_selected
+                or self._effective(entry, self._now()) is not ApprovalStatus.PENDING
+            ):
+                return False
+            entry.scope_selected = True
+            entry.click_only = True
+            entry.capture_bundle = False
+            return True
+
+    def select_capture_bundle(self, approval_id: str) -> bool:
+        with self._lock:
+            entry = self._entries.get(approval_id)
+            if (
+                entry is None
+                or not entry.request.click_only_offer
+                or entry.scope_selected
+                or self._effective(entry, self._now()) is not ApprovalStatus.PENDING
+            ):
+                return False
+            entry.click_only = False
+            entry.capture_bundle = True
+            entry.scope_selected = True
+            return True
+
+    def take_capture_bundle(self, approval_id: str, action: ActionRequest) -> bool:
+        with self._lock:
+            entry = self._entries.get(approval_id)
+            if (
+                entry is None
+                or entry.status is not ApprovalStatus.CONSUMED
+                or entry.capture_mode_taken
+                or action.tool != "desktop.use"
+                or action.run_id != entry.request.run_id
+                or action.fingerprint() != entry.request.action_fingerprint
+            ):
+                return False
+            entry.capture_mode_taken = True
+            return entry.capture_bundle
+
+    def take_click_only(self, approval_id: str, action: ActionRequest) -> bool:
+        """Read the selected scope once, only after consuming the matching approval."""
+        with self._lock:
+            entry = self._entries.get(approval_id)
+            if (
+                entry is None
+                or entry.status is not ApprovalStatus.CONSUMED
+                or entry.click_mode_taken
+                or action.tool != "desktop.use"
+                or action.run_id != entry.request.run_id
+                or action.fingerprint() != entry.request.action_fingerprint
+            ):
+                return False
+            entry.click_mode_taken = True
+            return entry.click_only
 
     def consume(self, approval_id: str, action: ActionRequest) -> bool:
         """True exactly once for an approved, unexpired approval bound to this exact action.

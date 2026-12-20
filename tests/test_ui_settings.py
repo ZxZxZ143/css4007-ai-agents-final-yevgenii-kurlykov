@@ -347,3 +347,21 @@ def test_the_window_still_rejects_a_bad_phrase_while_the_file_loads_with_the_def
     assert state.values.wake_phrase == "Джарвис"
     bad = svc.handle(save({**VALUES, "wake_phrase": "привет"}))
     assert isinstance(bad, protocol.SettingsError) and "Фраза активации" in bad.message
+
+
+def test_auto_modify_roundtrip_and_dangerous_rejected(tmp_path: Path) -> None:
+    svc = service(tmp_path)
+    result = svc.handle(save({**VALUES, "approvals_modify": "auto"}))
+    assert isinstance(result, protocol.SettingsState)
+    assert result.values.approvals_modify == "auto"
+    assert svc.state().values.approvals_modify == "auto"
+    assert protocol.EVENTS.validate_python(json.loads(protocol.event_json(result))) == result
+    assert (
+        tomllib.loads((tmp_path / "settings.toml").read_text(encoding="utf-8"))["approvals"][
+            "modify"
+        ]
+        == "auto"
+    )
+    assert isinstance(
+        svc.handle(save({**VALUES, "approvals_dangerous": "auto"})), protocol.SettingsError
+    )

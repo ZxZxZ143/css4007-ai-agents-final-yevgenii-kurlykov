@@ -741,8 +741,9 @@ def test_real_guard_works_while_the_session_is_idle(
         layer = ProfileLayer(session, _loopback)
         layer.goto(f"{site}/index.html", _loopback)
         script = (
-            "setTimeout(() => { location.href = '/later.html'; }, 500);"
-            "setTimeout(() => { const i = new Image(); i.onerror = () => fetch('/blocked');"
+            "setTimeout(() => { const i = new Image();"
+            " i.onerror = () => fetch('/blocked').finally(() => {"
+            " setTimeout(() => { location.href = '/later.html'; }, 500); });"
             " i.src = 'http://10.0.0.1/x'; }, 500);"
         )
         session.submit(lambda page: page.evaluate(script), 30)

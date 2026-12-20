@@ -14,7 +14,9 @@ Takeover detection uses low-level mouse and keyboard hooks on one helper thread,
 GetLastInputInfo. GetLastInputInfo changes for our own SendInput events too and for sensor
 jitter, so telling a person from us would need timing guesses that fail when both act at once.
 Our events carry a random per-process cookie in dwExtraInfo; only injected events with that
-cookie are ours. Everything else counts as the person, including events injected by other
+cookie are ours. During prompts, physical events directed to DeskPilot windows are excluded;
+other events count as
+the person, including events injected by other
 programs (on-screen keyboard, AutoHotkey, remote tools). A button, wheel step or key press
 always counts (releases alone never do: they may end the approval click); mouse movement counts
 only beyond JITTER_PX from the anchor (the cursor position at `mark_idle()`, then wherever we or
@@ -31,6 +33,7 @@ from __future__ import annotations
 
 import ctypes
 import math
+import os
 import secrets
 import sys
 import threading
@@ -57,7 +60,7 @@ _PAUSE_S: Final = 0.02  # the target translates packets lazily; unpaced input is
 _NOTCH: Final = 120
 _HANDS_POLLS: Final = 15  # waits of 20 ms for the person to let go of keys and buttons
 _OWN_POLLS: Final = 100  # waits of 5 ms for the hook to report our own event
-_COOKIE: Final = secrets.randbits(48) | 1  # marks our events in dwExtraInfo
+_COOKIE: Final = secrets.randbits(31) | 1  # survives 32-bit dwExtraInfo paths
 
 # chord -> virtual keys, modifiers first. The only keys DeskPilot ever presses.
 _VK: Final = {
@@ -111,6 +114,14 @@ Event = KeyEvent | MouseEvent
 
 
 # -- pure logic ----------------------------------------------------------------
+
+
+def _validate_drag(points: Sequence[tuple[int, int]]) -> None:
+    if not 2 <= len(points) <= 64:
+        raise DesktopError("unsupported", "drag requires 2..64 points")
+    for point in points:
+        if len(point) != 2 or any(type(value) is not int for value in point):
+            raise DesktopError("unsupported", "drag coordinates must be integers")
 
 
 def parse_chord(chord: str) -> tuple[int, ...]:
@@ -184,6 +195,10 @@ def _releases(held: Sequence[Event]) -> list[Event]:
     ]
 
 
+class WatcherTimeout(DesktopError):
+    """The input hook did not report our injected event."""
+
+
 class TakeoverTracker:
     """Decides from hook events whether the person (not us) is using mouse or keyboard.
 
@@ -194,37 +209,75 @@ class TakeoverTracker:
         self._jitter = jitter_px
         self._lock = threading.Lock()
         self._active = False
+        self._reason: str | None = None
         self._anchor: tuple[int, int] | None = None
         self._last: tuple[int, int] | None = None
         self._own_seen = 0
+        self._seq = 0
+        self._ui_prompt = False
 
-    def on_move(self, x: int, y: int, ours: bool) -> None:
+    def on_move(
+        self, x: int, y: int, ours: bool, *, ui: bool = False, injected: bool = False
+    ) -> None:
         with self._lock:
             self._last = (x, y)
             if ours:
                 self._own_seen += 1
-            if ours or self._anchor is None:
+            if ours or (ui and self._ui_prompt) or self._anchor is None:
                 self._anchor = (x, y)
             elif math.dist(self._anchor, (x, y)) > self._jitter:
                 self._active = True
+                self._seq += 1
+                self._reason = self._reason or ("injected_movement" if injected else "movement")
 
-    def on_press(self, ours: bool, up: bool = False) -> None:
+    def on_press(
+        self,
+        ours: bool,
+        up: bool = False,
+        reason: str = "press",
+        *,
+        ui: bool = False,
+        injected: bool = False,
+    ) -> None:
         """A button, wheel step or key event. Releases alone never count as a takeover."""
         with self._lock:
             if ours:
                 self._own_seen += 1
-            elif not up:
+            elif not up and not (ui and self._ui_prompt):
+                self._seq += 1
                 self._active = True
+                self._reason = self._reason or ("injected_press" if injected else reason)
 
     def mark_idle(self, position: tuple[int, int] | None = None) -> None:
         with self._lock:
             self._active = False
+            self._reason = None
             self._anchor = position if position is not None else self._last
+
+    def snapshot(self) -> tuple[bool, int]:
+        with self._lock:
+            return self._active, self._seq
+
+    def acknowledge(self, seq: int) -> None:
+        with self._lock:
+            if self._seq == seq:
+                self._active = False
+                self._reason = None
+                self._anchor = self._last
+
+    def set_ui_prompt(self, enabled: bool) -> None:
+        with self._lock:
+            self._ui_prompt = enabled
 
     @property
     def active(self) -> bool:
         with self._lock:
             return self._active
+
+    @property
+    def reason(self) -> str | None:
+        with self._lock:
+            return self._reason
 
     @property
     def own_seen(self) -> int:
@@ -343,6 +396,10 @@ class Win32InputSystem:
         u.GetAsyncKeyState.restype = ctypes.c_short
         u.GetSystemMetrics.argtypes = [ctypes.c_int]
         u.GetCursorPos.argtypes = [ctypes.POINTER(_Point)]
+        u.WindowFromPoint.argtypes = [_Point]
+        u.WindowFromPoint.restype = vp
+        u.GetForegroundWindow.restype = vp
+        u.GetWindowThreadProcessId.argtypes = [vp, ctypes.POINTER(ctypes.c_uint32)]
         self._hook_proc = ctypes.WINFUNCTYPE(lp, ctypes.c_int, wp, lp)
         u.SetWindowsHookExW.argtypes = [ctypes.c_int, self._hook_proc, vp, ctypes.c_uint32]
         u.SetWindowsHookExW.restype = vp
@@ -414,16 +471,48 @@ class Win32InputSystem:
 
     # -- hooks ---
 
+    def _own_window(self, hwnd: int) -> bool:
+        if not hwnd:
+            return False
+        pid = ctypes.c_uint32()
+        self._u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return pid.value == os.getpid()
+
+    def _ui_mouse(self, point: _Point) -> bool:
+        try:
+            return self._own_window(self._u.WindowFromPoint(point))
+        except Exception:
+            return False
+
+    def _ui_key(self) -> bool:
+        try:
+            return self._own_window(self._u.GetForegroundWindow())
+        except Exception:
+            return False
+
     def _on_mouse(self, code: int, wparam: int, lparam: int) -> int:
         tracker = self._tracker
         if code >= 0 and tracker is not None:
             try:
                 info = ctypes.cast(ctypes.c_void_p(lparam), ctypes.POINTER(_MouseHook)).contents
                 ours = bool(info.flags & _INJECTED_MOUSE) and info.dwExtraInfo == _COOKIE
+                ui = not (info.flags & _INJECTED_MOUSE) and self._ui_mouse(info.pt)
                 if wparam == _WM_MOUSEMOVE:
-                    tracker.on_move(info.pt.x, info.pt.y, ours)
+                    tracker.on_move(
+                        info.pt.x,
+                        info.pt.y,
+                        ours,
+                        ui=ui,
+                        injected=bool(info.flags & _INJECTED_MOUSE),
+                    )
                 else:
-                    tracker.on_press(ours, wparam in _MOUSE_UPS)
+                    tracker.on_press(
+                        ours,
+                        wparam in _MOUSE_UPS,
+                        "mouse",
+                        ui=ui,
+                        injected=bool(info.flags & _INJECTED_MOUSE),
+                    )
             except Exception:  # a hook must never raise into the OS
                 pass
         return self._u.CallNextHookEx(None, code, wparam, lparam)
@@ -434,7 +523,14 @@ class Win32InputSystem:
             try:
                 info = ctypes.cast(ctypes.c_void_p(lparam), ctypes.POINTER(_KeyHook)).contents
                 ours = bool(info.flags & _INJECTED_KEY) and info.dwExtraInfo == _COOKIE
-                tracker.on_press(ours, wparam in _KEY_UPS)
+                ui = not (info.flags & _INJECTED_KEY) and self._ui_key()
+                tracker.on_press(
+                    ours,
+                    wparam in _KEY_UPS,
+                    "keyboard",
+                    ui=ui,
+                    injected=bool(info.flags & _INJECTED_KEY),
+                )
             except Exception:
                 pass
         return self._u.CallNextHookEx(None, code, wparam, lparam)
@@ -465,7 +561,8 @@ class Win32InputSystem:
             if self._thread.is_alive() and self._hooked:
                 return
             self.close()
-            tracker.on_press(False)  # events were missed: treat as a takeover until mark_idle
+            # Events were missed; require acknowledgement before input.
+            tracker.on_press(False, reason="watcher_restart")
         self._ready.clear()
         self._hooked = False
         self._thread_id = 0
@@ -511,6 +608,7 @@ class Win32Input:
         self._system = system if system is not None else Win32InputSystem()
         self._tracker = tracker if tracker is not None else TakeoverTracker()
         self._sleep = sleep
+        self._detected_seq: int | None = None
 
     def _hands_off(self) -> None:
         for _ in range(_HANDS_POLLS):
@@ -527,7 +625,7 @@ class Win32Input:
             if self._tracker.own_seen > seen:
                 return
             self._sleep(0.005)
-        raise DesktopError("transient", "the input watcher did not see our input; input stopped")
+        raise WatcherTimeout("transient", "the input watcher did not see our input; input stopped")
 
     def _run(self, batches: Sequence[Sequence[Event]], still_ok: StillOk) -> None:
         self._system.watch(self._tracker)
@@ -556,6 +654,17 @@ class Win32Input:
             raise DesktopError("unsupported", f"unknown click kind '{kind}'")
         self._run([move] if kind == "hover" else [move, _press(kind)], still_ok)
 
+    def drag(self, points: Sequence[tuple[int, int]], still_ok: StillOk) -> None:
+        """Move along a bounded path with the left button held; abort between events."""
+        _validate_drag(points)
+        batches: list[list[Event]] = [
+            [MouseEvent("move", x=points[0][0], y=points[0][1])],
+            [MouseEvent("down")],
+        ]
+        batches.extend([[MouseEvent("move", x=x, y=y)] for x, y in points[1:]])
+        batches.append([MouseEvent("up")])
+        self._run(batches, still_ok)
+
     def wheel(
         self, x: int, y: int, direction: ScrollDirection, notches: int, still_ok: StillOk
     ) -> None:
@@ -579,7 +688,23 @@ class Win32Input:
 
     def user_active(self) -> bool:
         self._system.watch(self._tracker)
-        return self._tracker.active
+        active, seq = self._tracker.snapshot()
+        if active and self._detected_seq is None:
+            self._detected_seq = seq
+        elif not active:
+            self._detected_seq = None
+        return active
+
+    def acknowledge_takeover(self) -> None:
+        if self._detected_seq is not None:
+            self._tracker.acknowledge(self._detected_seq)
+            self._detected_seq = None
+
+    def set_ui_prompt(self, enabled: bool) -> None:
+        self._tracker.set_ui_prompt(enabled)
+
+    def takeover_reason(self) -> str | None:
+        return self._tracker.reason
 
     def mark_idle(self) -> None:
         self._system.watch(self._tracker)
@@ -606,6 +731,8 @@ class MockInput:
         self.fail_after: int | None = None
         self._active = False
         self._batches = 0
+        self._seq = 0
+        self._detected_seq: int | None = None
 
     def _batch(self, still_ok: StillOk) -> None:
         if (
@@ -640,6 +767,20 @@ class MockInput:
         self._batches_for(still_ok, 1 if kind == "hover" else 2, x, y)
         self.events.append(("click", x, y, kind))
 
+    def drag(self, points: Sequence[tuple[int, int]], still_ok: StillOk) -> None:
+        _validate_drag(points)
+        self._batch(still_ok)
+        self.events.append(("move", *points[0]))
+        self._batch(still_ok)
+        self.events.append(("down",))
+        try:
+            for point in points[1:]:
+                self._batch(still_ok)
+                self.events.append(("move", *point))
+            self._batch(still_ok)
+        finally:
+            self.events.append(("up",))
+
     def wheel(
         self, x: int, y: int, direction: ScrollDirection, notches: int, still_ok: StillOk
     ) -> None:
@@ -662,10 +803,23 @@ class MockInput:
         self.events.append(("key", chord.strip().lower()))
 
     def simulate_takeover(self) -> None:
+        self._seq += 1
         self._active = True
 
     def user_active(self) -> bool:
+        if self._active and self._detected_seq is None:
+            self._detected_seq = self._seq
+        elif not self._active:
+            self._detected_seq = None
         return self._active
+
+    def acknowledge_takeover(self) -> None:
+        if self._detected_seq == self._seq:
+            self._active = False
+        self._detected_seq = None
+
+    def set_ui_prompt(self, enabled: bool) -> None:
+        pass
 
     def mark_idle(self) -> None:
         self._active = False

@@ -241,14 +241,28 @@ def test_stop_ends_listening_and_still_transcribes() -> None:
     assert rig.sources[0].closed
 
 
-def test_second_start_while_active_is_refused() -> None:
+def test_second_start_while_active_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    original_read = ArraySource.read
+
+    def blocked_read(source: ArraySource, timeout_s: float) -> np.ndarray | None:
+        entered.set()
+        if not release.wait(10):
+            raise TimeoutError("test did not release capture")
+        return original_read(source, timeout_s)
+
+    monkeypatch.setattr(ArraySource, "read", blocked_read)
     rig = Rig(np.tile(SPEECH, 20))
-    rig.start()
-    rig.events.wait(protocol.VoiceState, state="listening")
-    rig.start()
-    assert rig.events.wait(protocol.UiError).message
-    assert len(rig.sources) == 1
-    rig.controller.close()
+    try:
+        rig.start()
+        assert entered.wait(5), "capture did not start"
+        rig.start()
+        assert rig.events.wait(protocol.UiError).message
+        assert len(rig.sources) == 1
+    finally:
+        release.set()
+        rig.controller.close()
 
 
 def test_close_releases_the_microphone_and_blocks_new_captures() -> None:
@@ -281,6 +295,42 @@ def test_partials_are_throttled_and_bounded() -> None:
     assert partials and all(len(p.text) <= PARTIAL_MAX for p in partials)
     assert len(partials) <= elapsed / controller_module.PARTIAL_INTERVAL_S + 1
     assert Chatty.count < len(np.tile(SPEECH, 4)) / 1600  # not asked for every chunk
+
+
+def test_partial_is_polled_until_first_genuine_text_on_fast_audio() -> None:
+    class Delayed(FakeTranscriber):
+        def partial(self) -> str:
+            return "heard" if self.seen >= 4800 else ""
+
+    rig = Rig(SPEECH)
+    rig.streaming = Delayed("final")
+    rig.start()
+    rig.events.wait(protocol.VoiceFinal)
+    assert any(event.text == "heard" for event in rig.events.of(protocol.VoicePartial))
+
+
+@pytest.mark.parametrize(
+    ("stream", "final", "expected"),
+    [
+        ("открой блокно", "джарлист открой блокнот", "открой блокнот"),
+        ("открой блокнот", "джарлист открой блокнот", "открой блокнот"),
+        ("открой блокнот!", "джарлист открой блокнот!", "открой блокнот!"),
+        ("открой блокнот ", "джарлист открой блокнот а", None),
+        ("открой блокно", "джарлист не открой блокнот", None),
+        ("открой блокно", "джарлист закрой блокнот", None),
+        ("открой блокно", "джарлист открой блокнот сейчас", None),
+        ("открой блокно", "джарлист открой, блокнот", None),
+        ("", "джарлист открой блокнот", None),
+        ("стоп", "джарлист стопы", None),
+        ("открой блокно", "совсемдругое открой блокнот", None),
+    ],
+)
+def test_aligned_final_rest(stream: str, final: str, expected: str | None) -> None:
+    from deskpilot.voice.wake import PhraseMatcher
+
+    assert (
+        controller_module._aligned_final_rest(PhraseMatcher("Джарвис"), stream, final) == expected
+    )
 
 
 def test_final_transcript_is_capped_at_the_goal_limit() -> None:

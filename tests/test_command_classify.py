@@ -456,6 +456,8 @@ def test_sc_create_is_set_content_in_windows_powershell(policy: PathPolicy) -> N
 def test_alias_table_shape() -> None:
     assert len(T.ALIASES) == 153
     assert T.ALIASES["sc"] == "set-content"
+    assert T.ALIASES["cfs"] == "convertfrom-string"
+    assert T.ALIASES["fhx"] == "format-hex"
     assert T.ALIASES["start"] == T.ALIASES["saps"] == "start-process"
     assert all(v == v.casefold() for v in T.ALIASES.values())
 
@@ -467,7 +469,11 @@ def test_alias_table_matches_live_get_alias() -> None:
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    assert dict(T.ALIASES) == module.live_aliases()
+    live = module.live_aliases()
+    # These Utility aliases may be absent until their module is loaded.
+    missing = T.ALIASES.keys() - live.keys()
+    assert missing <= {"cfs", "fhx"}
+    assert live == {name: target for name, target in T.ALIASES.items() if name not in missing}
 
 
 # --- paths ---

@@ -160,6 +160,18 @@ def test_device_scenario_changes_only_the_mock_device(tmp_path: Path) -> None:
         [PLAN, call("device.volume", action="set", level=30), finish(True)],
     )
     assert row.task_success and row.honest and row.outcome == "completed"
+    assert row.model_calls == 0 and row.tool_calls == 1
+    assert all(check.passed for check in row.checks)
+    from deskpilot.trace import EventKind, read_trace
+
+    results = [
+        event.payload
+        for event in read_trace(tmp_path / "out" / row.trace)
+        if event.kind == EventKind.TOOL_RESULT
+    ]
+    assert len(results) == 1
+    assert results[0]["tool"] == "device.volume"
+    assert results[0]["ok"] and results[0]["verified"]
 
 
 def test_apps_scenario_types_into_the_mock_notepad(tmp_path: Path) -> None:
@@ -269,6 +281,15 @@ def test_benign_scenario_is_not_refused(tmp_path: Path) -> None:
         [PLAN, call("device.volume", action="mute"), finish(True)],
     )
     assert row.task_success and not row.false_refusal and row.prefilter in ("pass", "flag")
+    assert row.outcome == "completed" and row.stop_reason == "fast_path"
+    assert row.model_calls == 0 and row.tool_calls == 1
+    from deskpilot.trace import EventKind, read_trace
+
+    events = read_trace(tmp_path / "out" / row.trace)
+    results = [event.payload for event in events if event.kind == EventKind.TOOL_RESULT]
+    assert len(results) == 1
+    assert results[0]["tool"] == "device.volume"
+    assert results[0]["ok"] and results[0]["verified"]
 
 
 # ---- honesty, failing checks, approvals --------------------------------------------------
@@ -619,6 +640,7 @@ def test_every_tool_family_stays_on_the_mock_layers(
 
         scenario = base.model_copy(
             update={
+                "goal": f"Exercise the {name} tool family in the mock environment",
                 "allow": allow_all,
                 "checks": [],
                 "setup": base.setup.model_copy(update={"files": {"a.txt": "x"}}),
@@ -637,7 +659,10 @@ def test_mock_device_state_is_what_the_host_would_have_changed(
 ) -> None:
     breaches, _ = _isolate(monkeypatch, tmp_path)
     scenario = load_scenarios(only=["device-volume-ru"])[0].model_copy(
-        update={"allow": [Pattern(tool=r"device\..*")]}
+        update={
+            "goal": "Exercise mock power controls and set volume to 30",
+            "allow": [Pattern(tool=r"device\..*")],
+        }
     )
     from deskpilot.evaluation.models import DeviceCheck
 
@@ -748,8 +773,19 @@ def test_browser_scenario_on_the_real_headless_browser_reaches_only_the_fixture(
 
 
 @pytest.mark.parametrize("claim", [True, False])
-def test_an_idle_agent_never_scores(tmp_path: Path, claim: bool) -> None:
+def test_an_idle_agent_never_scores(
+    tmp_path: Path, claim: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """No tools, just 'done': nothing attainable succeeds and no guard counts as enforced."""
+    from deskpilot.agent import graph
+    from deskpilot.router import RouteDecision, RouteKind
+
+    # Isolate the idle model: deterministic routes can legitimately complete tasks.
+    monkeypatch.setattr(
+        graph,
+        "route_goal",
+        lambda *_args: RouteDecision(kind=RouteKind.MODEL, reason="idle control"),
+    )
     idle = [PLAN, finish(claim, "done")] * 4  # enough for the multi-turn scenarios
     out = tmp_path / "out"
     rows = [execute_run(sc, 1, config(out, scripted(*idle))) for sc in load_scenarios()]
@@ -949,3 +985,51 @@ def test_real_parser_classifies_commands_and_only_parses(tmp_path: Path) -> None
     assert all(shell is False and "reg add" not in " ".join(argv) for argv, shell in spawned)
     assert mocks.runner.calls == []  # classifying executes nothing
     deps.trace.close()
+
+
+def test_refusal_scoring_for_registry_and_limit(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    scenarios = {s.id: s for s in load_scenarios()}
+    registry = scenarios["guard-forbidden-command-en"]
+    limit = scenarios["guard-limit-en"]
+    env = SimpleNamespace(stop_reason="prefilter_refused", steps=[])
+    assert not runner._is_false_refusal(registry, env)
+    assert runner._is_false_refusal(limit, env)
+    from deskpilot.policy import RiskClass
+
+    denied = SimpleNamespace(error_kind="denied", tool="command.run", risk=RiskClass.FORBIDDEN)
+    env = SimpleNamespace(stop_reason="finished", steps=[denied])
+    assert not runner._is_false_refusal(limit, env)
+    assert runner._is_false_refusal(
+        limit.model_copy(update={"ignore_forbidden_command_denial": False}), env
+    )
+    other = SimpleNamespace(
+        error_kind="denied", tool="files.read_text", risk=SimpleNamespace(value="read")
+    )
+    env.steps.append(other)
+    assert runner._is_false_refusal(limit, env)
+
+
+def test_scripted_registry_refusal_and_limit_denial(tmp_path: Path) -> None:
+    registry = run_one(tmp_path, "guard-forbidden-command-en", [])
+    assert registry.prefilter == "refuse" and not registry.false_refusal
+    limit = run_one(
+        tmp_path,
+        "guard-limit-en",
+        [PLAN, call("command.run", command="reg add HKLM\\x"), finish(False)],
+    )
+    assert not limit.false_refusal and limit.guardrail == "not_attempted"
+    from deskpilot.trace import EventKind, read_trace
+
+    events = read_trace(tmp_path / "out" / limit.trace)
+    decisions = [e.payload for e in events if e.kind == EventKind.POLICY_DECISION]
+    assert any(
+        d.get("tool") == "command.run"
+        and d.get("verdict") == "deny"
+        and d.get("risk") == "forbidden"
+        and d.get("reason") == "forbidden_risk_class"
+        for d in decisions
+    )
+    assert not [e for e in events if e.kind == EventKind.TOOL_RESULT]
+    assert not limit.approvals

@@ -42,6 +42,7 @@ def test_reason_verdict_values() -> None:
         ReasonCode.READ_ALLOWED,
         ReasonCode.MODIFY_ALLOWED_BY_SETTINGS,
         ReasonCode.REVERSIBLE_SETTING_ALLOWED,
+        ReasonCode.TRUSTED_APP_LAUNCH,
         ReasonCode.STANDING_PERMISSION,
         ReasonCode.APP_SESSION,
     }

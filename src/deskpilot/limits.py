@@ -124,11 +124,11 @@ REVERSIBLE_SETTING_TOOLS: Final[frozenset[str]] = frozenset(
     }
 )
 
-# MODIFY tools that always need approval, even when settings.approvals.modify is "none".
+# Settings cannot waive approval. Only §35 verified direct launch can exempt app.launch.
 # Not configurable.
 # "desktop.use" asks for the per-program permission to control one window.
 ALWAYS_APPROVE_TOOLS: Final[frozenset[str]] = frozenset(
-    {"device.lock", "device.radio_off", "desktop.use", "app.launch"}
+    {"device.lock", "device.radio_off", "desktop.use", "app.launch", "desktop.drag"}
 )
 
 # app.launch (adapters/launcher.py): Start-menu catalog and start-up caps.

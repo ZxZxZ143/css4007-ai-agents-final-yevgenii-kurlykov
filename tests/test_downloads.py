@@ -360,3 +360,12 @@ def test_a_refused_name_stays_refused_after_pdf_name(tmp_path: Path) -> None:
     settings = Settings(sandbox_dir=tmp_path, allowed_roots=(tmp_path,))
     with pytest.raises(ToolError):
         store(temp, dl.pdf_name("tool.exe"), settings, PathPolicy([tmp_path]))
+
+
+def test_store_hashes_copied_bytes_across_chunks(env: Env) -> None:
+    import hashlib
+
+    data = b"abc123" * (dl.CHUNK // 6 + 10)
+    result = env.store("digest.txt", data)
+    assert result.path.read_bytes() == data
+    assert result.sha256 == hashlib.sha256(data).hexdigest()
