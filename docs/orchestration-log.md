@@ -620,3 +620,4 @@ One line per subagent run. The orchestrator uses this to judge whether the imple
 - FIN2 publish_audit reviewer r1 partial, revise. Excluded unused-trace.jsonl. Orchestrator scanned publication candidates and slide XML.
 - FIN3 defense_notes implementer r1 accepted after slide and command checks. Timed student rehearsal remains open.
 - FIN4 publish_audit reviewer r1 revise. Supply the delivery SHA separately in the hand-in copy because a commit cannot contain its own hash. The tracked report identifies the exact source commit.
+- December 21 delivery CI. Reproduced pytest console entry point import failure for evaluation.pulse_latency. Orchestrator reviewed the one-line pytest path fix directly. test_pulse9 passed and pytest collected 7,925 tests with 10 live exclusions.

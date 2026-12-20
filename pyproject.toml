@@ -36,6 +36,7 @@ path = "src/deskpilot/__init__.py"
 packages = ["src/deskpilot"]
 
 [tool.pytest.ini_options]
+pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers -m 'not live'"
 markers = [
